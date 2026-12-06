@@ -13,6 +13,7 @@ import com.invisible.app.data.datastore.Screensavers
 import com.invisible.app.ui.components.ExitOverlayCrack
 import com.invisible.app.ui.components.NeonCubesScreensaver
 import com.invisible.app.ui.components.NeonVortexScreensaver
+import com.invisible.app.ui.components.WaveGridScreensaver
 
 /** Запрос «запустить заставку сейчас» (кнопка ▶ в настройках). Его подхватывает корень приложения. */
 object ScreensaverLauncher {
@@ -46,6 +47,8 @@ fun EffectScreensaver(id: String, onExit: () -> Unit) {
             Screensavers.CRACK -> ExitOverlayCrack(onDone = {}, loop = true, onTap = onExit)
             // вихрь бесконечный: выход только кнопкой «Выход» или жестом «Назад», тапы экран не закрывают
             Screensavers.VORTEX -> NeonVortexScreensaver(onExit = onExit)
+            // волновая сетка тоже бесконечная: выход кнопкой «Выход» или жестом «Назад»
+            Screensavers.WAVEGRID -> WaveGridScreensaver(onExit = onExit)
             else -> Unit
         }
     }
