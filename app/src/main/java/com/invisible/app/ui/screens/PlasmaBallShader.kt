@@ -155,8 +155,8 @@ half4 main(float2 fc) {
         half sh2 = half(0.62 + 0.38 * sin(nf.y * 2.0 + nf.x * 1.4 - t * 0.19 + 1.7));
         half edgeW = half(0.65 + 0.80 * float(omz));    // у края слой ближе к лучу зрения: ленты плотнее
 
-        half3 col1 = mix(cB, cC, half(0.25));
-        half3 col2 = mix(cB, cC, half(0.75));
+        half3 col1 = mix(cB, cC, half(0.08));
+        half3 col2 = mix(cB, cC, half(0.35));
         half3 front = col1 * (v1 * sh1) * 0.95 + col2 * (v2 * sh2) * 0.85 + cC * (e1 * 0.55 + e2 * 0.45) + mix(cB, cC, half(0.6)) * (fil * 0.40);
         half3 back = mix(cB, cC, half(0.3)) * (b1 * 0.60 + b2 * 0.45) * 0.38;
         half3 veils = (front * edgeW + back) * gain * half(0.92 + 0.18 * float(pu) + 0.20 * float(dr));
@@ -167,15 +167,20 @@ half4 main(float2 fc) {
 
         // ободок Френеля: яркий голубо-циановый, снизу HDR-пересвет (розовый #FF2A85 + красно-оранжевый #FF6B4A + белый центр)
         float dpx = (1.0 - r) * iCR.z;
-        half3 cRim = mix(half3(0.0, 0.635, 1.0), cC, half(0.5 + 0.5 * sin(th * 2.0 + t * 0.30)));
-        half rim = half(exp(-dpx / 18.0)) * 0.30 + half(exp(-dpx / 3.5)) * 0.95;
+        half3 cRim = mix(half3(0.0, 0.72, 1.0), cC, half(0.5 + 0.5 * sin(th * 2.0 + t * 0.30)));
+        half rim = half(exp(-dpx / 22.0)) * 0.42 + half(exp(-dpx / 4.5)) * 1.15;
         half hdrWide = half(exp(-dpx / 38.0));
         half hdrCore = half(exp(-dpx * dpx / 70.0));
         half hdrWhite = half(exp(-dpx * dpx / 16.0));
         half3 rimLit = mix(cRim, cP, wAll * 0.85) * rim * half(0.80 + 0.20 * float(pu)) * gain
-            + (cP * (hdrWide * 1.30) + cO * (hdrCore * 1.15) + cW * (hdrWhite * 1.5 + hdrCore * 0.30)) * wBot * half(fk)
+            + (cP * (hdrWide * 0.95) + cO * (hdrCore * 1.40) + cW * (hdrWhite * 1.9 + hdrCore * 0.40)) * wBot * half(fk)
             + (cP * hdrWide * 0.55 + cO * hdrCore * 0.45) * wSide * half(fk)
             + cB * (omz * omz * omz * 0.50);
+
+        // тонкие красные искры внизу внутри шара
+        float spk = sin(nf.x * 9.0 + nf.y * 5.0 + t * 0.4);
+        half spark = half(exp(-spk * spk * 70.0) * smoothstep(0.30, 0.85, p.y) * (1.0 - smoothstep(0.85, 1.0, r)));
+        rimLit += cO * spark * 0.45 * gain;
 
         half3 touchGlow = mix(cB, cC, half(0.5 + 0.5 * sin(t * 1.4))) * half(g * 0.30) * gain;
 
@@ -189,13 +194,18 @@ half4 main(float2 fc) {
         float ro = max(r - 1.0, 0.0);
         // шлейф изгибается наружу: угол смещается с расстоянием от края
         float lobeAng = th + 0.80 + 1.60 * ro + 0.20 * sin(t * 0.30 + ro * 3.0);
-        float lobe = pow(0.5 + 0.5 * cos(lobeAng), 9.0);
+        float lobe = pow(0.5 + 0.5 * cos(lobeAng), 7.0);
         float hgt = 0.05 + 0.70 * lobe * (0.75 + 0.30 * float(dr));
         float fall = exp(-ro / hgt);
         float swirl = 0.5 + 0.5 * sin(ro * 6.0 - th * 2.0 + t * 0.45);
-        half wisp = half(fall * lobe * (0.30 + 0.70 * swirl) * (0.55 + 0.45 * sin(ro * 30.0 - th * 4.0 + t * 0.6)));
+        // прожилки появляются только вдали от ободка: у самого края шлейф сплошной, без разрыва
+        float vein = 0.55 + 0.45 * sin(ro * 26.0 - th * 4.0 + t * 0.6);
+        vein = mix(1.0, vein, smoothstep(0.03, 0.18, ro));
+        half wisp = half(fall * lobe * (0.45 + 0.55 * swirl) * vein);
         half wk = half(smoothstep(0.0, 1.0, ro / (hgt * 2.2)));
         half3 plume = mix(cC, cB, wk) * wisp * 1.25 * gain;
+        // корень шлейфа: плотное свечение, вырастающее прямо из ободка
+        plume += mix(cC, cB, half(0.3)) * half(exp(-ro * 22.0) * lobe) * 0.80 * gain;
 
         // ровное голубое гало контура (затухает задолго до края области)
         half3 halo = mix(cB, cC, half(0.6)) * half(exp(-ro * 12.0)) * 0.34 * gain;

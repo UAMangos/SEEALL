@@ -79,23 +79,21 @@ float hf(float3 o, float ph, float pb) {
     float b = o.x * 0.5736 + o.y * 0.8192;
     float folds = sin(b * 13.0 + sin(a * 3.0) * 1.8 - ph);
     float dents = sin(o.x * 1.8 + pb) * sin(o.y * 1.6 - pb + 1.0) * sin(o.z * 1.5 + 2.0 * pb + 2.0);
-    return folds * 0.62 + dents * 1.35;
+    return folds * 1.0 + dents * 0.85;
 }
 
 // палитра по экрану: изумруд → бирюза → розовый → фиолет → кобальт
 half3 pal(float x) {
-    half3 c0 = half3(0.0, 1.0, 0.533);      // изумруд #00FF88
-    half3 c1 = half3(0.05, 0.85, 0.85);     // бирюза
-    half3 c2 = half3(0.10, 0.55, 1.0);      // небесно-синий
-    half3 c3 = half3(1.0, 0.267, 0.867);    // розовый #FF44DD (узкая зона)
-    half3 c4 = half3(0.54, 0.235, 1.0);     // фиолет
-    half3 c5 = half3(0.145, 0.388, 0.922);  // кобальт #2563EB
+    half3 c0 = half3(0.0, 0.85, 0.46);      // изумруд (чуть темнее #00FF88)
+    half3 c1 = half3(0.04, 0.72, 0.74);     // бирюза
+    half3 c2 = half3(0.10, 0.44, 0.92);     // синий
+    half3 c3 = half3(0.42, 0.28, 0.92);     // фиолет
+    half3 c4 = half3(0.145, 0.388, 0.922);  // кобальт #2563EB
     x = clamp(x, 0.0, 1.0);
-    half3 c = mix(c0, c1, half(smoothstep(0.0, 0.18, x)));
-    c = mix(c, c2, half(smoothstep(0.18, 0.38, x)));
-    c = mix(c, c3, half(smoothstep(0.42, 0.52, x)));
-    c = mix(c, c4, half(smoothstep(0.55, 0.70, x)));
-    c = mix(c, c5, half(smoothstep(0.72, 1.0, x)));
+    half3 c = mix(c0, c1, half(smoothstep(0.0, 0.26, x)));
+    c = mix(c, c2, half(smoothstep(0.26, 0.52, x)));
+    c = mix(c, c3, half(smoothstep(0.52, 0.76, x)));
+    c = mix(c, c4, half(smoothstep(0.76, 1.0, x)));
     return c;
 }
 
@@ -142,18 +140,18 @@ half4 main(float2 fc) {
         float crest = clamp((ls - 0.35) / 0.65, 0.0, 1.0);
         float shade = crest * crest * (3.0 - 2.0 * crest);
         float sxn = p1.x;
-        float tone = min(0.18 + 0.82 * shade * (0.55 + 0.45 * (0.5 + 0.5 * h)) * (1.0 + 0.35 * max(0.0, sxn)), 1.0);
+        float tone = min(0.12 + 0.88 * shade * (0.55 + 0.45 * (0.5 + 0.5 * h)) * (1.0 + 0.35 * max(0.0, sxn)), 1.0);
 
         // оттенок привязан к экрану: слева изумруд, по центру розовый, справа кобальт
         float hp = 0.5 + 0.47 * sxn + 0.05 * h + iA.w;
         half3 base = pal(hp);
         half tn = half(tone);
-        half bright = half(1.9 + 0.5 * iA.z);
+        half bright = half(1.05 + 0.20 * iA.z);   // приглушено: глубокие тона как в видео
         half3 c = base * (tn * bright);
         // бело-сиреневый блик #FFE6FF на самых пиках розовых гребней
         float ci = max(0.0, 1.0 - abs(hp - 0.5) / 0.28);
-        half hl = half(0.70 * ci * shade * shade * shade);
-        half3 hc = mix(half3(1.0, 0.902, 1.0), half3(1.0, 0.78, 0.45), half(0.5 + 0.5 * sin(hp * 11.0 + iA.w * 20.0)));
+        half hl = half(0.42 * ci * shade * shade * shade);
+        half3 hc = mix(half3(0.80, 0.92, 1.0), half3(0.70, 0.95, 0.90), half(0.5 + 0.5 * sin(hp * 11.0 + iA.w * 20.0)));   // ледяной блик, без розового
         c = mix(c, hc * tn * bright, hl);
         // яркость выше 1 нормируем по максимальному каналу: оттенок (изумруд, розовый, кобальт) не выгорает
         half mx = max(c.r, max(c.g, c.b));
@@ -162,17 +160,17 @@ half4 main(float2 fc) {
         }
         // тёмно-синяя подсветка в тенях (шелковистый объём)
         half sb = half((1.0 - shade) * (1.0 - shade));
-        c += half3(0.02, 0.07, 0.30) * sb * half(0.55);
+        c += half3(0.02, 0.06, 0.24) * sb * half(0.45);
 
         // микро-текстура: тонкие волнистые полоски вдоль складок (как в видео) + лёгкая поперечная чешуя; без чёрных дыр,
         // минимум 0.65; на краю и у полюсов затухает (нет муара)
         float ta = o.x * 0.8192 - o.y * 0.5736;
         float tb = o.x * 0.5736 + o.y * 0.8192;
         float fold = tb * 13.0 + sin(ta * 3.0) * 1.8;
-        float stripes = 0.5 + 0.5 * cos(fold * 9.0 + sin(ta * 12.0) * 0.8);
+        float stripes = 0.5 + 0.5 * cos(fold * 14.0 + sin(ta * 12.0) * 0.8);
         float tsm = smoothstep(0.0, 1.0, stripes);
         float tfade = smoothstep(0.25, 0.65, zr);
-        half tex = half(1.0 - tfade * (1.0 - (0.82 + 0.18 * tsm)));
+        half tex = half(1.0 - tfade * (1.0 - (0.91 + 0.09 * tsm)));
         c = c * tex;
 
         // у края слой толще и мягче: синий френель и расфокус
@@ -184,9 +182,9 @@ half4 main(float2 fc) {
     // расфокусированное боке-свечение за краем: цвет по экрану, быстро затухает
     float ro = max(r - 1.0, 0.0);
     float bk = exp(-ro * 8.0) * (1.0 - smoothstep(0.0, 0.25, zr)) * step(0.9, r);
-    half3 bokeh = pal(0.5 + 0.47 * p.x + iA.w) * half(bk * (0.30 + 0.10 * iA.z));
+    half3 bokeh = pal(0.5 + 0.47 * p.x + iA.w) * half(bk * (0.16 + 0.06 * iA.z));
     // широкое слабое гало вокруг всей сферы
-    float outer = exp(-max(r0 - 0.85, 0.0) * 6.0) * 0.07;
+    float outer = exp(-max(r0 - 0.85, 0.0) * 6.0) * 0.04;
     half3 halo = pal(0.5 + 0.47 * p.x + iA.w) * half(outer);
 
     half3 rgb = col + bokeh + halo;
