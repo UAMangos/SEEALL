@@ -153,13 +153,13 @@ half4 main(float2 fc) {
         float shim = 0.86 + 0.14 * sin(F.x * 19.0 + F.y * 13.0 + t * 1.9);   // очень мягкое мерцание света внутри нитей, без точек
         half sh1 = half(0.30 + 0.70 * (0.5 + 0.5 * sin(nf.x * 2.2 - nf.z * 1.5 + t * 0.21)));
         half sh2 = half(0.30 + 0.70 * (0.5 + 0.5 * sin(nf.y * 2.0 + nf.x * 1.4 - t * 0.19 + 1.7)));
-        half l1 = half(exp(-g1 * g1 * 260.0) * shim) * sh1;
-        half l2 = half(exp(-g2 * g2 * 260.0) * shim) * sh2;
-        half h1 = half(exp(-g1 * g1 * 22.0)) * sh1;
-        half h2 = half(exp(-g2 * g2 * 22.0)) * sh2;
+        half l1 = half(exp(-g1 * g1 * 190.0) * shim) * sh1;
+        half l2 = half(exp(-g2 * g2 * 190.0) * shim) * sh2;
+        half h1 = half(exp(-g1 * g1 * 16.0)) * sh1;
+        half h2 = half(exp(-g2 * g2 * 16.0)) * sh2;
         // широкая неоновая дымка вокруг жил («пухлые» нити): средняя густота, просветы остаются
-        half w1 = half(exp(-g1 * g1 * 8.0)) * sh1;
-        half w2 = half(exp(-g2 * g2 * 8.0)) * sh2;
+        half w1 = half(exp(-g1 * g1 * 5.5)) * sh1;
+        half w2 = half(exp(-g2 * g2 * 5.5)) * sh2;
         // цвет меняется вдоль нитей: циан, синий и немного пурпура
         half3 n1 = neon(0.5 + 0.5 * sin(F.x * 1.7 + nf.y * 2.2 + t * 0.15));
         half3 n2 = neon(0.5 + 0.5 * sin(F.y * 1.5 - nf.x * 1.8 - t * 0.12 + 1.3));
@@ -172,7 +172,7 @@ half4 main(float2 fc) {
 
         half edgeW = half(0.65 + 0.80 * float(omz));    // у края слой ближе к лучу зрения: нити плотнее
         half3 front = mix(cC, n1, half(0.35)) * (l1 * 0.80) + mix(cC, n2, half(0.35)) * (l2 * 0.72)
-            + n1 * (w1 * 0.34 + h1 * 0.30) + n2 * (w2 * 0.30 + h2 * 0.26) + cB * (haze * 0.14) + cWB * (l1 * l2 * 0.9);
+            + n1 * (w1 * 0.44 + h1 * 0.36) + n2 * (w2 * 0.39 + h2 * 0.31) + cB * (haze * 0.18) + cWB * (l1 * l2 * 0.8);
         half3 back = mix(cB, cC, half(0.3)) * bl * 0.20;
         half3 veils = (front * edgeW + back) * gain * half(0.92 + 0.18 * float(pu) + 0.20 * float(dr));
         half3 mapped = (half3(1.0) - exp(-veils * 1.5)) * 0.90;
