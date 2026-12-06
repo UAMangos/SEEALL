@@ -21,92 +21,82 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.unit.dp
 import com.invisible.app.audio.AudioEngine
 import com.invisible.app.audio.MusicPulse
 import com.invisible.app.ui.screens.VolumeButton
 import com.invisible.app.ui.theme.NeonCyan
 import kotlinx.coroutines.delay
+import androidx.compose.ui.graphics.nativeCanvas
 import kotlin.math.PI
-import kotlin.math.asin
+import kotlin.math.floor
 import kotlin.math.cos
-import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-private const val VN = 2200                    // микро-частиц на сфере Фибоначчи
-private const val VSHOCKS = 4                  // одновременных энергетических волн от тапов
-private const val VSHOCK_LIFE = 1.8f           // секунд жизни волны
+private const val VN = 12000                   // микро-частиц на сфере Фибоначчи
 private const val VGOLDEN = 2.3999631f         // золотой угол, рад
 private const val VTAU = (2.0 * PI).toFloat()
-private const val VAUTO_SPIN = 0.28f           // собственное вращение сферы, рад/с
 private const val VHIDE_MS = 3000L             // через сколько кнопка «Выход» скрывается
+
+// бакеты рендера: глубина (far → near) × тон освещения × оттенок. Один вызов drawPoints на бакет, цвет из готовой таблицы
+private const val VD = 6
+private const val VT = 5
+private const val VH = 24
+private const val VB = VD * VT * VH
 
 /** Неоновая палитра по кругу: изумруд #00FF88 → циан #00F3FF → пурпур #FF00FF → синий #0066FF → снова изумруд. */
 private val PAL_R = floatArrayOf(0f, 0f, 1f, 0f)
 private val PAL_G = floatArrayOf(1f, 0.953f, 0f, 0.4f)
 private val PAL_B = floatArrayOf(0.533f, 1f, 1f, 1f)
 
+// три волновых вектора мягких низкочастотных складок (круглые «перекаты» без острых углов) и их амплитуды
+private const val K1X = 1.1f; private const val K1Y = 4.2f; private const val K1Z = 0.6f; private const val A1 = 0.50f
+private const val K2X = 2.6f; private const val K2Y = -1.4f; private const val K2Z = -2.2f; private const val A2 = 0.30f
+private const val K3X = -1.8f; private const val K3Y = 2.0f; private const val K3Z = 3.4f; private const val A3 = 0.20f
+
 /** Всё состояние эффекта в примитивных массивах: в кадре ничего не создаётся (Zero-GC). */
 private class VortexState {
-    // направления частиц на единичной сфере, широта/долгота и оттенок
+    // направления частиц на единичной сфере
     val dx = FloatArray(VN)
     val dy = FloatArray(VN)
     val dz = FloatArray(VN)
-    val lat = FloatArray(VN)
-    val lon = FloatArray(VN)
-    val hue = FloatArray(VN)
 
-    // результат кадра: экранная позиция, радиус точки, глубина 0..1, цвет и прозрачность, «гребень» волны
+    // результат кадра: экранная позиция и номер бакета
     val px = FloatArray(VN)
     val py = FloatArray(VN)
-    val pr = FloatArray(VN)
-    val pd = FloatArray(VN)
-    val pcr = FloatArray(VN)
-    val pcg = FloatArray(VN)
-    val pcb = FloatArray(VN)
-    val pca = FloatArray(VN)
-    val pcrest = FloatArray(VN)
+    val key = IntArray(VN)
+    // подсчёт по бакетам и упорядоченные по бакетам координаты (счётная сортировка, без сортировки объектов)
+    val cnt = IntArray(VB + 1)
+    val ord = FloatArray(VN * 2)
+    // таблица цветов бакетов (ARGB) и толщина точки по уровню глубины
+    val lut = IntArray(VB)
+    val dotPx = FloatArray(VD)
 
-    // время и физика вращения
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeCap = android.graphics.Paint.Cap.ROUND
+    }
+
+    // время и фазы
     var lastT = -1f
     var clock = 0f
     var ph1 = 0f
     var ph2 = 0f
+    var ph3 = 0f
     var hueT = 0f
-    var yaw = 0f
-    var pitch = 0.35f
-    var vYaw = VAUTO_SPIN
-    var vPitch = 0f
-    var pendYaw = 0f
-    var pendPitch = 0f
-    var touching = false
 
     // музыка
     var peak = 0.3f
     var beat = 0f
-
-    // энергетические волны от тапов
-    val wx = FloatArray(VSHOCKS)
-    val wy = FloatArray(VSHOCKS)
-    val wt = FloatArray(VSHOCKS) { -100f }
-    var wNext = 0
-    // активные волны текущего кадра
-    val aR = FloatArray(VSHOCKS)
-    val aA = FloatArray(VSHOCKS)
-    val aX = FloatArray(VSHOCKS)
-    val aY = FloatArray(VSHOCKS)
 
     /** Кнопка «Выход» была видна в момент касания: только такое касание может её нажать. */
     var armed = false
@@ -116,28 +106,43 @@ private class VortexState {
             val z = 1f - 2f * (i + 0.5f) / VN
             val ring = sqrt(max(0f, 1f - z * z))
             val lo = ((i * VGOLDEN) % VTAU)
-            lat[i] = asin(z)
-            lon[i] = lo
             dx[i] = ring * cos(lo)
             dz[i] = ring * sin(lo)
             dy[i] = z
-            hue[i] = lo / VTAU
         }
-    }
-
-    fun addShock(x: Float, y: Float) {
-        wx[wNext] = x
-        wy[wNext] = y
-        wt[wNext] = clock
-        wNext = (wNext + 1) % VSHOCKS
+        // цвет бакета: палитра × освещение, дальняя сторона уходит в глубокий синий/чёрный туман, белого пересвета нет
+        for (d in 0 until VD) {
+            val dn = (d + 0.5f) / VD
+            val fg = (1f - dn) * (1f - dn) * 0.90f
+            val a = (0.35f + 0.60f * dn).coerceIn(0f, 1f)
+            for (t in 0 until VT) {
+                val tone = 0.20f + 0.80f * t / (VT - 1)
+                for (h in 0 until VH) {
+                    val pos = h * 4f / VH
+                    val i0 = pos.toInt().coerceIn(0, 3)
+                    val i1 = (i0 + 1) and 3
+                    val fr = pos - i0
+                    var r = (PAL_R[i0] + (PAL_R[i1] - PAL_R[i0]) * fr) * tone
+                    var g = (PAL_G[i0] + (PAL_G[i1] - PAL_G[i0]) * fr) * tone
+                    var b = (PAL_B[i0] + (PAL_B[i1] - PAL_B[i0]) * fr) * tone
+                    r += (0.01f - r) * fg
+                    g += (0.03f - g) * fg
+                    b += (0.22f - b) * fg
+                    lut[(d * VT + t) * VH + h] = android.graphics.Color.argb(
+                        (a * 255f).toInt(), (r.coerceIn(0f, 1f) * 255f).toInt(),
+                        (g.coerceIn(0f, 1f) * 255f).toInt(), (b.coerceIn(0f, 1f) * 255f).toInt()
+                    )
+                }
+            }
+        }
     }
 }
 
 /**
  * Заставка «Неоновый 3D-вихрь» (Particle Vortex Sphere). Идёт бесконечно, пока пользователь сам не выйдет:
  * кнопкой «Выход» или системным жестом «Назад». Кнопка через 3 с плавно гаснет и возвращается на 3 с от любого касания;
- * невидимая кнопка не нажимается (первое касание её только показывает), поэтому случайный тап или вращение сферы
- * пальцем заставку не закрывают. Палец закручивает сферу, тап пускает по ней энергетическую волну.
+ * невидимая кнопка не нажимается (первое касание её только показывает). Сфера живёт сама: прикосновения её не вращают
+ * и волн не вызывают, она плавно поворачивается сразу по трём осям.
  */
 @Composable
 fun NeonVortexScreensaver(onExit: () -> Unit) {
@@ -163,27 +168,10 @@ fun NeonVortexScreensaver(onExit: () -> Unit) {
             .background(Color.Black)
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    // смотрим на касания первыми и ничего не поглощаем: кнопка под пальцем остаётся рабочей
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    // касание только показывает кнопку «Выход»; смотрим первыми и ничего не поглощаем, кнопка под пальцем остаётся рабочей
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     st.armed = btnAlpha.value > 0.6f
                     touchTick++
-                    var moved = false
-                    st.touching = true
-                    while (true) {
-                        val ev = awaitPointerEvent(PointerEventPass.Initial)
-                        val ch = ev.changes.firstOrNull() ?: break
-                        if (!ch.pressed) break
-                        val ddx = ch.position.x - down.position.x
-                        val ddy = ch.position.y - down.position.y
-                        if (!moved && sqrt(ddx * ddx + ddy * ddy) > viewConfiguration.touchSlop) moved = true
-                        if (moved) {
-                            val pc = ch.positionChange()
-                            st.pendYaw += pc.x * 0.008f
-                            st.pendPitch -= pc.y * 0.008f
-                        }
-                    }
-                    st.touching = false
-                    if (!moved) st.addShock(down.position.x, down.position.y)
                 }
             }
             .drawWithCache {
@@ -198,9 +186,11 @@ fun NeonVortexScreensaver(onExit: () -> Unit) {
                     center = Offset(cx, cy),
                     radius = rad * 1.9f
                 )
-                val ringStroke = Stroke(2f * u)
+                // диаметр точек 1.3 px (дальние) … 2.2 px (ближние); на плотных экранах чуть крупнее, чтобы не пропадали
+                val pxK = (u / 2.75f).coerceIn(0.9f, 1.5f)
+                for (d in 0 until VD) st.dotPx[d] = (1.3f + 0.9f * (d + 0.5f) / VD) * pxK
                 onDrawBehind {
-                    drawVortex(st, time.value, cx, cy, rad, u, fog, ringStroke)
+                    drawVortex(st, time.value, cx, cy, rad, fog)
                 }
             }
     ) {
@@ -222,163 +212,130 @@ fun NeonVortexScreensaver(onExit: () -> Unit) {
     }
 }
 
-private fun DrawScope.drawVortex(
-    st: VortexState, t: Float, cx: Float, cy: Float, rad: Float, u: Float, fog: Brush, ringStroke: Stroke
-) {
+private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float, rad: Float, fog: Brush) {
     // ---- время кадра
     val dt = if (st.lastT < 0f) 0.008f else (t - st.lastT).coerceIn(0f, 0.05f)
     st.lastT = t
     st.clock += dt
+    val ck = st.clock
 
-    // ---- музыка: нормируем и сглаживаем; без разрешения на звук остаётся мягкое «дыхание»
+    // ---- музыка: нормируем и мягко сглаживаем; без разрешения на звук остаётся спокойное «дыхание»
     val raw = MusicPulse.pulse.floatValue
     st.peak = max(0.25f, max(st.peak - dt * 0.05f, raw))
     val tgt = (raw / st.peak).coerceIn(0f, 1f)
-    st.beat += (tgt - st.beat) * min(1f, dt * (if (tgt > st.beat) 6f else 2.2f))
-    val breath = 0.5f + 0.5f * sin(st.clock * 1.3f)
+    st.beat += (tgt - st.beat) * min(1f, dt * (if (tgt > st.beat) 3.5f else 1.6f))
+    val breath = 0.5f + 0.5f * sin(ck * 1.1f)
     val pulse = (st.beat + 0.20f * breath).coerceIn(0f, 1.2f)
-    val amp = 0.11f + 0.07f * pulse                // размах складок
-    val speed = 1f + 0.30f * pulse                 // скорость волн
-    // фазы волн копятся, поэтому скорость меняется без скачков
-    st.ph1 += dt * 2.5f * speed
-    st.ph2 += dt * 1.7f * speed
-    st.hueT += dt * 0.045f
+    val amp = 0.10f + 0.05f * pulse                // размах складок
+    val speed = 1f + 0.22f * pulse                 // скорость волн
+    // фазы копятся, поэтому скорость меняется без скачков; волны медленные и вязкие
+    st.ph1 += dt * 0.95f * speed
+    st.ph2 += dt * 0.62f * speed
+    st.ph3 += dt * 0.47f * speed
+    st.hueT += dt * 0.035f
 
-    // ---- вращение: палец закручивает сферу, после отпускания она по инерции возвращается к своему вращению
-    if (st.touching) {
-        val k = min(1f, dt * 14f)
-        val inv = 1f / max(dt, 0.001f)
-        st.vYaw += (st.pendYaw * inv - st.vYaw) * k
-        st.vPitch += (st.pendPitch * inv - st.vPitch) * k
-        st.yaw += st.pendYaw
-        st.pitch += st.pendPitch
-        st.pendYaw = 0f
-        st.pendPitch = 0f
-    } else {
-        st.yaw += st.vYaw * dt
-        st.pitch += st.vPitch * dt
-        st.vYaw += (VAUTO_SPIN - st.vYaw) * min(1f, dt * 1.3f)
-        st.vPitch *= exp(-2.2f * dt)
-        st.pitch += (0.35f - st.pitch) * min(1f, dt * 0.6f)
-    }
-    st.pitch = st.pitch.coerceIn(-1.25f, 1.25f)
-    if (st.yaw > VTAU) st.yaw -= VTAU else if (st.yaw < -VTAU) st.yaw += VTAU
-    val cyw = cos(st.yaw)
-    val syw = sin(st.yaw)
-    val cp = cos(st.pitch)
-    val sp = sin(st.pitch)
-
-    // ---- активные энергетические волны этого кадра
-    var nAct = 0
-    for (k in 0 until VSHOCKS) {
-        val age = st.clock - st.wt[k]
-        if (age < 0f || age > VSHOCK_LIFE) continue
-        val f = age / VSHOCK_LIFE
-        st.aR[nAct] = age * rad * 1.25f
-        st.aA[nAct] = (1f - f) * (1f - f)
-        st.aX[nAct] = st.wx[k]
-        st.aY[nAct] = st.wy[k]
-        nAct++
-    }
-    val sigma = rad * 0.16f
+    // ---- автономное 3D-вращение сразу по трём осям: плавные синусоиды с разным периодом
+    val yaw = 0.40f * ck + 0.55f * sin(ck * 0.13f)
+    val pitch = 0.50f * sin(ck * 0.11f + 1.0f) + 0.22f * sin(ck * 0.071f)
+    val roll = 0.38f * sin(ck * 0.087f + 2.0f)
+    val cy0 = cos(yaw); val sy0 = sin(yaw)
+    val cp = cos(pitch); val sp = sin(pitch)
+    val cr = cos(roll); val sr = sin(roll)
+    val m00 = cr * cy0 - sr * sp * sy0
+    val m01 = -sr * cp
+    val m02 = cr * sy0 + sr * sp * cy0
+    val m10 = sr * cy0 + cr * sp * sy0
+    val m11 = cr * cp
+    val m12 = sr * sy0 - cr * sp * cy0
+    val m20 = -cp * sy0
+    val m21 = sp
+    val m22 = cp * cy0
+    // свет (сверху-слева-спереди) переводим в систему сферы один раз за кадр
+    val lx = -0.45f; val ly = -0.55f; val lz = 0.70f
+    val lox = m00 * lx + m10 * ly + m20 * lz
+    val loy = m01 * lx + m11 * ly + m21 * lz
+    val loz = m02 * lx + m12 * ly + m22 * lz
     val focal = rad * 3.4f
+    val zNorm = 0.5f / (rad * (1f + amp))
 
     // ---- фон: тёмно-синий туман за сферой, дышит в такт музыке
-    drawCircle(fog, radius = rad * 1.9f, center = Offset(cx, cy), alpha = 0.55f + 0.35f * pulse)
+    drawCircle(fog, radius = rad * 1.9f, center = Offset(cx, cy), alpha = 0.55f + 0.30f * pulse)
 
-    // ---- расчёт всех частиц
+    // ---- проход 1: положение, освещение рельефа и бакет каждой частицы
+    java.util.Arrays.fill(st.cnt, 0)
     for (i in 0 until VN) {
-        val la = st.lat[i]
-        val lo = st.lon[i]
-        // гармонические 3D-волны-складки
-        val wv = sin(la * 6f + lo * 4f - st.ph1) + 0.5f * cos(la * 3f - lo * 5f + st.ph2)
-        val r = rad * (1f + amp * wv * 0.667f)
-        val x = st.dx[i] * r
-        val y = st.dy[i] * r
-        val z = st.dz[i] * r
-        // поворот: сначала вокруг вертикали, потом наклон
-        val x1 = x * cyw + z * syw
-        val z1 = -x * syw + z * cyw
-        val y2 = y * cp - z1 * sp
-        val z2 = y * sp + z1 * cp
+        val ddx = st.dx[i]
+        val ddy = st.dy[i]
+        val ddz = st.dz[i]
+        val a1 = K1X * ddx + K1Y * ddy + K1Z * ddz - st.ph1
+        val a2 = K2X * ddx + K2Y * ddy + K2Z * ddz + st.ph2
+        val a3 = K3X * ddx + K3Y * ddy + K3Z * ddz - st.ph3
+        val c1 = A1 * cos(a1)
+        val c2 = A2 * cos(a2)
+        val c3 = A3 * cos(a3)
+        val wv = A1 * sin(a1) + A2 * sin(a2) + A3 * sin(a3)   // -1..1, округлые многослойные гармоники
+        // градиент складок вдоль поверхности → наклон нормали (рельефное освещение)
+        val gx = c1 * K1X + c2 * K2X + c3 * K3X
+        val gy = c1 * K1Y + c2 * K2Y + c3 * K3Y
+        val gz = c1 * K1Z + c2 * K2Z + c3 * K3Z
+        val gd = gx * ddx + gy * ddy + gz * ddz
+        val nx = ddx - amp * (gx - gd * ddx)
+        val ny = ddy - amp * (gy - gd * ddy)
+        val nz = ddz - amp * (gz - gd * ddz)
+        val lit = (nx * lox + ny * loy + nz * loz) / sqrt(nx * nx + ny * ny + nz * nz)
+        val ls = (0.5f + 0.5f * lit).coerceIn(0f, 1f)
+        val shade = ls * ls * (3f - 2f * ls)                  // ложбинки темнее, гребни светлее
+        val tone = shade * (0.78f + 0.22f * (0.5f + 0.5f * wv))
 
-        // энергетическая волна: кольцо расходится от места тапа и выталкивает частицы
-        var lift = 0f
-        if (nAct > 0) {
-            val sx0 = cx + x1
-            val sy0 = cy + y2
-            for (k in 0 until nAct) {
-                val ex = sx0 - st.aX[k]
-                val ey = sy0 - st.aY[k]
-                val z0 = (sqrt(ex * ex + ey * ey) - st.aR[k]) / sigma
-                if (z0 > -3f && z0 < 3f) lift += exp(-z0 * z0) * st.aA[k]
+        val r = rad * (1f + amp * wv)
+        val x = ddx * r
+        val y = ddy * r
+        val z = ddz * r
+        val z2 = m20 * x + m21 * y + m22 * z
+        val persp = focal / (focal - z2)
+        st.px[i] = cx + (m00 * x + m01 * y + m02 * z) * persp
+        st.py[i] = cy + (m10 * x + m11 * y + m12 * z) * persp
+
+        val d01 = (0.5f + z2 * zNorm).coerceIn(0f, 0.9999f)
+        val dl = (d01 * VD).toInt()
+        val tl = (tone * VT).toInt().coerceIn(0, VT - 1)
+        // оттенок идёт полосами по поверхности и перетекает со временем
+        val hp = 0.55f + 0.42f * ddy + 0.15f * ddx + 0.12f * wv + st.hueT
+        val hf = hp - floor(hp)
+        val hb = (hf * VH).toInt().coerceAtMost(VH - 1)
+        val k = (dl * VT + tl) * VH + hb
+        st.key[i] = k
+        st.cnt[k + 1]++
+    }
+
+    // ---- проход 2: префиксные суммы → начало каждого бакета
+    for (b in 0 until VB) st.cnt[b + 1] += st.cnt[b]
+
+    // ---- проход 3: раскладываем координаты по бакетам (дальние бакеты идут первыми)
+    for (i in 0 until VN) {
+        val k = st.key[i]
+        val p = st.cnt[k]++
+        st.ord[p * 2] = st.px[i]
+        st.ord[p * 2 + 1] = st.py[i]
+    }
+    // после раскладки cnt[k] = конец бакета k; начало бакета k — конец предыдущего
+
+    // ---- проход 4: один drawPoints на бакет, без объектов в кадре
+    val nc = drawContext.canvas.nativeCanvas
+    val paint = st.paint
+    var start = 0
+    var lastD = -1
+    for (b in 0 until VB) {
+        val end = st.cnt[b]
+        if (end > start) {
+            val dl = b / (VT * VH)
+            if (dl != lastD) {
+                paint.strokeWidth = st.dotPx[dl]
+                lastD = dl
             }
-            lift = min(lift, 1.4f)
+            paint.color = st.lut[b]
+            nc.drawPoints(st.ord, start * 2, (end - start) * 2, paint)
         }
-        val g = 1f + 0.16f * lift
-        val persp = focal / (focal - z2 * g)
-        val sx = cx + x1 * g * persp
-        val sy = cy + y2 * g * persp
-        st.px[i] = sx
-        st.py[i] = sy
-
-        // глубина 0 (дальняя сторона) .. 1 (ближняя)
-        val d = (0.5f + 0.5f * z2 / (rad * (1f + amp))).coerceIn(0f, 1f)
-        st.pd[i] = d
-        val crest = ((wv + 1.5f) * 0.3333f).coerceIn(0f, 1f)
-        st.pcrest[i] = crest
-        st.pr[i] = (0.55f + 1.7f * d * d + 1.5f * crest * d * d + 1.2f * lift) * u * persp
-
-        // цвет: плавный перелив по поверхности, на дальней стороне уходит в тёмно-синий туман глубины
-        val hp = (st.hue[i] + la * 0.11f + st.hueT) % 1f
-        val pos = (if (hp < 0f) hp + 1f else hp) * 4f
-        val i0 = pos.toInt().coerceIn(0, 3)
-        val i1 = (i0 + 1) and 3
-        val fr = pos - i0
-        var cr = PAL_R[i0] + (PAL_R[i1] - PAL_R[i0]) * fr
-        var cg = PAL_G[i0] + (PAL_G[i1] - PAL_G[i0]) * fr
-        var cb = PAL_B[i0] + (PAL_B[i1] - PAL_B[i0]) * fr
-        val bright = 0.55f + 0.45f * crest + 0.5f * lift
-        cr *= bright
-        cg *= bright
-        cb *= bright
-        val fg = (1f - d) * (1f - d) * 0.85f
-        st.pcr[i] = (cr + (0.02f - cr) * fg).coerceIn(0f, 1f)
-        st.pcg[i] = (cg + (0.05f - cg) * fg).coerceIn(0f, 1f)
-        st.pcb[i] = (cb + (0.30f - cb) * fg).coerceIn(0f, 1f)
-        st.pca[i] = (0.30f + 0.70f * d).coerceIn(0f, 1f)
-    }
-
-    // ---- рисование: сначала дальняя половина (обычное смешивание, туман), затем ближняя (свечение Plus)
-    for (i in 0 until VN) {
-        if (st.pd[i] >= 0.5f) continue
-        drawCircle(
-            Color(st.pcr[i], st.pcg[i], st.pcb[i], st.pca[i] * 0.75f),
-            st.pr[i], Offset(st.px[i], st.py[i])
-        )
-    }
-    for (i in 0 until VN) {
-        val d = st.pd[i]
-        if (d < 0.5f) continue
-        val p = Offset(st.px[i], st.py[i])
-        if (st.pcrest[i] > 0.62f && d > 0.6f) {
-            // гребни волн светятся мягким ореолом
-            drawCircle(
-                Color(st.pcr[i], st.pcg[i], st.pcb[i], 0.10f + 0.10f * pulse),
-                st.pr[i] * 3.2f, p, blendMode = BlendMode.Plus
-            )
-        }
-        drawCircle(
-            Color(st.pcr[i], st.pcg[i], st.pcb[i], st.pca[i]),
-            st.pr[i], p, blendMode = BlendMode.Plus
-        )
-    }
-
-    // ---- кольца энергетических волн поверх сферы
-    for (k in 0 until nAct) {
-        drawCircle(
-            Color(0f, 0.953f, 1f, 0.55f * st.aA[k]),
-            st.aR[k], Offset(st.aX[k], st.aY[k]), style = ringStroke, blendMode = BlendMode.Plus
-        )
+        start = end
     }
 }
