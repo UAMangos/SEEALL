@@ -133,29 +133,31 @@ half4 main(float2 fc) {
         half v1 = half(exp(-F.x * F.x * 34.0) + 0.10 * exp(-F.x * F.x * 5.0));
         half v2 = half(exp(-F.y * F.y * 55.0) + 0.08 * exp(-F.y * F.y * 7.0));
         half v3 = half(exp(-F.z * F.z * 95.0));
-        half veil = v1 * 1.90 + v2 * 1.45 + v3 * 1.10;
+        half veil = v1 * 1.30 + v2 * 1.00 + v3 * 0.75;
         // тонкие розовые жгуты: узкие пояса двух других полей
-        half pinkThin = half(exp(-F.y * F.y * 170.0) * 1.6 + exp(-F.z * F.z * 230.0) * 1.0);
+        half pinkThin = half(exp(-F.y * F.y * 170.0) * 1.2 + exp(-F.z * F.z * 230.0) * 0.8);
+        // розовые жгуты живут только у самой кромки и не уходят вниз внутрь шара: без отдельной «петельки» (там ровное розовое свечение ободка)
+        pinkThin = pinkThin * half(1.0 - smoothstep(0.10, 0.50, p.y) * (1.0 - smoothstep(0.80, 0.97, r)));
         half b1 = half(exp(-Bk.x * Bk.x * 30.0));
         half b2 = half(exp(-Bk.y * Bk.y * 48.0));
         half bveil = b1 * 0.80 + b2 * 0.50;
 
         // шёлковый перелив яркости вдоль вуалей: прозрачные и плотные участки
-        half sheen = half(0.65 + 0.35 * sin(nf.x * 3.1 - nf.y * 2.2 + nf.z * 1.6 + t * 0.23));
+        half sheen = half(0.60 + 0.40 * sin(nf.x * 3.1 - nf.y * 2.2 + nf.z * 1.6 + t * 0.23));
 
         // цвет вуали течёт между электрик-синим и ледяным цианом; внизу слева уходит в розово-пурпурный
         half s = half(0.5 + 0.5 * sin(nf.x * 2.3 + nf.y * 1.7 - nf.z * 1.9 + t * 0.20));
         half3 tint = mix(cB, cC, smoothstep(0.25, 0.75, s));
         half pz = half(smoothstep(0.10, 1.10, 0.70 * p.y - 0.55 * p.x));
-        tint = mix(tint, cP, pz * 0.65);
+        tint = mix(tint, cP, pz * 0.55 * half(smoothstep(0.55, 0.95, r)));
 
         half edgeW = half(0.55 + 0.80 * float(omz));              // у края слой ближе к лучу зрения: вуали гуще
         // абсолютно гладкая стеклянная поверхность: никакого зерна и шума, только чёткие ленты
-        half3 front = tint * veil * sheen * edgeW * 1.15 + cP * pinkThin * edgeW * 0.85;
-        half3 back = mix(cB, tint, 0.5) * bveil * 0.55;
+        half3 front = tint * veil * sheen * edgeW * 0.95 + cP * pinkThin * edgeW * 0.60;
+        half3 back = mix(cB, tint, 0.5) * bveil * 0.45;
         half3 veils = (front + back) * gain * half(0.9 + 0.2 * float(pu) + 0.25 * float(dr));
         // мягкое насыщение вместо пересвета: цвет сохраняется
-        half3 mapped = half3(1.0) - exp(-veils * 2.0);
+        half3 mapped = (half3(1.0) - exp(-veils * 1.5)) * 0.88;   // шёлковая полупрозрачность: потолок 0,88, белой обводки внутри лент нет
 
         // глубокое тёмное стекло #02050E и лёгкий синий объём у края
         half3 glass = half3(0.008, 0.020, 0.055) + cB * (0.07 * omz * omz);
@@ -163,11 +165,11 @@ half4 main(float2 fc) {
         // мягкий ободок Френеля без ровной линии; снизу и слева мощный HDR-пересвет: пурпур #FF1E8A, розовый #FF5599, белый центр
         float dpx = (1.0 - r) * iCR.z;
         half rim = half(exp(-dpx / 16.0)) * 0.22;
-        half hdrWide = half(exp(-dpx / 34.0)) * wBL2;
+        half hdrWide = half(exp(-dpx / 38.0)) * wBL2;
         half hdrCore = half(exp(-dpx * dpx / 70.0)) * wBL;
         half hdrWhite = half(exp(-dpx * dpx / 16.0)) * wBL * wBL;
         half3 rimLit = mix(cC, cP, wBL * 0.90) * rim * half(0.78 + 0.22 * float(pu)) * gain
-            + (cP * (hdrWide * 1.10) + cP2 * (hdrCore * 1.35) + cW * (hdrWhite * 1.6 + hdrCore * 0.35)) * half(fk)
+            + (cP * (hdrWide * 1.40) + cP2 * (hdrCore * 1.35) + cW * (hdrWhite * 1.6 + hdrCore * 0.35)) * half(fk)
             + cB * (omz * omz * omz * 0.55);
 
         half3 touchGlow = mix(cC, cP, half(0.5 + 0.5 * sin(t * 1.4))) * half(g * 0.30) * gain;

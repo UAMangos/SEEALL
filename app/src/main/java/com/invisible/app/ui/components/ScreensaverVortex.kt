@@ -41,35 +41,47 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-private const val VN = 14000                   // микро-частиц на сфере Фибоначчи
-private const val VGOLDEN = 2.3999631f         // золотой угол, рад
+// регулярная UV-сетка: 110 параллелей × 110 меридианов, без случайных сдвигов. Именно ровные ряды широты и долготы дают
+// эффект переливающейся «шёлковой ткани», когда по ним проходит волна
+private const val VROWS = 110
+private const val VCOLS = 110
+private const val VN = VROWS * VCOLS               // 12 100 точек
 private const val VTAU = (2.0 * PI).toFloat()
 private const val VHIDE_MS = 3000L             // через сколько кнопка «Выход» скрывается
 
-// бакеты рендера: глубина (far → near) × тон освещения × оттенок. Два вызова drawPoints на бакет (гало и ядро), цвет из готовой таблицы
+// бакеты рендера: класс глубины (back → front) × тон освещения × оттенок. До двух вызовов drawPoints на бакет (гало и ядро)
 private const val VD = 6
 private const val VT = 6
 private const val VH = 32
 private const val VB = VD * VT * VH
-private const val VHALO_MIN_T = 2              // гало получают только бакеты от этого тона и ярче (гребни)
+private const val VHALO_MIN_T = 2              // гало получают только резкие классы и тона от этого уровня (гребни)
 
 /**
- * Палитра привязана к экрану, а не к сфере: слева изумрудно-зелёный #00FF88, в центре розово-фиолетовый неон #FF33CC,
- * справа насыщенный ультрамарин #1E50FF; между ними бирюзовый и фиолетовый переходы без «серой» середины.
+ * Классы глубины по zn = z/R (−1 дальняя сторона … +1 ближняя точка). Depth-of-Field:
+ *  0: zn < −0.2   — дальняя сторона, едва видна;
+ *  1: −0.2…0.0, 2: 0.0…0.1 — край шара (верх, низ, бока): широкие мягкие полупрозрачные кружки-боке 4–7 px;
+ *  3: 0.1…0.3     — переход к резкости;
+ *  4: 0.3…0.6, 5: > 0.6 — передние гребни: мелкие резкие яркие точки 1.3–1.8 px.
  */
-private val PAL_POS = floatArrayOf(0.00f, 0.22f, 0.50f, 0.74f, 0.88f, 1.00f)
-private val PAL_R = floatArrayOf(0.000f, 0.070f, 1.000f, 0.540f, 0.118f, 0.231f)   // … → #1E50FF → #3B82F6
-private val PAL_G = floatArrayOf(1.000f, 0.780f, 0.200f, 0.235f, 0.314f, 0.510f)
-private val PAL_B = floatArrayOf(0.533f, 0.780f, 0.800f, 1.000f, 1.000f, 0.965f)
+private val DOF_SIZE = floatArrayOf(1.0f, 7.0f, 5.5f, 2.4f, 1.8f, 1.3f)
+private val DOF_ALPHA = floatArrayOf(0.10f, 0.13f, 0.17f, 0.55f, 0.90f, 1.00f)
 
-private const val SHADOW_FLOOR = 0.12f         // порог теней: ниже него — чёрная ложбинка
-private const val BRIGHT = 1.38f               // общая яркость частиц (+38%)
+/**
+ * Палитра привязана к экрану: слева изумрудный #00FF88, в центре ярко-розовый (блик на гребнях бело-сиреневый #FFD6FF),
+ * справа насыщенный кобальтовый #2563EB; между ними бирюзовый и фиолетовый переходы без «серой» середины.
+ */
+private val PAL_POS = floatArrayOf(0.00f, 0.22f, 0.50f, 0.74f, 1.00f)
+private val PAL_R = floatArrayOf(0.000f, 0.070f, 1.000f, 0.540f, 0.145f)
+private val PAL_G = floatArrayOf(1.000f, 0.780f, 0.200f, 0.235f, 0.388f)
+private val PAL_B = floatArrayOf(0.533f, 0.780f, 0.800f, 1.000f, 0.922f)
 
-// три волновых вектора: главная волна (|k| ≈ 5) катится 2–3 широкими диагональными гребнями, две другие совсем слабые и
-// низкочастотные (|k| ≈ 3–4), чтобы не было мелкой бугристости: сфера остаётся округлым упругим шаром
-private const val K1X = 2.6f; private const val K1Y = 4.2f; private const val K1Z = 1.0f; private const val A1 = 0.78f
-private const val K2X = 1.8f; private const val K2Y = -2.6f; private const val K2Z = 2.0f; private const val A2 = 0.17f
-private const val K3X = -1.6f; private const val K3Y = 1.8f; private const val K3Z = 2.4f; private const val A3 = 0.05f
+private const val SHADOW_FLOOR = 0.12f         // порог теней: ниже него — ложбинка
+private const val BRIGHT = 1.38f               // общая яркость частиц
+
+// гармоника складок sin(lat*9 + lon*3 − t): 6–8 параллельных диагональных волн, скорость и размах зависят от музыки
+private const val WK_LAT = 9f
+private const val WK_LON = 3f
+private const val WAVE_SPEED = 1.5f
 
 /** Всё состояние эффекта в примитивных массивах: в кадре ничего не создаётся (Zero-GC). */
 private class VortexState {
@@ -77,6 +89,12 @@ private class VortexState {
     val dx = FloatArray(VN)
     val dy = FloatArray(VN)
     val dz = FloatArray(VN)
+    // широта, долгота и касательные базисы сетки (для волны и её градиента)
+    val lat = FloatArray(VN)
+    val lon = FloatArray(VN)
+    val cLat = FloatArray(VN)      // cos(широты), не меньше 0.2 (чтобы градиент по долготе не взрывался у полюсов)
+    val cLon = FloatArray(VN)
+    val sLon = FloatArray(VN)
 
     // результат кадра: экранная позиция и номер бакета
     val px = FloatArray(VN)
@@ -115,23 +133,30 @@ private class VortexState {
     var armed = false
 
     init {
-        // случайный микро-сдвиг (jitter) широты и долготы каждой частицы: регулярные ряды «вязаного узора» исчезают,
-        // частицы образуют однородную плотную массу (генерация один раз, в кадре ничего не создаётся)
-        val rnd = java.util.Random(20261206L)
-        for (i in 0 until VN) {
-            val zi = (i + 0.5f + (rnd.nextFloat() - 0.5f) * 0.6f).coerceIn(0f, VN.toFloat())
-            val z = 1f - 2f * zi / VN
-            val ring = sqrt(max(0f, 1f - z * z))
-            val lo = (((i + (rnd.nextFloat() - 0.5f) * 0.6f) * VGOLDEN) % VTAU + VTAU) % VTAU
-            dx[i] = ring * cos(lo)
-            dz[i] = ring * sin(lo)
-            dy[i] = z
+        // регулярная UV-сетка: параллели с шагом π/110, меридианы с шагом 2π/110
+        for (iy in 0 until VROWS) {
+            val la = ((iy + 0.5f) / VROWS - 0.5f) * PI.toFloat()
+            val cl = cos(la)
+            val sl = sin(la)
+            for (ix in 0 until VCOLS) {
+                val i = iy * VCOLS + ix
+                val lo = ix * VTAU / VCOLS
+                val co = cos(lo)
+                val so = sin(lo)
+                dx[i] = cl * co
+                dy[i] = sl
+                dz[i] = cl * so
+                lat[i] = la
+                lon[i] = lo
+                cLat[i] = max(cl, 0.2f)
+                cLon[i] = co
+                sLon[i] = so
+            }
         }
-        // цвет бакета: палитра × освещение; дальняя сторона почти уходит в чёрный (глубина), ложбинки (низкий тон) — глубокая тень
+        // цвет бакета: палитра × освещение; класс глубины задаёт прозрачность (боке и дальняя сторона почти прозрачные);
+        // в тенях проглядывает мягкая тёмно-синяя фактура точек, на центральных гребнях — бело-сиреневый блик #FFD6FF
         for (d in 0 until VD) {
-            val dn = (d + 0.5f) / VD
-            val fg = (1f - dn) * (1f - dn) * 0.92f
-            val a = (0.10f + 0.90f * dn * dn).coerceIn(0f, 1f)
+            val a = DOF_ALPHA[d]
             for (t in 0 until VT) {
                 val f = t / (VT - 1f)
                 val tone = (0.025f + 0.975f * f * sqrt(f)) * BRIGHT
@@ -143,20 +168,21 @@ private class VortexState {
                     var r = (PAL_R[seg] + (PAL_R[seg + 1] - PAL_R[seg]) * fr) * tone
                     var g = (PAL_G[seg] + (PAL_G[seg + 1] - PAL_G[seg]) * fr) * tone
                     var b = (PAL_B[seg] + (PAL_B[seg + 1] - PAL_B[seg]) * fr) * tone
-                    // в тенях проглядывает мягкая тёмно-синяя фактура точек (низкие тона не чёрные)
+                    val ci = max(0f, 1f - kotlin.math.abs(hq - 0.5f) / 0.20f)
+                    val hl = 0.55f * ci * f * f * f
+                    r += (1.00f * tone - r) * hl
+                    g += (0.839f * tone - g) * hl
+                    b += (1.00f * tone - b) * hl
                     val sb = (1f - f) * (1f - f)
                     r += 0.02f * sb
                     g += 0.07f * sb
                     b += 0.30f * sb
-                    r += (0.005f - r) * fg
-                    g += (0.010f - g) * fg
-                    b += (0.060f - b) * fg
                     val k = (d * VT + t) * VH + h
                     val ri = (r.coerceIn(0f, 1f) * 255f).toInt()
                     val gi = (g.coerceIn(0f, 1f) * 255f).toInt()
                     val bi = (b.coerceIn(0f, 1f) * 255f).toInt()
                     lut[k] = android.graphics.Color.argb((a * 255f).toInt(), ri, gi, bi)
-                    lutHalo[k] = android.graphics.Color.argb((a * 0.07f * 255f).toInt(), ri, gi, bi)
+                    lutHalo[k] = android.graphics.Color.argb((a * 0.10f * 255f).toInt(), ri, gi, bi)
                 }
             }
         }
@@ -212,16 +238,15 @@ fun NeonVortexScreensaver(onExit: () -> Unit) {
                     center = Offset(cx, cy),
                     radius = rad * 1.9f
                 )
-                // диаметр ядра: ложбинки ~0.8 px, гребни 1.4 px (дальние) … 2.4 px (ближние); вокруг гребней слабое гало ×2.2, которое
-                // при сложении (PLUS) сливает соседние точки в сплошной светящийся хребет. На плотных экранах чуть крупнее
+                // диаметр по классу глубины (DOF_SIZE): резкие передние точки 1.3–1.8 px, боке по краю 5.5–7 px; на плотных экранах чуть крупнее.
+                // Гало (слабое, ×2.4) только у резких классов на ярких тонах
                 val pxK = (u / 2.75f).coerceIn(0.9f, 1.5f)
                 for (d in 0 until VD) {
-                    val crest = 1.2f + 1.2f * (d + 0.5f) / VD
                     for (t in 0 until VT) {
                         val f = t / (VT - 1f)
-                        val core = (0.8f + (crest - 0.8f) * f * f) * pxK
+                        val core = if (d in 1..2) DOF_SIZE[d] * pxK else DOF_SIZE[d] * (0.85f + 0.30f * f) * pxK
                         st.dotPx[d * VT + t] = core
-                        st.haloPx[d * VT + t] = if (t >= VHALO_MIN_T) core * 2.2f else 0f
+                        st.haloPx[d * VT + t] = if (d >= 3 && t >= VHALO_MIN_T) core * 2.4f else 0f
                     }
                 }
                 onDrawBehind {
@@ -261,12 +286,10 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     st.beat += (tgt - st.beat) * min(1f, dt * (if (tgt > st.beat) 3.5f else 1.6f))
     val breath = 0.5f + 0.5f * sin(ck * 1.1f)
     val pulse = (st.beat + 0.20f * breath).coerceIn(0f, 1.2f)
-    val amp = 0.095f + 0.010f * pulse              // размах складок: упругий округлый шар с шелковистыми складками
+    val amp = 0.070f + 0.025f * pulse              // размах складок: упругий округлый шар с шелковистыми складками
     val speed = 1f + 0.22f * pulse                 // скорость волн
     // фазы копятся, поэтому скорость меняется без скачков; волны медленные и вязкие
-    st.ph1 += dt * 0.95f * speed
-    st.ph2 += dt * 0.62f * speed
-    st.ph3 += dt * 0.47f * speed
+    st.ph1 += dt * WAVE_SPEED * speed
     st.hueT += dt * 0.035f
 
     // ---- автономное 3D-вращение сразу по трём осям: плавные синусоиды с разным периодом
@@ -291,7 +314,7 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     val loy = m01 * lx + m11 * ly + m21 * lz
     val loz = m02 * lx + m12 * ly + m22 * lz
     val focal = rad * 3.4f
-    val zNorm = 0.5f / (rad * (1f + amp))
+    val invRad = 1f / rad
 
     // ---- фон: едва заметный тёмно-синий туман за сферой, дышит в такт музыке
     val hd = 0.08f * sin(st.hueT * 8f)             // медленный дрейф цветов вдоль экрана
@@ -303,21 +326,18 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
         val ddx = st.dx[i]
         val ddy = st.dy[i]
         val ddz = st.dz[i]
-        val a1 = K1X * ddx + K1Y * ddy + K1Z * ddz - st.ph1
-        val a2 = K2X * ddx + K2Y * ddy + K2Z * ddz + st.ph2
-        val a3 = K3X * ddx + K3Y * ddy + K3Z * ddz - st.ph3
-        val c1 = A1 * cos(a1)
-        val c2 = A2 * cos(a2)
-        val c3 = A3 * cos(a3)
-        val wv = A1 * sin(a1) + A2 * sin(a2) + A3 * sin(a3)   // -1..1, округлые многослойные гармоники
-        // градиент складок вдоль поверхности → наклон нормали (рельефное освещение)
-        val gx = c1 * K1X + c2 * K2X + c3 * K3X
-        val gy = c1 * K1Y + c2 * K2Y + c3 * K3Y
-        val gz = c1 * K1Z + c2 * K2Z + c3 * K3Z
-        val gd = gx * ddx + gy * ddy + gz * ddz
-        val nx = ddx - amp * (gx - gd * ddx)
-        val ny = ddy - amp * (gy - gd * ddy)
-        val nz = ddz - amp * (gz - gd * ddz)
+        // гармоника sin(lat*9 + lon*3 − t): две тригонометрии на частицу вместо шести
+        val aw = WK_LAT * st.lat[i] + WK_LON * st.lon[i] - st.ph1
+        val wv = sin(aw)
+        val cw = cos(aw)
+        // градиент волны вдоль поверхности (по широте и по долготе) → наклон нормали (рельефное освещение)
+        val gLat = WK_LAT * cw
+        val gLon = WK_LON * cw / st.cLat[i]
+        val co = st.cLon[i]
+        val so = st.sLon[i]
+        val nx = ddx - amp * (-ddy * co * gLat - so * gLon)
+        val ny = ddy - amp * (st.cLat[i] * gLat)
+        val nz = ddz - amp * (-ddy * so * gLat + co * gLon)
         val lit = (nx * lox + ny * loy + nz * loz) / sqrt(nx * nx + ny * ny + nz * nz)
         val ls = (0.5f + 0.5f * lit).coerceIn(0f, 1f)
         val crest = ((ls - SHADOW_FLOOR) * 1.14f).coerceIn(0f, 1f)   // порог теней 0.12: объём читается целиком
@@ -335,10 +355,11 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
         st.px[i] = cx + (m00 * x + m01 * y + m02 * z) * persp
         st.py[i] = cy + (m10 * x + m11 * y + m12 * z) * persp
 
-        val d01 = (0.5f + z2 * zNorm).coerceIn(0f, 0.9999f)
-        val dl = (d01 * VD).toInt()
+        // класс глубины для Depth-of-Field: zn = z/R; край шара (zn около 0) становится мягким боке, передние гребни резкие
+        val zn = z2 * invRad
+        val dl = if (zn < -0.2f) 0 else if (zn < 0f) 1 else if (zn < 0.1f) 2 else if (zn < 0.3f) 3 else if (zn < 0.6f) 4 else 5
         val tl = (tone * VT).toInt().coerceIn(0, VT - 1)
-        // оттенок привязан к экранной координате: слева зелёный, в центре розово-фиолетовый, справа ультрамарин
+        // оттенок привязан к экранной координате: слева изумруд, в центре розовый, справа кобальт
         val hp = 0.5f + 0.47f * sxn + 0.05f * wv + hd
         val hb = (hp.coerceIn(0f, 0.9999f) * VH).toInt()
         val k = (dl * VT + tl) * VH + hb
@@ -349,7 +370,7 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     // ---- проход 2: префиксные суммы → начало каждого бакета
     for (b in 0 until VB) st.cnt[b + 1] += st.cnt[b]
 
-    // ---- проход 3: раскладываем координаты по бакетам (дальние бакеты идут первыми)
+    // ---- проход 3: раскладываем координаты по бакетам (дальние классы идут первыми)
     for (i in 0 until VN) {
         val k = st.key[i]
         val p = st.cnt[k]++
