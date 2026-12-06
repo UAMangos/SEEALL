@@ -40,7 +40,7 @@ import kotlin.math.sin
  * Шейдер считает каждый пиксель на GPU: глубокое тёмное стекло #02050E, внутри широкие шёлковые вуали из
  * трёхслойного domain warping (электрик-синий #0066FF и ледяной циан #00F3FF, внизу слева розово-пурпурный #FF1E8A)
  * с мелкой искрящейся зернистостью. По ободку Френеля идёт розово-бело-голубая HDR-вспышка, сверху и снизу контура
- * мягкими полупрозрачными выбросами уходит плазма (никаких тонких «ниточек» и полосатых лучей).
+ * мягкими полупрозрачными выбросами уходит плазма (без зерна и шума: гладкое стекло и чёткие ленты).
  * Выбросы мягко дышат в такт музыки (сглаженный пульс, без рывков), сам шар пульсирует медленно (3,6 с).
  * Если шейдер не собрался или упал при рисовании (экзотический драйвер), SplashScreen рисует прежний Canvas-вариант.
  *
@@ -53,18 +53,14 @@ private const val PULSE_PERIOD_S = 3.6f
 private const val PLASMA_FULL_S = 30f
 private const val TWO_PI = (2.0 * PI).toFloat()
 
-/** Должно совпадать с порогом `r > 1.7` в шейдере. */
-private const val CLIP_RADII = 1.7f
+/** Должно совпадать с порогом `r > 1.9` в шейдере; к этому радиусу альфа шейдера уже затухла в 0. */
+private const val CLIP_RADII = 1.9f
 
 private const val AGSL = """
 uniform float3 iCR;   // xy = центр шара в пикселях, z = радиус
 uniform float4 iP;    // x = время (с), y = пульс, z = плазма (созревание), w = ритм музыки
 uniform float3 iT;    // касание: xy = точка в единицах радиуса шара, z = сила 0..1
 uniform float2 iRot;  // cos и sin медленного поворота шара вокруг вертикали
-
-float hash21(float2 p) {
-    return fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
-}
 
 // Три поля шёлковых вуалей. Трёхслойный domain warping (FBM из синусов): координата сначала «изгибается»
 // тремя октавами всё более мелких волн, и только потом по ней считаются широкие плавные поля.
@@ -86,8 +82,9 @@ half4 main(float2 fc) {
     float tw = iP.x;
     // живой неровный край: радиус плавно «дышит» по углу тремя медленными волнами (до ~3,5%), контур не циркульный
     float edgeWave = 0.018 * sin(th * 3.0 + tw * 0.40) + 0.012 * sin(th * 5.0 - tw * 0.55 + 1.3) + 0.007 * sin(th * 8.0 + tw * 0.80 + 2.1);
-    float r = length(p) / (1.0 + edgeWave);
-    if (r > 1.7) {
+    float rawR = length(p);
+    float r = rawR / (1.0 + edgeWave);
+    if (rawR > 1.9) {
         return half4(0.0);
     }
 
@@ -133,14 +130,14 @@ half4 main(float2 fc) {
         float3 Bk = veilField(nbk, t + 7.0);
 
         // широкие вуали: гауссовы пояса у нуля поля (ширина пояса ~ 0,15 радиуса шара), три разных ширины, без тонких линий
-        half v1 = half(exp(-F.x * F.x * 6.0));
-        half v2 = half(exp(-F.y * F.y * 8.0));
-        half v3 = half(exp(-F.z * F.z * 18.0));
-        half veil = v1 * 0.95 + v2 * 0.70 + v3 * 0.45;
+        half v1 = half(exp(-F.x * F.x * 34.0) + 0.10 * exp(-F.x * F.x * 5.0));
+        half v2 = half(exp(-F.y * F.y * 55.0) + 0.08 * exp(-F.y * F.y * 7.0));
+        half v3 = half(exp(-F.z * F.z * 95.0));
+        half veil = v1 * 1.90 + v2 * 1.45 + v3 * 1.10;
         // тонкие розовые жгуты: узкие пояса двух других полей
-        half pinkThin = half(exp(-F.y * F.y * 70.0) * 0.85 + exp(-F.z * F.z * 90.0) * 0.55);
-        half b1 = half(exp(-Bk.x * Bk.x * 5.0));
-        half b2 = half(exp(-Bk.y * Bk.y * 8.0));
+        half pinkThin = half(exp(-F.y * F.y * 170.0) * 1.6 + exp(-F.z * F.z * 230.0) * 1.0);
+        half b1 = half(exp(-Bk.x * Bk.x * 30.0));
+        half b2 = half(exp(-Bk.y * Bk.y * 48.0));
         half bveil = b1 * 0.80 + b2 * 0.50;
 
         // шёлковый перелив яркости вдоль вуалей: прозрачные и плотные участки
@@ -152,15 +149,10 @@ half4 main(float2 fc) {
         half pz = half(smoothstep(0.10, 1.10, 0.70 * p.y - 0.55 * p.x));
         tint = mix(tint, cP, pz * 0.65);
 
-        // мелкая искрящаяся зернистость внутри вуалей и редкие звёздочки
-        float h1 = hash21(floor(fc) + floor(t * 6.0) * float2(13.0, 57.0));
-        half dust = half(0.28 + 1.55 * h1 * h1 * h1);
-        half spark = half(step(0.9985, hash21(floor(fc * 0.7) + floor(t * 3.0) * float2(31.0, 7.0))));
-
         half edgeW = half(0.55 + 0.80 * float(omz));              // у края слой ближе к лучу зрения: вуали гуще
-        // гладкая основа 35% + зерно 65%: шёлк с искрящейся пылью, а не сплошная «каша»
-        half3 front = tint * veil * sheen * (0.35 + 0.65 * dust) * edgeW * 2.0 + cP * pinkThin * (0.45 + 0.55 * dust) * edgeW * 0.9;
-        half3 back = mix(cB, tint, 0.5) * bveil * dust * 0.40;
+        // абсолютно гладкая стеклянная поверхность: никакого зерна и шума, только чёткие ленты
+        half3 front = tint * veil * sheen * edgeW * 1.15 + cP * pinkThin * edgeW * 0.85;
+        half3 back = mix(cB, tint, 0.5) * bveil * 0.55;
         half3 veils = (front + back) * gain * half(0.9 + 0.2 * float(pu) + 0.25 * float(dr));
         // мягкое насыщение вместо пересвета: цвет сохраняется
         half3 mapped = half3(1.0) - exp(-veils * 2.0);
@@ -179,9 +171,8 @@ half4 main(float2 fc) {
             + cB * (omz * omz * omz * 0.55);
 
         half3 touchGlow = mix(cC, cP, half(0.5 + 0.5 * sin(t * 1.4))) * half(g * 0.30) * gain;
-        half3 sparks = half3(spark) * cC * gain * (0.25 + 0.75 * veil);
 
-        half3 lit = glass + mapped + rimLit + touchGlow + sparks;
+        half3 lit = glass + mapped + rimLit + touchGlow;
         body = clamp(lit, half3(0.0), half3(1.0));
     }
 
@@ -209,7 +200,10 @@ half4 main(float2 fc) {
     half3 outc = body * inside + outCol * (1.0 - inside);
     half ga = clamp(max(outCol.r, max(outCol.g, outCol.b)), 0.0, 1.0);
     half outA = clamp(inside + ga * (1.0 - inside), 0.0, 1.0);
-    return half4(outc, outA);
+    // плавное растворение к краю области рисования: на радиусе 1,9 альфа ровно 0, видимой границы квадрата и круга нет
+    half edgeFade = half(1.0 - smoothstep(1.0, 1.9, rawR));
+    edgeFade = edgeFade * edgeFade;
+    return half4(outc * edgeFade, outA * edgeFade);
 }
 """
 

@@ -65,11 +65,11 @@ private val PAL_B = floatArrayOf(0.533f, 0.780f, 0.800f, 1.000f, 1.000f, 0.965f)
 private const val SHADOW_FLOOR = 0.12f         // порог теней: ниже него — чёрная ложбинка
 private const val BRIGHT = 1.38f               // общая яркость частиц (+38%)
 
-// три волновых вектора параллельных складок и их амплитуды: главная волна (|k| ≈ 7,7) катится диагональными гребнями
-// по всей сфере, две другие её слегка «ломают». Складки глубокие, гребни чётко очерчены
-private const val K1X = 2.4f; private const val K1Y = 7.2f; private const val K1Z = 1.0f; private const val A1 = 0.62f
-private const val K2X = 3.6f; private const val K2Y = -4.4f; private const val K2Z = -2.6f; private const val A2 = 0.26f
-private const val K3X = -2.8f; private const val K3Y = 3.2f; private const val K3Z = 5.0f; private const val A3 = 0.12f
+// три волновых вектора: главная волна (|k| ≈ 5) катится 2–3 широкими диагональными гребнями, две другие совсем слабые и
+// низкочастотные (|k| ≈ 3–4), чтобы не было мелкой бугристости: сфера остаётся округлым упругим шаром
+private const val K1X = 2.6f; private const val K1Y = 4.2f; private const val K1Z = 1.0f; private const val A1 = 0.78f
+private const val K2X = 1.8f; private const val K2Y = -2.6f; private const val K2Z = 2.0f; private const val A2 = 0.17f
+private const val K3X = -1.6f; private const val K3Y = 1.8f; private const val K3Z = 2.4f; private const val A3 = 0.05f
 
 /** Всё состояние эффекта в примитивных массивах: в кадре ничего не создаётся (Zero-GC). */
 private class VortexState {
@@ -119,10 +119,10 @@ private class VortexState {
         // частицы образуют однородную плотную массу (генерация один раз, в кадре ничего не создаётся)
         val rnd = java.util.Random(20261206L)
         for (i in 0 until VN) {
-            val zi = (i + 0.5f + (rnd.nextFloat() - 0.5f) * 1.8f).coerceIn(0f, VN.toFloat())
+            val zi = (i + 0.5f + (rnd.nextFloat() - 0.5f) * 0.6f).coerceIn(0f, VN.toFloat())
             val z = 1f - 2f * zi / VN
             val ring = sqrt(max(0f, 1f - z * z))
-            val lo = (((i + (rnd.nextFloat() - 0.5f) * 1.8f) * VGOLDEN) % VTAU + VTAU) % VTAU
+            val lo = (((i + (rnd.nextFloat() - 0.5f) * 0.6f) * VGOLDEN) % VTAU + VTAU) % VTAU
             dx[i] = ring * cos(lo)
             dz[i] = ring * sin(lo)
             dy[i] = z
@@ -143,6 +143,11 @@ private class VortexState {
                     var r = (PAL_R[seg] + (PAL_R[seg + 1] - PAL_R[seg]) * fr) * tone
                     var g = (PAL_G[seg] + (PAL_G[seg + 1] - PAL_G[seg]) * fr) * tone
                     var b = (PAL_B[seg] + (PAL_B[seg + 1] - PAL_B[seg]) * fr) * tone
+                    // в тенях проглядывает мягкая тёмно-синяя фактура точек (низкие тона не чёрные)
+                    val sb = (1f - f) * (1f - f)
+                    r += 0.02f * sb
+                    g += 0.07f * sb
+                    b += 0.30f * sb
                     r += (0.005f - r) * fg
                     g += (0.010f - g) * fg
                     b += (0.060f - b) * fg
@@ -151,7 +156,7 @@ private class VortexState {
                     val gi = (g.coerceIn(0f, 1f) * 255f).toInt()
                     val bi = (b.coerceIn(0f, 1f) * 255f).toInt()
                     lut[k] = android.graphics.Color.argb((a * 255f).toInt(), ri, gi, bi)
-                    lutHalo[k] = android.graphics.Color.argb((a * 0.28f * 255f).toInt(), ri, gi, bi)
+                    lutHalo[k] = android.graphics.Color.argb((a * 0.07f * 255f).toInt(), ri, gi, bi)
                 }
             }
         }
@@ -207,16 +212,16 @@ fun NeonVortexScreensaver(onExit: () -> Unit) {
                     center = Offset(cx, cy),
                     radius = rad * 1.9f
                 )
-                // диаметр ядра: ложбинки ~0.9 px, гребни 3.4 px (дальние) … 5.8 px (ближние); вокруг гребней гало ×3.2, которое
+                // диаметр ядра: ложбинки ~0.8 px, гребни 1.4 px (дальние) … 2.4 px (ближние); вокруг гребней слабое гало ×2.2, которое
                 // при сложении (PLUS) сливает соседние точки в сплошной светящийся хребет. На плотных экранах чуть крупнее
                 val pxK = (u / 2.75f).coerceIn(0.9f, 1.5f)
                 for (d in 0 until VD) {
-                    val crest = 3.4f + 2.4f * (d + 0.5f) / VD
+                    val crest = 1.2f + 1.2f * (d + 0.5f) / VD
                     for (t in 0 until VT) {
                         val f = t / (VT - 1f)
-                        val core = (0.9f + (crest - 0.9f) * f * f) * pxK
+                        val core = (0.8f + (crest - 0.8f) * f * f) * pxK
                         st.dotPx[d * VT + t] = core
-                        st.haloPx[d * VT + t] = if (t >= VHALO_MIN_T) core * 3.2f else 0f
+                        st.haloPx[d * VT + t] = if (t >= VHALO_MIN_T) core * 2.2f else 0f
                     }
                 }
                 onDrawBehind {
@@ -256,7 +261,7 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     st.beat += (tgt - st.beat) * min(1f, dt * (if (tgt > st.beat) 3.5f else 1.6f))
     val breath = 0.5f + 0.5f * sin(ck * 1.1f)
     val pulse = (st.beat + 0.20f * breath).coerceIn(0f, 1.2f)
-    val amp = 0.105f + 0.03f * pulse               // размах складок: упругий округлый шар с плавными складками
+    val amp = 0.095f + 0.010f * pulse              // размах складок: упругий округлый шар с шелковистыми складками
     val speed = 1f + 0.22f * pulse                 // скорость волн
     // фазы копятся, поэтому скорость меняется без скачков; волны медленные и вязкие
     st.ph1 += dt * 0.95f * speed
