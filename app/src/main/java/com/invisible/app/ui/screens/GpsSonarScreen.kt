@@ -1147,8 +1147,7 @@ private const val GPS_SLOT_SCALE = 0.42f
 private const val GPS_HELPER_SCALE = 1.0f
 
 private val GPS_RING_CYAN = Color(0xFF00F3FF)
-private val GPS_RING_MAGENTA = Color(0xFFFF00FF)
-private val GPS_RING_GOLD = Color(0xFFFFC857)
+private val GPS_RING_SOFT = Color(0xFFBFEFFF)
 
 /** Угол разворота главного спутника боком при крупном пролёте: 40° (в диапазоне 35–45°). */
 private const val GPS_HERO_TURN_RAD = 0.698f
@@ -1183,6 +1182,24 @@ private const val GPS_HERO_END_S = GPS_HERO_TA + GPS_HERO_TB + GPS_HERO_TS + GPS
 /** Скорость орбиты (об/с) в замедленном проходе и его длина по фазе орбиты (0.03 об/с * 2.0 с). */
 private const val GPS_HERO_SLOW_V = 0.03f
 private const val GPS_HERO_SLOW_D = GPS_HERO_SLOW_V * GPS_HERO_TS
+
+/**
+ * Ось корпуса главного спутника (от центра к линзе). Вдали и в боевой позиции — на Землю ([e]); в крупном пролёте
+ * плавно поднимается в плоскость экрана («вниз» и чуть к зрителю): видны борт корпуса, раскрытые панели и нижняя линза.
+ */
+private fun gpsHeroAxis(e: GpsV3, turn: Float, clock: Float): GpsV3 {
+    val k = gpsSmooth(turn)
+    if (k < 0.001f) return e
+    val tx = e.x * 0.45f + 0.10f * sin(clock * 0.6f)
+    val ty = 0.82f + e.y * 0.30f
+    val tz = 0.55f + 0.06f * sin(clock * 0.5f)
+    val tl = max(sqrt(tx * tx + ty * ty + tz * tz), 0.0001f)
+    val mx = e.x + (tx / tl - e.x) * k
+    val my = e.y + (ty / tl - e.y) * k
+    val mz = e.z + (tz / tl - e.z) * k
+    val ml = max(sqrt(mx * mx + my * my + mz * mz), 0.0001f)
+    return GpsV3(mx / ml, my / ml, mz / ml)
+}
 
 private fun gpsHermite(p0: Float, m0: Float, p1: Float, m1: Float, u: Float, len: Float): Float {
     val u2 = u * u
@@ -1805,9 +1822,11 @@ private class GpsBasis(e: GpsV3, ang: Float) {
 }
 
 /**
- * Командный спутник: восьмигранный корпус в золотой фольге (Каптон), две верхние круглые тарелки, тёмно-синие
- * крылья фотоэлементов (#0D254C) с сеткой, белые веерные радиаторы, нижняя тарелка, мощная нижняя излучающая линза
- * (из неё идут лучи) и мигающий зелёный маячок на мачте сверху.
+ * Командный спутник (3D-стиль): граненый корпус из тёмного графитового титана с рельефными панелями золотой
+ * термоизоляции (Каптон) и заклёпками, объёмные металлические параболические антенны с толстым ободом и опорами,
+ * глубокая сапфировая линза с бирюзовым бликом, ионные двигатели на юбке, крылья фотоэлементов с золотой
+ * токопроводящей сеткой и толщиной. При крупном пролёте ось корпуса поднимается в плоскость экрана
+ * (спутник идёт боком в 3/4 и покачивается), а два тонких (1.3 dp) наклонённых кольца обнимают его в объёме.
  */
 private fun DrawScope.drawGpsCommandSat(
     g: GpsRig, clock: Float, tw: Float, accent: Color, unfold: Float,
@@ -1820,20 +1839,24 @@ private fun DrawScope.drawGpsCommandSat(
     val sz = g.sz
     val pulse = 0.5f + 0.5f * sin(tw * twoPi)
     val energy = (0.55f + 0.30f * pulse + 0.5f * beat + 0.6f * charge + 0.3f * glow).coerceIn(0f, 1.6f)
-    // при крупном пролёте спутник по S-кривой (smoothstep) разворачивается боком в 3/4 (≈40°), чтобы читались тарелки, линза, панели и гироскоп
+    // при крупном пролёте ось корпуса уже повёрнута в плоскость экрана (см. gpsHeroAxis), а сам спутник довёрнут боком в 3/4
     val tk = gpsSmooth(turn)
-    val bs = GpsBasis(g.e, 0.55f * sin(clock * 0.45f) * (1f - tk) + tk * (GPS_HERO_TURN_RAD + 0.05f * sin(clock * 0.7f)))
-    val items = ArrayList<GpsItem>(64)
-    // крупный план (пролёт, масштаб 3.8): 0 — далеко, 1 — вплотную; от него зависит яркость и скорость оживших деталей
+    val bs = GpsBasis(g.e, 0.55f * sin(clock * 0.45f) * (1f - tk) + tk * (GPS_HERO_TURN_RAD + 0.12f * sin(clock * 0.8f)))
+    val items = ArrayList<GpsItem>(96)
     val near = ((sz / u - 30f) / 50f).coerceIn(0f, 1f)
-    val goldDark = Color(0xFF5E3A06)
+    val goldDark = Color(0xFF4A2C04)
+    val goldMid = Color(0xFFB9801F)
     val goldLight = Color(0xFFFFE08A)
     val steel = Color(0xFF8E9DB5)
     val frame = Color(0xFFC9D6EA)
     val greenBeacon = Color(0xFF22FF7A)
+    val cyan = Color(0xFF3CE6FF)
 
     fun loc(x: Float, y: Float, z: Float): GpsV3 = bs.w(x, y, z)
     fun scr(v: GpsV3): Offset = g.pr(v)
+    fun quad(a: Offset, b: Offset, c2: Offset, d: Offset): Path = Path().apply {
+        moveTo(a.x, a.y); lineTo(b.x, b.y); lineTo(c2.x, c2.y); lineTo(d.x, d.y); close()
+    }
 
     // мягкое свечение вокруг
     val gr = sz * (3.0f + 0.8f * charge)
@@ -1842,7 +1865,7 @@ private fun DrawScope.drawGpsCommandSat(
         radius = gr, center = c
     )
 
-    // ---- корпус: восьмигранная призма в золотой фольге
+    // ---- корпус: восьмигранная призма. Грань = графитовый титан + вставка золотой термоизоляции с рельефом
     val nS = 8
     val r0 = 0.58f
     val yT = -0.50f
@@ -1858,54 +1881,84 @@ private fun DrawScope.drawGpsCommandSat(
         val p2 = loc(rx[k2], yT, rz[k2])
         val p3 = loc(rx[k2], yB, rz[k2])
         val p4 = loc(rx[k], yB, rz[k])
-        val lit = gpsShade(nrm.x, nrm.y, nrm.z) * 0.5f + 0.5f
-        val col = colorLerp(goldDark, goldLight, (0.16f + 0.66f * lit).coerceIn(0f, 1f))
+        val lit = (gpsShade(nrm.x, nrm.y, nrm.z) * 0.5f + 0.5f).coerceIn(0f, 1f)
         val q1 = scr(p1)
         val q2 = scr(p2)
         val q3 = scr(p3)
         val q4 = scr(p4)
-        val path = Path().apply {
-            moveTo(q1.x, q1.y); lineTo(q2.x, q2.y); lineTo(q3.x, q3.y); lineTo(q4.x, q4.y); close()
-        }
+        val path = quad(q1, q2, q3, q4)
+        fun fq(a: Float, b: Float): Offset = gpsLerp(gpsLerp(q1, q2, a), gpsLerp(q4, q3, a), b)
         items.add(GpsItem((p1.z + p2.z + p3.z + p4.z) / 4f) {
-            drawPath(path, col)
-            // складки фольги
-            drawLine(Color(0xFF3A2204).ga(0.45f), q1 + (q4 - q1) * 0.34f, q2 + (q3 - q2) * 0.34f, 1.0f * u)
-            drawLine(Color(0xFF3A2204).ga(0.45f), q1 + (q4 - q1) * 0.68f, q2 + (q3 - q2) * 0.68f, 1.0f * u)
-            drawLine(goldLight.ga(0.35f), q1 + (q4 - q1) * 0.12f + (q2 - q1) * 0.1f, q2 + (q3 - q2) * 0.55f - (q2 - q1) * 0.1f, 1.3f * u)
-            drawPath(path, Color(0xFF3A2204).ga(0.65f), style = Stroke(max(1.3f * u, sz * 0.012f)))
-            // чёткие блики на рёбрах граней: верхняя кромка и боковая, на крупном плане ярче
-            drawLine(goldLight.ga(0.30f + 0.55f * near), q1, q2, max(1.1f * u, sz * 0.010f), cap = StrokeCap.Round)
-            drawLine(Color(0xFFFFF4CC).ga(0.12f + 0.45f * near * lit), q1, q4, max(1.0f * u, sz * 0.008f), cap = StrokeCap.Round)
-            // бегущий блик: узкая светлая полоса пробегает по граням корпуса слева направо, грани зажигаются по очереди
-            val glF = ((clock * 0.42f - k * 0.115f) % 1.25f + 1.25f) % 1.25f - 0.12f
-            if (glF > -0.1f && glF < 1.1f) {
-                val ga0 = q1 + (q2 - q1) * glF
-                val gb0 = q4 + (q3 - q4) * glF
-                clipPath(path) {
-                    drawLine(Color(0xFFFFE9A8).ga(0.12f + 0.10f * near), ga0, gb0, sz * 0.10f)
-                    drawLine(Color(0xFFFFF4CC).ga(0.55f + 0.25f * near), ga0, gb0, sz * 0.055f)
-                    drawLine(Color.White.ga(0.90f), ga0, gb0, max(1.2f * u, sz * 0.014f), cap = StrokeCap.Round)
+            val gDark = colorLerp(Color(0xFF080C14), Color(0xFF263044), lit)
+            val gMid = colorLerp(Color(0xFF151C2A), Color(0xFF6E7C94), lit)
+            val gHi = colorLerp(Color(0xFF222B3C), Color(0xFFB9C6DB), lit)
+            // графитовая основа грани: тёмные края, светлая середина (скругление)
+            drawPath(path, Brush.linearGradient(listOf(gDark, gMid, gHi, gMid, gDark), start = q1, end = q2))
+            // титановые пояса сверху и снизу
+            val tb = quad(fq(0f, 0f), fq(1f, 0f), fq(1f, 0.09f), fq(0f, 0.09f))
+            val bb = quad(fq(0f, 0.91f), fq(1f, 0.91f), fq(1f, 1f), fq(0f, 1f))
+            val band = Brush.linearGradient(listOf(gMid, gHi, gMid), start = q1, end = q2)
+            drawPath(tb, band)
+            drawPath(bb, band)
+            // золотая панель-вставка с тенью под ней (рельеф)
+            val m1 = fq(0.10f, 0.15f)
+            val m2 = fq(0.90f, 0.15f)
+            val m3 = fq(0.90f, 0.85f)
+            val m4 = fq(0.10f, 0.85f)
+            val mp = quad(m1, m2, m3, m4)
+            translate(1.6f * u, 1.8f * u) { drawPath(mp, Color.Black.ga(0.50f)) }
+            val gl = 0.25f + 0.75f * lit
+            val gc0 = colorLerp(goldDark, goldMid, gl)
+            val gc1 = colorLerp(goldMid, goldLight, gl)
+            drawPath(
+                mp,
+                Brush.linearGradient(
+                    0f to gc0, 0.20f to gc1, 0.38f to gc0, 0.58f to gc1, 0.76f to gc0, 1f to gc1,
+                    start = m1, end = m2
+                )
+            )
+            clipPath(mp) {
+                // складки фольги: пары светлая + тёмная линия по диагонали
+                for (i in 0..5) {
+                    val ua = 0.08f + 0.17f * i
+                    val a0 = fq(0.10f + 0.80f * ua, 0.15f)
+                    val a1 = fq(0.10f + 0.80f * (ua + 0.14f), 0.85f)
+                    drawLine(Color(0xFF2B1A04).ga(0.45f), a0, a1, 1.1f * u)
+                    drawLine(goldLight.ga(0.20f + 0.45f * lit), a0 + Offset(1.2f * u, 0f), a1 + Offset(1.2f * u, 0f), 0.9f * u)
+                }
+                // глубокий блик: широкая полоса + узкая яркая
+                val s0 = fq(0.38f, 0.15f)
+                val s1 = fq(0.56f, 0.85f)
+                drawLine(goldLight.ga(0.08f + 0.30f * lit * lit), s0, s1, sz * 0.10f)
+                drawLine(Color.White.ga(0.10f + 0.45f * lit * lit), s0, s1, max(1.2f * u, sz * 0.020f), cap = StrokeCap.Round)
+                // тёмный мазок тени у нижнего края
+                drawLine(Color.Black.ga(0.30f), fq(0.10f, 0.80f), fq(0.90f, 0.80f), sz * 0.07f)
+                // бегущий мягкий блик
+                val glF = ((clock * 0.42f - k * 0.115f) % 1.25f + 1.25f) % 1.25f - 0.12f
+                if (glF > -0.1f && glF < 1.1f) {
+                    val ga0 = q1 + (q2 - q1) * glF
+                    val gb0 = q4 + (q3 - q4) * glF
+                    drawLine(Color(0xFFFFF4CC).ga(0.22f + 0.20f * near), ga0, gb0, sz * 0.05f)
+                    drawLine(Color.White.ga(0.55f), ga0, gb0, max(1.0f * u, sz * 0.010f), cap = StrokeCap.Round)
                 }
             }
-            // крошечные светящиеся окошки и индикаторы на корпусе: видны вблизи (геройский пролёт), мягко мерцают
+            drawPath(mp, Color(0xFF241502).ga(0.95f), style = Stroke(1.4f * u))
+            drawLine(goldLight.ga(0.55f), m1, m2, 1.0f * u)
+            drawLine(Color.Black.ga(0.45f), m4, m3, 1.0f * u)
+            // фаски граней: светлая слева, тёмная справа
+            drawLine(Color.White.ga(0.18f + 0.40f * lit), q1, q4, max(1.1f * u, sz * 0.010f), cap = StrokeCap.Round)
+            drawLine(Color.Black.ga(0.55f), q2, q3, max(1.1f * u, sz * 0.012f), cap = StrokeCap.Round)
+            drawPath(path, Color.Black.ga(0.60f), style = Stroke(1.0f * u))
+            // заклёпки на верхнем поясе
+            val rv = max(0.8f * u, sz * 0.011f)
+            for (r in 0..3) {
+                val rp = fq(0.15f + 0.233f * r, 0.045f)
+                drawCircle(Color.Black.ga(0.5f), rv, rp + Offset(0.6f * u, 0.8f * u))
+                drawCircle(frame.ga(0.85f), rv, rp)
+            }
+            // микро-индикаторы статуса на нижнем поясе (видны вблизи)
             if (sz > 14f * u) {
-                val ax = q2 - q1
-                val ay = q4 - q1
                 val lk = ((sz / u - 14f) / 30f).coerceIn(0f, 1f)
-                for (row in 0..1) {
-                    for (col2 in 0..2) {
-                        val id = k * 6 + row * 3 + col2
-                        val warm = (id % 3) != 1
-                        val wc = if (warm) Color(0xFFFFD27A) else Color(0xFF7DF3FF)
-                        val bl = 0.55f + 0.45f * sin(clock * (1.3f + 0.17f * (id % 5)) + id * 1.9f)
-                        val p0 = q1 + ax * (0.22f + 0.28f * col2) + ay * (if (row == 0) 0.34f else 0.80f)
-                        val p1 = p0 + ax * 0.09f
-                        drawCircle(wc.ga(0.22f * bl * lk), sz * 0.045f, p0 + (p1 - p0) * 0.5f)
-                        drawLine(wc.ga(0.95f * bl * lk), p0, p1, (1.4f * u + sz * 0.012f), cap = StrokeCap.Round)
-                    }
-                }
-                // нижний ряд микро-индикаторов статуса: красный, зелёный, циан, янтарь, у каждого свой ритм вспышек
                 for (c3 in 0..3) {
                     val id2 = k * 4 + c3
                     val ph2 = (clock * (0.7f + 0.37f * (id2 % 5)) + id2 * 0.29f) % 1f
@@ -1913,32 +1966,38 @@ private fun DrawScope.drawGpsCommandSat(
                     val ic = when (id2 % 4) {
                         0 -> Color(0xFFFF4D5E)
                         1 -> Color(0xFF22FF7A)
-                        2 -> Color(0xFF3CE6FF)
+                        2 -> cyan
                         else -> Color(0xFFFFB347)
                     }
-                    val pi = q1 + ax * (0.20f + 0.20f * c3) + ay * 0.93f
-                    drawCircle(ic.ga(0.32f * on * lk), sz * 0.050f, pi)
-                    drawCircle(ic.ga(on * lk), max(1.1f * u, sz * 0.016f), pi)
+                    val pi = fq(0.20f + 0.20f * c3, 0.955f)
+                    drawCircle(ic.ga(0.30f * on * lk), sz * 0.040f, pi)
+                    drawCircle(ic.ga(on * lk), max(1.0f * u, sz * 0.013f), pi)
                 }
             }
         })
     }
-    // верхняя крышка
+    // верхняя крышка: титановая, с утопленным кольцом
     val capN = loc(0f, -1f, 0f)
     if (capN.z > -0.08f) {
         val cap = Path()
+        val capIn = Path()
+        val cc = scr(loc(0f, yT, 0f))
         for (k in 0 until nS) {
             val q = scr(loc(rx[k], yT, rz[k]))
-            if (k == 0) cap.moveTo(q.x, q.y) else cap.lineTo(q.x, q.y)
+            val qi = scr(loc(rx[k] * 0.66f, yT, rz[k] * 0.66f))
+            if (k == 0) { cap.moveTo(q.x, q.y); capIn.moveTo(qi.x, qi.y) } else { cap.lineTo(q.x, q.y); capIn.lineTo(qi.x, qi.y) }
         }
         cap.close()
+        capIn.close()
         val cz = loc(0f, yT, 0f).z
         items.add(GpsItem(cz + 0.05f) {
-            drawPath(cap, colorLerp(goldDark, goldLight, 0.55f))
-            drawPath(cap, Color(0xFF3A2204).ga(0.65f), style = Stroke(1.3f * u))
+            drawPath(cap, Brush.radialGradient(listOf(Color(0xFFB9C6DB), Color(0xFF5C6A82), Color(0xFF1A2232)), center = cc + Offset(-sz * 0.12f, -sz * 0.10f), radius = sz * 0.85f))
+            drawPath(capIn, Color(0xFF0E1522).ga(0.75f))
+            drawPath(capIn, frame.ga(0.55f), style = Stroke(1.0f * u))
+            drawPath(cap, Color.Black.ga(0.65f), style = Stroke(1.3f * u))
         })
     }
-    // нижний скос к линзе
+    // нижняя юбка к линзе: тёмный титан
     for (k in 0 until nS) {
         val k2 = (k + 1) % nS
         val am = twoPi * (k + 1f) / nS
@@ -1948,164 +2007,136 @@ private fun DrawScope.drawGpsCommandSat(
         val p2 = loc(rx[k2], yB, rz[k2])
         val p3 = loc(rx[k2] * 0.62f, 0.64f, rz[k2] * 0.62f)
         val p4 = loc(rx[k] * 0.62f, 0.64f, rz[k] * 0.62f)
-        val lit = gpsShade(nrm.x, nrm.y, nrm.z) * 0.5f + 0.5f
-        val col = colorLerp(Color(0xFF3F2A0A), Color(0xFFD9A63A), (0.12f + 0.60f * lit).coerceIn(0f, 1f))
+        val lit = (gpsShade(nrm.x, nrm.y, nrm.z) * 0.5f + 0.5f).coerceIn(0f, 1f)
         val q1 = scr(p1)
         val q2 = scr(p2)
         val q3 = scr(p3)
         val q4 = scr(p4)
-        val path = Path().apply {
-            moveTo(q1.x, q1.y); lineTo(q2.x, q2.y); lineTo(q3.x, q3.y); lineTo(q4.x, q4.y); close()
-        }
+        val path = quad(q1, q2, q3, q4)
         items.add(GpsItem((p1.z + p2.z + p3.z + p4.z) / 4f + 0.02f) {
-            drawPath(path, col)
-            drawPath(path, Color(0xFF2A1A04).ga(0.6f), style = Stroke(1.1f * u))
+            val d0 = colorLerp(Color(0xFF0A0F1A), Color(0xFF2C384C), lit)
+            val d1 = colorLerp(Color(0xFF1A2232), Color(0xFF8493AB), lit)
+            drawPath(path, Brush.linearGradient(listOf(d0, d1, d0), start = q1, end = q2))
+            drawLine(goldMid.ga(0.65f), q1, q2, 1.2f * u)
+            drawPath(path, Color.Black.ga(0.65f), style = Stroke(1.0f * u))
+        })
+    }
+    // ионные двигатели на углах юбки: тёмное сопло и бирюзовое свечение, дышит с энергией
+    for (k in 0 until nS step 2) {
+        val pe = loc(rx[k] * 1.04f, yB + 0.05f, rz[k] * 1.04f)
+        if (pe.z < -0.15f) continue
+        val pp = scr(pe)
+        items.add(GpsItem(pe.z + 0.12f) {
+            val tr = max(1.8f * u, sz * 0.050f)
+            val gl2 = sz * (0.14f + 0.07f * energy)
+            drawCircle(
+                Brush.radialGradient(listOf(cyan.ga(0.55f * energy.coerceAtMost(1f)), cyan.ga(0.12f), Color.Transparent), center = pp, radius = gl2),
+                radius = gl2, center = pp
+            )
+            drawCircle(Color(0xFF0B101C), tr, pp)
+            drawCircle(frame.ga(0.8f), tr, pp, style = Stroke(1.0f * u))
+            drawCircle(Color(0xFFCFFBFF).ga(0.65f + 0.30f * energy.coerceAtMost(1f)), tr * 0.55f, pp)
         })
     }
 
-    // ---- золотое кольцо-гироскоп в центре корпуса: два вложенных кольца вращаются вокруг разных осей.
-    // Передние дуги рисуются поверх корпуса, задние тоже, но бледнее (кольцо как будто за стеклом иллюминатора)
-    run {
-        val gy = (yT + yB) * 0.5f
-        val phA = clock * 2.4f
-        val phB = clock * 1.7f + 1.0f
-        val gdA = 0.54f
-        val gdB = 0.44f
-        val segN = 28
-        fun ringPts(a: Boolean): List<GpsV3> = List(segN + 1) { j ->
-            val th = twoPi * j / segN
-            if (a) loc(gdA * cos(th) * cos(phA), gy + gdA * sin(th), gdA * cos(th) * sin(phA))
-            else loc(gdB * cos(th), gy + gdB * sin(th) * cos(phB), gdB * sin(th) * sin(phB))
-        }
-        val gold = Color(0xFFFFC857)
-        val goldHi = Color(0xFFFFF1B8)
-        val goldLo = Color(0xFF8A5A10)
-        val gw = max(1.8f * u, sz * 0.030f)
-        for (isA in booleanArrayOf(true, false)) {
-            val pts3 = ringPts(isA)
-            val pts2 = pts3.map { scr(it) }
-            val front = Path()
-            val back = Path()
-            var fOpen = false
-            var bOpen = false
-            for (j in 0 until segN) {
-                val zz = (pts3[j].z + pts3[j + 1].z) * 0.5f
-                if (zz >= 0f) {
-                    if (!fOpen) { front.moveTo(pts2[j].x, pts2[j].y); fOpen = true }
-                    front.lineTo(pts2[j + 1].x, pts2[j + 1].y)
-                    bOpen = false
-                } else {
-                    if (!bOpen) { back.moveTo(pts2[j].x, pts2[j].y); bOpen = true }
-                    back.lineTo(pts2[j + 1].x, pts2[j + 1].y)
-                    fOpen = false
-                }
-            }
-            // бусина-«датчик» бежит по кольцу
-            val bead = ((clock * (if (isA) 0.55f else -0.7f)) % 1f + 1f) % 1f
-            val bj = (bead * segN).toInt().coerceIn(0, segN - 1)
-            val beadP = pts2[bj] + (pts2[bj + 1] - pts2[bj]) * (bead * segN - bj)
-            val beadZ = pts3[bj].z
-            items.add(GpsItem(0.78f) {
-                drawPath(back, goldLo.ga(0.55f), style = Stroke(gw, cap = StrokeCap.Round))
-                drawPath(back, gold.ga(0.35f), style = Stroke(gw * 0.45f, cap = StrokeCap.Round))
-            })
-            items.add(GpsItem(0.80f) {
-                drawPath(front, accent.ga(0.10f + 0.10f * energy.coerceAtMost(1f)), style = Stroke(gw * 3.2f, cap = StrokeCap.Round))
-                drawPath(front, goldLo, style = Stroke(gw * 1.35f, cap = StrokeCap.Round))
-                drawPath(front, gold, style = Stroke(gw, cap = StrokeCap.Round))
-                drawPath(front, goldHi, style = Stroke(gw * 0.38f, cap = StrokeCap.Round))
-                if (beadZ >= -0.1f) {
-                    drawCircle(Color.White.ga(0.35f), sz * 0.075f, beadP)
-                    drawCircle(Color.White.ga(0.95f), max(1.5f * u, sz * 0.030f), beadP)
-                }
-            })
-        }
-        // втулка гироскопа в центре: мягко пульсирующий золотой огонёк
-        val hub = scr(loc(0f, gy, 0.1f))
-        val hp = 0.5f + 0.5f * sin(clock * 3.1f)
-        items.add(GpsItem(0.79f) {
-            drawCircle(gold.ga(0.22f + 0.18f * hp), sz * 0.12f, hub)
-            drawCircle(goldHi.ga(0.85f), max(1.3f * u, sz * 0.032f), hub)
-        })
-    }
-
-    // ---- мощная нижняя излучающая линза (смотрит на Землю, отсюда идут лучи)
+    // ---- сапфировая оптическая линза (смотрит на Землю, отсюда идут лучи). Диск наклоняется вместе с осью корпуса
     val lensC = loc(0f, 0.66f, 0f)
     val lensP = scr(lensC)
-    val lensR = sz * (0.34f + 0.05f * charge)
+    val lensAx = loc(0f, 1f, 0f)
+    val squash = max(0.34f, abs(lensAx.z.coerceIn(-1f, 1f)))
+    val axDeg = atan2(lensAx.y, lensAx.x) / GPS_DEG
+    val lensR = sz * (0.36f + 0.05f * charge)
     items.add(GpsItem(lensC.z + 0.25f) {
         val gR = sz * (0.65f + 0.75f * charge + 0.25f * beat)
         drawCircle(
             Brush.radialGradient(
-                listOf(Color.White.ga(0.55f + 0.35f * charge), accent.ga(0.45f + 0.25f * energy.coerceAtMost(1f)), Color.Transparent),
+                listOf(Color.White.ga(0.30f + 0.45f * charge), accent.ga(0.35f + 0.25f * energy.coerceAtMost(1f)), Color.Transparent),
                 center = lensP, radius = gR
             ),
             radius = gR, center = lensP
         )
-        drawCircle(Color(0xFF0B1424), lensR, lensP)
-        drawCircle(accent.ga(0.95f), lensR * 0.78f, lensP)
-        // вращающаяся диафрагма: восемь лепестков закручены и вращаются, отверстие дышит (раскрывается и закрывается)
-        val irisOut = lensR * 0.78f
-        val irisAp = lensR * (0.17f + 0.15f * (0.5f + 0.5f * sin(clock * 1.9f)) + 0.05f * charge)
-        val irisRot = clock * 70f * GPS_DEG
-        val twist = 40f * GPS_DEG
-        for (k in 0 until 8) {
-            val a0 = irisRot + k * (PI.toFloat() / 4f)
-            val a1 = a0 + 62f * GPS_DEG
-            val blade = Path().apply {
-                moveTo(lensP.x + irisOut * cos(a0), lensP.y + irisOut * sin(a0))
-                lineTo(lensP.x + irisOut * cos(a1), lensP.y + irisOut * sin(a1))
-                lineTo(lensP.x + irisAp * cos(a1 + twist), lensP.y + irisAp * sin(a1 + twist))
-                lineTo(lensP.x + irisAp * cos(a0 + twist), lensP.y + irisAp * sin(a0 + twist))
-                close()
+        withTransform({ rotate(axDeg, lensP); scale(squash, 1f, lensP) }) {
+            // корпус линзы: полированный титановый тубус
+            drawCircle(
+                Brush.radialGradient(
+                    listOf(Color(0xFFDCE6F5), Color(0xFF5A6A85), Color(0xFF111A2A)),
+                    center = lensP + Offset(-lensR * 0.30f, -lensR * 0.30f), radius = lensR * 1.8f
+                ),
+                radius = lensR * 1.22f, center = lensP
+            )
+            drawCircle(Color.Black.ga(0.70f), lensR * 1.22f, lensP, style = Stroke(1.2f * u))
+            // бегущие диоды по ободку
+            val bezR = lensR * 1.07f
+            for (j in 0 until 12) {
+                val d = (((clock * 2.1f - j / 12f) % 1f) + 1f) % 1f
+                val br = 1f - d
+                val br3 = br * br * br
+                val aj = j * 30f * GPS_DEG
+                val pj = Offset(lensP.x + bezR * cos(aj), lensP.y + bezR * sin(aj))
+                drawCircle(cyan.ga(0.12f + 0.50f * br3), max(1.5f * u, lensR * 0.10f), pj)
+                drawCircle(Color.White.ga(0.25f + 0.70f * br3), max(0.8f * u, lensR * 0.040f), pj)
             }
-            drawPath(blade, colorLerp(Color(0xFF0B1424), Color(0xFF2A3A58), 0.35f + 0.45f * ((k and 1).toFloat())))
-            drawPath(blade, Color.White.ga(0.30f), style = Stroke(max(0.8f * u, lensR * 0.03f)))
-        }
-        drawCircle(Color.White.ga(0.95f), irisAp * 0.92f, lensP)
-        drawCircle(accent.ga(0.55f), irisAp * 1.25f, lensP, style = Stroke(max(1.0f * u, lensR * 0.05f)))
-        // световое кольцо фокусировки: три дуги вращаются в одну сторону, четыре тонкие внутри — навстречу
-        val fa = clock * 140f
-        val fr = lensR * 0.66f
-        val fw = max(1.3f * u, lensR * 0.10f)
-        for (k in 0 until 3) {
-            drawArc(
-                Color.White.ga(0.55f + 0.35f * energy.coerceAtMost(1f)), fa + k * 120f, 58f, false,
-                Offset(lensP.x - fr, lensP.y - fr), Size(fr * 2f, fr * 2f), style = Stroke(fw, cap = StrokeCap.Round)
+            // глубокое сапфировое стекло: тёмные края, насыщенный синий центр
+            val glass = lensR * 0.92f
+            drawCircle(
+                Brush.radialGradient(
+                    listOf(Color(0xFF1E6FE0), Color(0xFF0C3C9E), Color(0xFF061D5A), Color(0xFF020816)),
+                    center = lensP + Offset(lensR * 0.08f, lensR * 0.10f), radius = glass
+                ),
+                radius = glass, center = lensP
             )
-        }
-        val ir = lensR * 0.50f
-        for (k in 0 until 4) {
-            drawArc(
-                Color(0xFF0B1424).ga(0.75f), -fa * 1.6f + k * 90f, 30f, false,
-                Offset(lensP.x - ir, lensP.y - ir), Size(ir * 2f, ir * 2f), style = Stroke(fw * 0.8f, cap = StrokeCap.Round)
+            // концентрические кольца фокусировки внутри стекла и медленно бегущие бирюзовые дуги
+            drawCircle(cyan.ga(0.30f), glass * 0.74f, lensP, style = Stroke(max(0.9f * u, lensR * 0.035f)))
+            drawCircle(cyan.ga(0.20f), glass * 0.48f, lensP, style = Stroke(max(0.8f * u, lensR * 0.030f)))
+            val fa = clock * 60f
+            val fr = glass * 0.74f
+            for (k in 0 until 3) {
+                drawArc(
+                    cyan.ga(0.55f + 0.30f * energy.coerceAtMost(1f)), fa + k * 120f, 40f, false,
+                    Offset(lensP.x - fr, lensP.y - fr), Size(fr * 2f, fr * 2f), style = Stroke(max(1.2f * u, lensR * 0.06f), cap = StrokeCap.Round)
+                )
+            }
+            // заряд лазера: разгорается белое ядро
+            if (charge > 0.01f) {
+                val cr = glass * 0.8f
+                drawCircle(
+                    Brush.radialGradient(listOf(Color.White.ga(0.95f * charge), accent.ga(0.55f * charge), Color.Transparent), center = lensP, radius = cr),
+                    radius = cr, center = lensP
+                )
+            }
+            // бирюзовый блик и отражение на стекле
+            drawOval(
+                Color(0xFF9FFFF0).ga(0.80f),
+                topLeft = Offset(lensP.x - glass * 0.60f, lensP.y - glass * 0.66f),
+                size = Size(glass * 0.62f, glass * 0.30f)
             )
-        }
-        drawCircle(frame, lensR, lensP, style = Stroke(2.0f * u))
-        // бегущие диоды по ободку линзы: яркая голова и затухающий хвост бегут по кругу
-        val bezR = lensR * 1.20f
-        for (j in 0 until 12) {
-            val d = (((clock * 2.1f - j / 12f) % 1f) + 1f) % 1f
-            val br = 1f - d
-            val br3 = br * br * br
-            val aj = j * 30f * GPS_DEG
-            val pj = Offset(lensP.x + bezR * cos(aj), lensP.y + bezR * sin(aj))
-            drawCircle(accent.ga(0.10f + 0.50f * br3), max(1.6f * u, lensR * 0.11f), pj)
-            drawCircle(Color.White.ga(0.22f + 0.75f * br3), max(0.9f * u, lensR * 0.045f), pj)
+            drawCircle(Color.White.ga(0.95f), max(1.2f * u, glass * 0.07f), Offset(lensP.x - glass * 0.34f, lensP.y - glass * 0.46f))
+            drawArc(
+                Color.White.ga(0.40f), 20f, 70f, false,
+                Offset(lensP.x - glass * 0.86f, lensP.y - glass * 0.86f), Size(glass * 1.72f, glass * 1.72f),
+                style = Stroke(max(1.0f * u, glass * 0.05f), cap = StrokeCap.Round)
+            )
+            drawCircle(frame, glass, lensP, style = Stroke(1.8f * u))
         }
     })
 
-    // ---- крылья фотоэлементов: тёмно-синие (#0D254C) секции с сеткой ячеек
+    // ---- крылья фотоэлементов: объёмные панели с толщиной, ячейками и золотой токопроводящей сеткой
     val wingN = loc(0f, 0f, 1f)
     val wingLit = abs(gpsShade(wingN.x, wingN.y, wingN.z))
     val fx = 0.30f + 0.70f * unfold.coerceIn(0f, 1f)
+    val busGold = Color(0xFFE2B04A)
     for (sd in intArrayOf(-1, 1)) {
         val s = sd.toFloat()
+        // штанга крыла: металлический цилиндр с бликом
         val b0 = loc(s * r0 * 0.98f, -0.04f, 0f)
-        val b1 = loc(s * 0.82f, -0.04f, 0f)
+        val b1 = loc(s * 0.86f, -0.04f, 0f)
         val pb0 = scr(b0)
         val pb1 = scr(b1)
-        items.add(GpsItem((b0.z + b1.z) / 2f - 0.02f) { drawLine(steel, pb0, pb1, 3.2f * u) })
+        items.add(GpsItem((b0.z + b1.z) / 2f - 0.02f) {
+            drawLine(Color(0xFF1B2333), pb0, pb1, 4.6f * u)
+            drawLine(steel, pb0, pb1, 3.2f * u)
+            drawLine(Color.White.ga(0.55f), pb0 + Offset(0f, -0.8f * u), pb1 + Offset(0f, -0.8f * u), 1.0f * u)
+        })
         for (j in 0..1) {
             val xa = s * (0.84f + j * 0.64f * fx)
             val xb = s * (0.84f + j * 0.64f * fx + 0.60f * fx)
@@ -2113,64 +2144,74 @@ private fun DrawScope.drawGpsCommandSat(
             val p2 = loc(xa, 0.34f, 0f)
             val p3 = loc(xb, 0.34f, 0f)
             val p4 = loc(xb, -0.44f, 0f)
+            // тыльная сторона со сдвигом на толщину панели
+            val t1 = loc(xa, -0.44f, -0.05f)
+            val t2 = loc(xa, 0.34f, -0.05f)
+            val t3 = loc(xb, 0.34f, -0.05f)
+            val t4 = loc(xb, -0.44f, -0.05f)
             val q1 = scr(p1)
             val q2 = scr(p2)
             val q3 = scr(p3)
             val q4 = scr(p4)
-            val path = Path().apply {
-                moveTo(q1.x, q1.y); lineTo(q2.x, q2.y); lineTo(q3.x, q3.y); lineTo(q4.x, q4.y); close()
-            }
-            val base = colorLerp(Color(0xFF0D254C), Color(0xFF2B66B8), 0.10f + 0.42f * wingLit)
-            // живой солнечный блик: диагональная полоса пробегает по панели, её яркость растёт, когда панель повёрнута к солнцу
+            val path = quad(q1, q2, q3, q4)
+            val back = quad(scr(t1), scr(t2), scr(t3), scr(t4))
             val sweepF = (clock * 0.26f + j * 0.37f + (if (sd < 0) 0f else 0.5f)) % 1f
             val bandC = -0.30f + 1.60f * sweepF
             val spec = wingLit * wingLit * wingLit
-            val bandA = (0.12f + 0.60f * spec + 0.12f * energy.coerceAtMost(1f)).coerceAtMost(0.85f)
+            val bandA = (0.10f + 0.55f * spec + 0.10f * energy.coerceAtMost(1f)).coerceAtMost(0.80f)
             items.add(GpsItem((p1.z + p2.z + p3.z + p4.z) / 4f - 0.01f) {
-                drawPath(path, base)
-                for (f in floatArrayOf(0.25f, 0.5f, 0.75f)) {
-                    drawLine(frame.ga(0.40f), q1 + (q2 - q1) * f, q4 + (q3 - q4) * f, 0.8f * u)
+                drawPath(back, Color(0xFF5A6A85))
+                drawPath(back, Color.Black.ga(0.6f), style = Stroke(1.0f * u))
+                val c0 = colorLerp(Color(0xFF0A1B3D), Color(0xFF1A4590), 0.15f + 0.55f * wingLit)
+                val c1 = colorLerp(Color(0xFF12306A), Color(0xFF3A7BD0), 0.10f + 0.55f * wingLit)
+                drawPath(path, Brush.linearGradient(listOf(c1, c0, c0), start = q1, end = q3))
+                val cols = 5
+                val rows = 4
+                // отдельные фотоэлементы: лёгкая шахматная разница яркости
+                if (sz > 10f * u) {
+                    for (cI in 0 until cols) {
+                        for (rI in 0 until rows) {
+                            if ((cI + rI) % 2 == 0) continue
+                            val ca = cI / cols.toFloat()
+                            val cb = (cI + 1) / cols.toFloat()
+                            val ra = rI / rows.toFloat()
+                            val rb = (rI + 1) / rows.toFloat()
+                            val cell = quad(
+                                gpsLerp(gpsLerp(q1, q4, ca), gpsLerp(q2, q3, ca), ra),
+                                gpsLerp(gpsLerp(q1, q4, cb), gpsLerp(q2, q3, cb), ra),
+                                gpsLerp(gpsLerp(q1, q4, cb), gpsLerp(q2, q3, cb), rb),
+                                gpsLerp(gpsLerp(q1, q4, ca), gpsLerp(q2, q3, ca), rb)
+                            )
+                            drawPath(cell, Color(0xFF6FB0FF).ga(0.10f + 0.10f * wingLit))
+                        }
+                    }
                 }
-                for (f in floatArrayOf(0.333f, 0.667f)) {
-                    drawLine(frame.ga(0.40f), q1 + (q4 - q1) * f, q2 + (q3 - q2) * f, 0.8f * u)
+                // золотая токопроводящая сетка: тонкие линии + две толстые шины
+                for (cI in 1 until cols) {
+                    val f = cI / cols.toFloat()
+                    val thick = cI == 2 || cI == 3
+                    drawLine(busGold.ga(if (thick) 0.95f else 0.60f), q1 + (q4 - q1) * f, q2 + (q3 - q2) * f, (if (thick) 1.5f else 0.8f) * u)
                 }
+                for (rI in 1 until rows) {
+                    val f = rI / rows.toFloat()
+                    drawLine(busGold.ga(0.55f), q1 + (q2 - q1) * f, q4 + (q3 - q4) * f, 0.8f * u)
+                }
+                // солнечный блик: диагональная полоса
                 val pw = sqrt((q4.x - q1.x) * (q4.x - q1.x) + (q4.y - q1.y) * (q4.y - q1.y))
                 val ga = q1 + (q4 - q1) * bandC
                 val gb = q2 + (q3 - q2) * (bandC + 0.30f)
                 clipPath(path) {
-                    drawLine(Color(0xFF9FD4FF).ga(0.20f * bandA), ga, gb, pw * 0.24f)
-                    drawLine(Color(0xFFCDE8FF).ga(0.42f * bandA), ga, gb, pw * 0.10f)
+                    drawLine(Color(0xFF9FD4FF).ga(0.18f * bandA), ga, gb, pw * 0.24f)
+                    drawLine(Color(0xFFCDE8FF).ga(0.40f * bandA), ga, gb, pw * 0.10f)
                     drawLine(Color(0xFFFFF6D6).ga(0.90f * bandA), ga, gb, max(1.2f * u, pw * 0.028f), cap = StrokeCap.Round)
                 }
-                drawPath(path, frame.ga(0.95f), style = Stroke(1.3f * u))
+                drawPath(path, frame.ga(0.95f), style = Stroke(1.5f * u))
+                drawLine(Color.White.ga(0.55f), q1, q4, 1.0f * u)
             })
         }
     }
 
-    // ---- белые веерные радиаторы по бокам сверху
-    for (sd in intArrayOf(-1, 1)) {
-        val s = sd.toFloat()
-        val base = loc(s * 0.46f, -0.46f, 0.04f)
-        val tips = ArrayList<GpsV3>(4)
-        for (aDeg in floatArrayOf(18f, 42f, 66f, 90f)) {
-            val a = aDeg * GPS_DEG
-            tips.add(loc(s * (0.46f + 0.66f * cos(a)), -0.46f - 0.66f * sin(a), 0.04f))
-        }
-        val bq = scr(base)
-        val tq = tips.map { scr(it) }
-        val fan = Path().apply {
-            moveTo(bq.x, bq.y)
-            for (q in tq) lineTo(q.x, q.y)
-            close()
-        }
-        items.add(GpsItem(base.z + 0.01f) {
-            drawPath(fan, Color(0xFFE9EEF6).ga(0.92f))
-            for (q in tq) drawLine(Color(0xFF8E9DB5), bq, q, 1.0f * u)
-            drawPath(fan, steel.ga(0.9f), style = Stroke(1.1f * u))
-        })
-    }
-
-    // ---- тарелки: две сверху и одна тёмная снизу
+    // ---- параболические антенны: чаша с толщиной, металлическим ободом, рёбрами, опорами и облучателем
     fun addDish(d: GpsV3Local, rad: Float, rimC: Color, midC: Color, mastFrom: GpsV3Local?, ledCol: Color?, spinDir: Float = 0f) {
         val ax = d.nx
         val ay = d.ny
@@ -2182,51 +2223,95 @@ private fun DrawScope.drawGpsCommandSat(
         val vx = ay * uz - az * uy
         val vy = az * ux - ax * uz
         val vz = ax * uy - ay * ux
-        val m = 18
-        fun rimAt(th: Float): Offset =
-            scr(loc(d.x + rad * (cos(th) * ux + sin(th) * vx), d.y + rad * (cos(th) * uy + sin(th) * vy), d.z + rad * (cos(th) * uz + sin(th) * vz)))
-        val pts = List(m) { j -> rimAt(twoPi * j / m) }
-        // вращение тарелки вокруг своей оси: рёбра жёсткости, «радарный» сектор и три огня на ободке бегут по кругу
-        val spA = spinDir * clock * 3.2f
-        val ribs = if (spinDir != 0f) List(6) { j -> rimAt(spA + twoPi * j / 6f) } else emptyList()
-        val sweepPts = if (spinDir != 0f) List(8) { j -> rimAt(spA * 1.35f + j * (46f * GPS_DEG / 7f)) } else emptyList()
-        val lugs = if (spinDir != 0f) List(3) { j -> rimAt(spA + 0.5f + twoPi * j / 3f) } else emptyList()
-        val rim = Path().apply {
-            moveTo(pts[0].x, pts[0].y)
-            for (j in 1 until m) lineTo(pts[j].x, pts[j].y)
-            close()
-        }
+        val m = 28
+        val dep = rad * 0.38f
+        fun rimW(th: Float, k: Float, off: Float): GpsV3 = loc(
+            d.x + ax * off + rad * k * (cos(th) * ux + sin(th) * vx),
+            d.y + ay * off + rad * k * (cos(th) * uy + sin(th) * vy),
+            d.z + az * off + rad * k * (cos(th) * uz + sin(th) * vz)
+        )
+        val rimF = List(m) { j -> scr(rimW(twoPi * j / m, 1f, 0f)) }
+        val rimB = List(m) { j -> scr(rimW(twoPi * j / m, 0.30f, -dep)) }
+        val faceNrm = loc(ax, ay, az)
+        val showsInside = faceNrm.z > 0f
         val cw = loc(d.x, d.y, d.z)
         val cp = scr(cw)
         val feedW = loc(d.x + ax * rad * 0.8f, d.y + ay * rad * 0.8f, d.z + az * rad * 0.8f)
         val feedP = scr(feedW)
         val mastP = mastFrom?.let { scr(loc(it.x, it.y, it.z)) }
+        val rimPath = Path().apply {
+            moveTo(rimF[0].x, rimF[0].y)
+            for (j in 1 until m) lineTo(rimF[j].x, rimF[j].y)
+            close()
+        }
+        val spA = spinDir * clock * 0.5f
         items.add(GpsItem(cw.z + 0.05f) {
-            if (mastP != null) drawLine(steel, mastP, cp, 2.2f * u)
-            drawPath(rim, Brush.radialGradient(listOf(midC, rimC), center = cp, radius = sz * rad * 1.15f))
-            if (spinDir == 0f) {
-                for (j in 0 until m step 6) drawLine(frame.ga(0.35f), cp, pts[j], 0.8f * u)
-            } else {
-                for (q in ribs) drawLine(frame.ga(0.55f), cp, q, 1.0f * u + sz * 0.008f)
-                val sw = Path().apply {
-                    moveTo(cp.x, cp.y)
-                    for (q in sweepPts) lineTo(q.x, q.y)
-                    close()
+            if (mastP != null) {
+                drawLine(Color(0xFF1B2333), mastP, cp, 3.6f * u)
+                drawLine(steel, mastP, cp, 2.2f * u)
+            }
+            // внешняя оболочка чаши: сегменты с затенением по углу
+            for (j in 0 until m) {
+                val j2 = (j + 1) % m
+                val shell = Path().apply {
+                    moveTo(rimF[j].x, rimF[j].y); lineTo(rimF[j2].x, rimF[j2].y)
+                    lineTo(rimB[j2].x, rimB[j2].y); lineTo(rimB[j].x, rimB[j].y); close()
                 }
-                drawPath(sw, accent.ga(0.20f + 0.16f * near))
-                drawLine(Color.White.ga(0.65f), cp, sweepPts[sweepPts.size - 1], max(1.0f * u, sz * 0.012f), cap = StrokeCap.Round)
+                val sh = 0.5f + 0.5f * cos(twoPi * j / m + 0.9f)
+                drawPath(shell, colorLerp(Color(0xFF0C121E), Color(0xFF5E6D86), sh))
             }
-            drawPath(rim, frame, style = Stroke(1.5f * u))
-            for (q in lugs) {
-                drawCircle(Color(0xFF7DF3FF).ga(0.35f), max(2.6f * u, sz * 0.04f), q)
-                drawCircle(Color.White.ga(0.95f), max(1.2f * u, sz * 0.016f), q)
-            }
-            for (j in intArrayOf(0, 6, 12)) drawLine(frame.ga(0.8f), pts[j], feedP, 0.9f * u)
-            if (ledCol != null) {
-                drawCircle(ledCol.ga(0.45f), 5f * u, feedP)
-                drawCircle(ledCol, 2.2f * u, feedP)
+            if (showsInside) {
+                // вогнутая внутренность: тёмный центр, светлый ободок со стороны света
+                drawPath(
+                    rimPath,
+                    Brush.radialGradient(
+                        listOf(midC, colorLerp(midC, rimC, 0.45f), rimC),
+                        center = cp + Offset(-sz * rad * 0.22f, -sz * rad * 0.20f), radius = sz * rad * 1.25f
+                    )
+                )
+                // концентрические канавки отражателя и радиальные рёбра
+                for (kk in floatArrayOf(0.66f, 0.33f)) {
+                    val ring = Path().apply {
+                        for (j in 0 until m) {
+                            val q = gpsLerp(cp, rimF[j], kk)
+                            if (j == 0) moveTo(q.x, q.y) else lineTo(q.x, q.y)
+                        }
+                        close()
+                    }
+                    drawPath(ring, Color.Black.ga(0.38f), style = Stroke(1.0f * u))
+                }
+                for (j in 0 until 8) {
+                    val a = spA + twoPi * j / 8f
+                    val ri = rimAtScr(cp, rimF, a, m)
+                    drawLine(Color.Black.ga(0.35f), cp, ri, 1.0f * u)
+                    drawLine(Color.White.ga(0.22f), cp + Offset(0.8f * u, -0.8f * u), ri + Offset(0.8f * u, -0.8f * u), 0.7f * u)
+                }
             } else {
-                drawCircle(Color.White.ga(0.9f), 1.8f * u, feedP)
+                drawPath(
+                    rimPath,
+                    Brush.radialGradient(
+                        listOf(Color(0xFFA9B6CC), Color(0xFF4B5A74), Color(0xFF111A2A)),
+                        center = cp + Offset(-sz * rad * 0.25f, -sz * rad * 0.25f), radius = sz * rad * 1.3f
+                    )
+                )
+            }
+            // толстый металлический обод: тёмная подложка + светлая кромка
+            drawPath(rimPath, Color.Black.ga(0.75f), style = Stroke(3.0f * u))
+            drawPath(rimPath, frame, style = Stroke(1.8f * u))
+            drawPath(rimPath, Color.White.ga(0.60f), style = Stroke(0.8f * u))
+            if (showsInside) {
+                // три опоры облучателя и сам облучатель
+                for (j in intArrayOf(0, 9, 19)) {
+                    drawLine(Color(0xFF111826), rimF[j], feedP, 2.2f * u)
+                    drawLine(frame.ga(0.90f), rimF[j], feedP, 1.0f * u)
+                }
+                drawCircle(Color(0xFF0B101C), max(2.4f * u, sz * 0.030f), feedP)
+                if (ledCol != null) {
+                    drawCircle(ledCol.ga(0.45f), 5f * u, feedP)
+                    drawCircle(ledCol, 2.0f * u, feedP)
+                } else {
+                    drawCircle(Color.White.ga(0.9f), 1.6f * u, feedP)
+                }
             }
         })
     }
@@ -2245,14 +2330,14 @@ private fun DrawScope.drawGpsCommandSat(
         val l = sqrt(dx * dx + dy * dy + dz * dz)
         addDish(
             GpsV3Local(s * 0.30f, -0.86f, 0f, dx / l, dy / l, dz / l), 0.30f,
-            Color(0xFFEAF2FA), Color(0xFF2A364D), GpsV3Local(s * 0.22f, -0.48f, 0f, 0f, 0f, 0f), null, s
+            Color(0xFFDCE6F3), Color(0xFF1C2638), GpsV3Local(s * 0.22f, -0.48f, 0f, 0f, 0f, 0f), null, s
         )
     }
     run {
         val l = sqrt(0.5f * 0.5f + 0.7f * 0.7f + 0.5f * 0.5f)
         addDish(
             GpsV3Local(-0.46f, 0.80f, 0.26f, -0.5f / l, 0.7f / l, 0.5f / l), 0.27f,
-            Color(0xFF8493AB), Color(0xFF1A2232), GpsV3Local(-0.36f, 0.36f, 0.12f, 0f, 0f, 0f), Color(0xFF22FF7A)
+            Color(0xFF9AA9C2), Color(0xFF121A2A), GpsV3Local(-0.36f, 0.36f, 0.12f, 0f, 0f, 0f), Color(0xFF22FF7A)
         )
     }
 
@@ -2264,7 +2349,8 @@ private fun DrawScope.drawGpsCommandSat(
     val lph = (clock * lampRate) % 1f
     val bl = 0.10f + 0.90f * gpsSmooth(sin(lph * twoPi) * 1.7f + 0.35f)
     items.add(GpsItem(mTop.z + 0.5f) {
-        drawLine(steel, mb, mt, 1.8f * u)
+        drawLine(Color(0xFF1B2333), mb, mt, 2.8f * u)
+        drawLine(steel, mb, mt, 1.6f * u)
         val gR = sz * (0.28f + 0.80f * bl)
         drawCircle(
             Brush.radialGradient(
@@ -2279,37 +2365,66 @@ private fun DrawScope.drawGpsCommandSat(
         drawLine(greenBeacon.ga(0.7f * bl), Offset(mt.x, mt.y - fl), Offset(mt.x, mt.y + fl), 1.1f * u)
     })
 
-    // ---- два тонких концентрических неоновых кольца вокруг корпуса (только в крупном пролёте): внутреннее циан,
-    // внешнее маджента/золото; штрихи чёткие, кольца вращаются в противоположные стороны. Каждый штрих — отдельный кусок
-    // с глубиной, поэтому дальняя половина колец уходит за корпус, а ближняя проходит перед ним
+    // ---- два тонких (1.3 dp) наклонённых 3D-кольца вокруг корпуса (только в крупном пролёте).
+    // Задняя дуга рисуется за корпусом, передняя поверх; кольца прецессируют в противоположные стороны, без пестроты
     if (tk > 0.02f) {
-        val dashN = 22
-        val dStep = twoPi / dashN
         val gyR = (yT + yB) * 0.5f
-        val lw = max(1.4f * u, sz * 0.016f)
+        val zc = loc(0f, gyR, 0f).z
+        val segN = 72
+        val lw = 1.3f * u
         for (ri in 0..1) {
-            val rad = if (ri == 0) 1.30f else 1.55f
-            val ph = (if (ri == 0) 1f else -1f) * clock * (if (ri == 0) 0.85f else 0.60f)
-            for (k in 0 until dashN) {
-                val a0 = ph + k * dStep
-                val a1 = a0 + dStep * 0.62f
-                val col = if (ri == 0) GPS_RING_CYAN else if (k % 2 == 0) GPS_RING_MAGENTA else GPS_RING_GOLD
-                val pA = loc(rad * cos(a0), gyR + rad * sin(a0), 0f)
-                val pB = loc(rad * cos(a1), gyR + rad * sin(a1), 0f)
-                val qa = scr(pA)
-                val qb = scr(pB)
-                val zz = (pA.z + pB.z) * 0.5f
-                val al = tk * (if (zz >= 0f) 1f else 0.50f)
-                items.add(GpsItem(zz) {
-                    drawLine(col.ga(0.20f * al), qa, qb, lw * 2.4f, cap = StrokeCap.Butt)
-                    drawLine(col.ga(al), qa, qb, lw, cap = StrokeCap.Butt)
-                })
+            val rad = if (ri == 0) 1.34f else 1.66f
+            val tilt = if (ri == 0) 1.00f else 0.78f
+            val phi = if (ri == 0) clock * 0.70f else -clock * 0.52f + 1.3f
+            val col = if (ri == 0) GPS_RING_CYAN else GPS_RING_SOFT
+            val ct = cos(tilt)
+            val st = sin(tilt)
+            val cphi = cos(phi)
+            val sphi = sin(phi)
+            val pts3 = List(segN + 1) { j ->
+                val th = twoPi * j / segN
+                val x0 = rad * cos(th)
+                val y0 = -rad * sin(th) * st
+                val z0 = rad * sin(th) * ct
+                loc(x0 * cphi + z0 * sphi, gyR + y0, -x0 * sphi + z0 * cphi)
             }
+            val pts2 = pts3.map { scr(it) }
+            val front = Path()
+            val back = Path()
+            var fOpen = false
+            var bOpen = false
+            for (j in 0 until segN) {
+                val zz = (pts3[j].z + pts3[j + 1].z) * 0.5f - zc
+                if (zz >= 0f) {
+                    if (!fOpen) { front.moveTo(pts2[j].x, pts2[j].y); fOpen = true }
+                    front.lineTo(pts2[j + 1].x, pts2[j + 1].y)
+                    bOpen = false
+                } else {
+                    if (!bOpen) { back.moveTo(pts2[j].x, pts2[j].y); bOpen = true }
+                    back.lineTo(pts2[j + 1].x, pts2[j + 1].y)
+                    fOpen = false
+                }
+            }
+            items.add(GpsItem(-3f) {
+                drawPath(back, col.ga(0.40f * tk), style = Stroke(lw, cap = StrokeCap.Round))
+            })
+            items.add(GpsItem(3f) {
+                drawPath(front, col.ga(0.10f * tk), style = Stroke(lw * 3.2f, cap = StrokeCap.Round))
+                drawPath(front, col.ga(0.95f * tk), style = Stroke(lw, cap = StrokeCap.Round))
+            })
         }
     }
 
     items.sortBy { it.z }
     for (item in items) item.draw(this)
+}
+
+/** Точка на ободе тарелки в экранных координатах по углу [a] (линейная интерполяция между опорными точками обода). */
+private fun rimAtScr(cp: Offset, rim: List<Offset>, a: Float, m: Int): Offset {
+    val t = (((a / (2f * PI.toFloat())) % 1f) + 1f) % 1f * m
+    val i0 = t.toInt() % m
+    val i1 = (i0 + 1) % m
+    return gpsLerp(rim[i0], rim[i1], t - t.toInt())
 }
 
 /** Точка и направление (единичный вектор взгляда тарелки) в локальных координатах командного спутника. */
@@ -2901,7 +3016,9 @@ private fun DrawScope.drawSpace(
         val szI = r0 * GPS_SAT_SZ * scI * satK * kI * emK
         val vlI = max(gpsLen(pos), 0.001f)
         val eDir = GpsV3(-pos.x / vlI, -pos.y / vlI, -pos.z / vlI)
-        val rigI = GpsRig(pI, szI, sat.yaw + wake + i * 1.7f, sat.pitch, sat.roll, eDir)
+        // главный спутник при крупном пролёте поднимает ось корпуса в плоскость экрана: идёт боком, а не дном к камере
+        val eRig = if (i == 0) gpsHeroAxis(eDir, gpsHeroTurn(scI), clock) else eDir
+        val rigI = GpsRig(pI, szI, sat.yaw + wake + i * 1.7f, sat.pitch, sat.roll, eRig)
         val dockFoldI = if (i == 0) 0f else 0.6f * (1f - gpsSmooth((fsm - 0.15f) / 0.6f))
         val unfoldI = (1f - max(foldK, dockFoldI)) * (0.97f + 0.03f * sin(clock * 0.8f + i))
         val scanI = if (i == 0) 1f else helperK * gpsSmooth((fi - 0.34f) / 0.10f)
