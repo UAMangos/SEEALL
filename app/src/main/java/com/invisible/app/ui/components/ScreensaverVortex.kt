@@ -82,7 +82,7 @@ float hf(float3 o, float ph, float pb) {
     float b = o.x * 0.5736 + o.y * 0.8192;
     float folds = sin(b * 13.0 + sin(a * 3.0) * 1.8 - ph);
     float dents = sin(o.x * 1.8 + pb) * sin(o.y * 1.6 - pb + 1.0) * sin(o.z * 1.5 + 2.0 * pb + 2.0);
-    return folds * 1.0 + dents * 1.36;   // вмятины +60% (было 0.85)
+    return folds * 1.0 + dents * 1.49;   // вмятины +75% (было 0.85)
 }
 
 // палитра по экрану: изумруд → бирюза → розовый → фиолет → кобальт
@@ -154,9 +154,11 @@ half4 main(float2 fc) {
         half3 cool = mix(half3(0.30, 0.32, 0.95), half3(0.10, 0.86, 0.92), half(smoothstep(0.35, 0.75, hp2)));
         cool = mix(cool, half3(0.45, 0.92, 0.50), half(smoothstep(0.80, 1.05, hp2) * 0.6));
         base = mix(base, cool, half(0.30));
-        // тёплые акценты (янтарь и мягкий пурпур) только на гребнях складок и понемногу
-        float wm = shade * shade * smoothstep(0.55, 1.0, 0.5 + 0.5 * sin(h * 1.7 + hp * 6.0 + iA.w * 18.0)) * 0.40;
-        half3 warm = mix(half3(1.0, 0.68, 0.24), half3(0.86, 0.34, 0.78), half(0.5 + 0.5 * sin(hp * 5.0 + iA.w * 12.0)));
+        // тёплые акценты на гребнях складок: жёлто-янтарный, розовый и пурпурный (больше, чем раньше, но не полосой)
+        float wm = shade * shade * smoothstep(0.40, 0.95, 0.5 + 0.5 * sin(h * 1.7 + hp * 6.0 + iA.w * 18.0)) * 0.62;
+        float wk = 0.5 + 0.5 * sin(hp * 5.0 + h * 0.9 + iA.w * 12.0);
+        half3 warm = mix(half3(1.0, 0.78, 0.26), half3(1.0, 0.34, 0.68), half(smoothstep(0.0, 0.5, wk)));
+        warm = mix(warm, half3(0.72, 0.30, 0.95), half(smoothstep(0.5, 1.0, wk)));
         base = mix(base, warm, half(wm));
         half tn = half(tone);
         half bright = half(1.05 + 0.20 * iA.z);   // приглушено: глубокие тона как в видео
