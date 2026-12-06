@@ -114,16 +114,10 @@ fun StationView3D(
         val engine = rememberEngine()
         val modelLoader = rememberModelLoader(engine)
         val view = rememberView(engine)
-        // аппаратный Bloom Filament: сияют только по-настоящему яркие (emissive 3.4–6, HDR) неоновые сегменты колец, их микро-диоды и маячки
+        // Bloom выключен: он давал белый размытый пересвет вокруг колец. Сегменты светятся чисто своим цветом
+        // (emissive чистый циан #00F3FF и пурпур #FF00FF умеренной силы), без облака.
         SideEffect {
-            view.bloomOptions = View.BloomOptions().apply {
-                enabled = true
-                threshold = true
-                strength = 0.45f
-                resolution = 384
-                levels = 7
-                blendMode = View.BloomOptions.BlendMode.ADD
-            }
+            view.bloomOptions = View.BloomOptions().apply { enabled = false }
         }
         val environmentLoader = rememberEnvironmentLoader(engine)
         val cameraNode = rememberCameraNode(engine) {

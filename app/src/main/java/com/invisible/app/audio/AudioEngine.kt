@@ -79,6 +79,11 @@ object AudioEngine {
     /** Активные дорожки заставки: только их глушит плавный fade-out при выходе на главный экран. */
     private val splashTracks = ArrayList<AudioTrack>()
 
+    /** Активные дорожки GPS-шоу: их глушит [fadeOutGps] при выходе с экрана. [gpsGen] отсекает звуки, которые ещё синтезировались. */
+    private val gpsTracks = ArrayList<AudioTrack>()
+    @Volatile
+    private var gpsGen = 0
+
     private val cache = java.util.concurrent.ConcurrentHashMap<String, ShortArray>()
     private val keyLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
@@ -306,6 +311,32 @@ object AudioEngine {
         }.start()
     }
 
+    /**
+     * Плавно (косинусная кривая) гасит все звуки GPS-шоу за [durationMs] мс (по умолчанию 400) и останавливает их без щелчка:
+     * громкость доходит до нуля раньше, чем дорожка останавливается. Звуки, которые ещё синтезируются, не стартуют.
+     * Музыку главного экрана не трогает: она продолжается по своему сценарию. Безопасно вызывать сколько угодно раз.
+     */
+    fun fadeOutGps(durationMs: Long = 400L) {
+        gpsGen++
+        val first = synchronized(gpsTracks) { ArrayList(gpsTracks) }
+        if (first.isEmpty()) return
+        Thread {
+            try {
+                val stepMs = 10L
+                val steps = (durationMs / stepMs).toInt().coerceAtLeast(1)
+                for (s in 1..steps) {
+                    val g = (0.5 * (1.0 + cos(PI * s.toDouble() / steps))).toFloat()
+                    val snap = synchronized(gpsTracks) { ArrayList(gpsTracks) }
+                    for (tr in snap) runCatching { tr.setVolume(g) }
+                    Thread.sleep(stepMs)
+                }
+                val snap = synchronized(gpsTracks) { ArrayList(gpsTracks) }
+                for (tr in snap) runCatching { tr.setVolume(0f); tr.pause(); tr.stop() }
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
     /** Дед Мороз: низкое «Хо-Хо-Хо!» (синтез голоса, без речи и без «Happy New Year»). */
     fun hoHo() {
         playLazy { cached("hoho") { genHoHo() } }
@@ -348,27 +379,27 @@ object AudioEngine {
 
     /** GPS: «получить Ваши координаты», ровно 7 секунд (космический стерео-перелив с эхом). */
     fun playGpsExchange1() {
-        playLazy(stereo = true) { pcmGps1() }
+        playLazy(stereo = true, gps = true) { pcmGps1() }
     }
 
     /** GPS: «повторить сигнал на землю», ровно 25 секунд (музыка к шоу «триангуляция»: главный даёт сигнал станции, два помощника вылетают вверх через люк, круги, энергия главному, лазер, флаг, возвращение в станцию). */
     fun playGpsExchange2() {
-        playLazy(stereo = true) { pcmGps2() }
+        playLazy(stereo = true, gps = true) { pcmGps2() }
     }
 
     /** GPS, сценарий 1 («получить Ваши координаты»): один спутник, ровно 10 секунд (другая тональность, чем у сценария 2). */
     fun playGpsScan1() {
-        playLazy(stereo = true) { pcmGps10() }
+        playLazy(stereo = true, gps = true) { pcmGps10() }
     }
 
     /** GPS, сценарий 2 («повторить сигнал на землю», 3 спутника и станция): ровно 25.7 секунды, попадание лазера и вибрация (пик) на 20.17 с. */
     fun playGpsScan2() {
-        playLazy(stereo = true) { pcmGps26() }
+        playLazy(stereo = true, gps = true) { pcmGps26() }
     }
 
     /** GPS, сценарий 2: вызов станции — глубокий гиперпространственный импульс и маяк с реверберацией (~6 с), в момент луча вызова. */
     fun playGpsStationCall() {
-        playLazy(stereo = true) { pcmGpsCall() }
+        playLazy(stereo = true, gps = true) { pcmGpsCall() }
     }
 
     /** Получение сигнала SOTA: мягкий округлый радиоимпульс. */
@@ -3128,14 +3159,24 @@ object AudioEngine {
             .build()
 
     /** Звук достаётся (и при необходимости синтезируется) уже в фоновом потоке: главный поток не ждёт. */
-    private fun playLazy(stereo: Boolean = false, splash: Boolean = false, source: () -> ShortArray) {
+    private fun playLazy(stereo: Boolean = false, splash: Boolean = false, gps: Boolean = false, source: () -> ShortArray) {
+        val gen = gpsGen
         Thread {
             var track: AudioTrack? = null
+            var inGps = false
             try {
                 val samples = source()
+                // пользователь уже вышел с экрана GPS, пока звук синтезировался: не запускаем
+                if (gps && gen != gpsGen) return@Thread
                 track = buildTrack(samples, stereo)
                 track.write(samples, 0, samples.size)
                 if (splash) synchronized(splashTracks) { splashTracks.add(track) }
+                if (gps) {
+                    synchronized(gpsTracks) { gpsTracks.add(track) }
+                    inGps = true
+                    // выход мог произойти прямо сейчас: тогда сразу в ноль
+                    if (gen != gpsGen) track.setVolume(0f)
+                }
                 track.play()
                 val frames = if (stereo) samples.size / 2 else samples.size
                 Thread.sleep(frames * 1000L / SR + 200L)
@@ -3145,6 +3186,7 @@ object AudioEngine {
                 val tr = track
                 if (tr != null) {
                     if (splash) synchronized(splashTracks) { splashTracks.remove(tr) }
+                    if (inGps) synchronized(gpsTracks) { gpsTracks.remove(tr) }
                     runCatching { tr.release() }
                 }
             }

@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -55,7 +56,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -166,11 +169,20 @@ private fun geocode(context: Context, lat: Double, lon: Double): Pair<String?, S
     }
 }
 
+/** Длительность плавного затухания звука космического шоу при выходе с экрана GPS. */
+private const val GPS_EXIT_FADE_MS = 400L
+
 @Composable
 fun GpsSonarScreen(onBack: () -> Unit) {
+    // выход из экрана в любой момент (кнопка «Назад», системный жест, уход с экрана): звук шоу плавно гаснет за 400 мс,
+    // дальше главный экран сам продолжает свой сценарий и фоновую музыку
+    val backNow by rememberUpdatedState(onBack)
+    val leave = remember { { AudioEngine.fadeOutGps(GPS_EXIT_FADE_MS); backNow() } }
+    BackHandler(onBack = leave)
+    DisposableEffect(Unit) { onDispose { AudioEngine.fadeOutGps(GPS_EXIT_FADE_MS) } }
     ScreenScaffold(
         title = "",
-        onBack = onBack,
+        onBack = leave,
         accent = NeonGreen
     ) {
         PermissionGate(
@@ -740,6 +752,7 @@ private fun SatelliteEarthView(
     val scenarioNow by rememberUpdatedState(scenario)
     val ctxV = LocalContext.current
     val vibrator = remember(ctxV) { gpsVibrator(ctxV) }
+    DisposableEffect(vibrator) { onDispose { runCatching { vibrator?.cancel() } } }
     // часы шоу (секунды) и поворот Земли к вашей точке (0..1): шоу не идёт к лазеру, пока координат нет
     val showT = remember { mutableFloatStateOf(0f) }
     val lockV = remember { mutableFloatStateOf(0f) }
@@ -878,6 +891,11 @@ private fun SatelliteEarthView(
         }
     }
 
+    // динамический план: пока станция на орбите (угол справа сверху), она ЗА Землёй; при подлёте к экрану выходит ПЕРЕД Землёй
+    val linkModeNow by rememberUpdatedState(linkMode)
+    val stationFront by remember {
+        derivedStateOf { linkModeNow == 2 && gpsStationClose(showT.floatValue) > GPS_STATION_FRONT_T }
+    }
     Box(modifier = modifier) {
     if (GPS_STATION_3D && (scenario == 2 || stationWarm)) {
         StationView3D(
@@ -888,11 +906,11 @@ private fun SatelliteEarthView(
             scale = { gpsStationScale(if (linkMode == 2) showT.floatValue else -1f) },
             lift = { gpsStationLift(if (linkMode == 2) showT.floatValue else -1f) },
             yaw = { gpsStationYaw(if (linkMode == 2) showT.floatValue else -1f) },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().zIndex(if (stationFront) 2f else 0f)
         )
     }
     Canvas(
-        modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+        modifier = Modifier.fillMaxSize().zIndex(1f).pointerInput(Unit) {
             detectDragGestures(
                 onDragStart = {
                     drag[4] = 1f
@@ -1128,6 +1146,16 @@ private const val GPS_GATE_ABOVE = -0.22f
 private const val GPS_SLOT_SCALE = 0.42f
 private const val GPS_HELPER_SCALE = 1.0f
 
+private val GPS_RING_CYAN = Color(0xFF00F3FF)
+private val GPS_RING_MAGENTA = Color(0xFFFF00FF)
+private val GPS_RING_GOLD = Color(0xFFFFC857)
+
+/** Угол разворота главного спутника боком при крупном пролёте: 40° (в диапазоне 35–45°). */
+private const val GPS_HERO_TURN_RAD = 0.698f
+
+/** 0..1: насколько главный спутник «в крупном пролёте» (масштаб 2.2 → 3.6; боевая позиция 2.1 разворота не даёт). Кривая гладкая, поэтому поворот без рывка. */
+private fun gpsHeroTurn(sc: Float): Float = gpsSmooth((sc - 2.2f) / 1.4f)
+
 /** Масштаб главного спутника в сценарии со станцией: 1.4 на дальней и боковых частях орбиты, 3.8 в пике передней дуги (крупный пролёт), 2.1 в боевой позиции. */
 private const val GPS_MAIN_FAR = 1.4f
 private const val GPS_MAIN_HERO = 3.8f
@@ -1223,6 +1251,9 @@ private fun gpsHelpersOut(t: Float): Float {
     for (h in 0..1) m = max(m, gpsSmooth(gpsHelperF(h, t)))
     return m
 }
+
+/** Порог [gpsStationClose], выше которого станция рисуется поверх Земли (ниже — за Землёй). */
+private const val GPS_STATION_FRONT_T = 0.08f
 
 /** На сколько ширин экрана станция смещается вправо в «глубине» (только небольшой дрейф при появлении и уходе). */
 private const val GPS_SLIDE_W = 1.0f
@@ -1739,9 +1770,9 @@ private fun DrawScope.drawGpsSatellite3D(
 /** Какой рисунок у спутника флота: главный — командный (золото, две тарелки), остальные — сферические зонды. */
 private fun DrawScope.drawGpsFleetSat(
     isMain: Boolean, g: GpsRig, clock: Float, tw: Float, accent: Color, unfold: Float,
-    lampRate: Float, glow: Float, beat: Float, charge: Float
+    lampRate: Float, glow: Float, beat: Float, charge: Float, turn: Float = 0f
 ) {
-    if (isMain) drawGpsCommandSat(g, clock, tw, accent, unfold, lampRate, glow, beat, charge)
+    if (isMain) drawGpsCommandSat(g, clock, tw, accent, unfold, lampRate, glow, beat, charge, turn)
     else drawGpsProbe(g, clock, tw, accent, unfold, glow, beat)
 }
 
@@ -1780,7 +1811,7 @@ private class GpsBasis(e: GpsV3, ang: Float) {
  */
 private fun DrawScope.drawGpsCommandSat(
     g: GpsRig, clock: Float, tw: Float, accent: Color, unfold: Float,
-    lampRate: Float, glow: Float, beat: Float, charge: Float
+    lampRate: Float, glow: Float, beat: Float, charge: Float, turn: Float = 0f
 ) {
     if (g.sz < 1.5f) return
     val u = 1.dp.toPx()
@@ -1789,7 +1820,9 @@ private fun DrawScope.drawGpsCommandSat(
     val sz = g.sz
     val pulse = 0.5f + 0.5f * sin(tw * twoPi)
     val energy = (0.55f + 0.30f * pulse + 0.5f * beat + 0.6f * charge + 0.3f * glow).coerceIn(0f, 1.6f)
-    val bs = GpsBasis(g.e, 0.55f * sin(clock * 0.45f))
+    // при крупном пролёте спутник по S-кривой (smoothstep) разворачивается боком в 3/4 (≈40°), чтобы читались тарелки, линза, панели и гироскоп
+    val tk = gpsSmooth(turn)
+    val bs = GpsBasis(g.e, 0.55f * sin(clock * 0.45f) * (1f - tk) + tk * (GPS_HERO_TURN_RAD + 0.05f * sin(clock * 0.7f)))
     val items = ArrayList<GpsItem>(64)
     // крупный план (пролёт, масштаб 3.8): 0 — далеко, 1 — вплотную; от него зависит яркость и скорость оживших деталей
     val near = ((sz / u - 30f) / 50f).coerceIn(0f, 1f)
@@ -1840,14 +1873,17 @@ private fun DrawScope.drawGpsCommandSat(
             drawLine(Color(0xFF3A2204).ga(0.45f), q1 + (q4 - q1) * 0.34f, q2 + (q3 - q2) * 0.34f, 1.0f * u)
             drawLine(Color(0xFF3A2204).ga(0.45f), q1 + (q4 - q1) * 0.68f, q2 + (q3 - q2) * 0.68f, 1.0f * u)
             drawLine(goldLight.ga(0.35f), q1 + (q4 - q1) * 0.12f + (q2 - q1) * 0.1f, q2 + (q3 - q2) * 0.55f - (q2 - q1) * 0.1f, 1.3f * u)
-            drawPath(path, Color(0xFF3A2204).ga(0.65f), style = Stroke(1.3f * u))
+            drawPath(path, Color(0xFF3A2204).ga(0.65f), style = Stroke(max(1.3f * u, sz * 0.012f)))
+            // чёткие блики на рёбрах граней: верхняя кромка и боковая, на крупном плане ярче
+            drawLine(goldLight.ga(0.30f + 0.55f * near), q1, q2, max(1.1f * u, sz * 0.010f), cap = StrokeCap.Round)
+            drawLine(Color(0xFFFFF4CC).ga(0.12f + 0.45f * near * lit), q1, q4, max(1.0f * u, sz * 0.008f), cap = StrokeCap.Round)
             // бегущий блик: узкая светлая полоса пробегает по граням корпуса слева направо, грани зажигаются по очереди
             val glF = ((clock * 0.42f - k * 0.115f) % 1.25f + 1.25f) % 1.25f - 0.12f
             if (glF > -0.1f && glF < 1.1f) {
                 val ga0 = q1 + (q2 - q1) * glF
                 val gb0 = q4 + (q3 - q4) * glF
                 clipPath(path) {
-                    drawLine(Color(0xFFFFE9A8).ga(0.20f + 0.14f * near), ga0, gb0, sz * 0.16f)
+                    drawLine(Color(0xFFFFE9A8).ga(0.12f + 0.10f * near), ga0, gb0, sz * 0.10f)
                     drawLine(Color(0xFFFFF4CC).ga(0.55f + 0.25f * near), ga0, gb0, sz * 0.055f)
                     drawLine(Color.White.ga(0.90f), ga0, gb0, max(1.2f * u, sz * 0.014f), cap = StrokeCap.Round)
                 }
@@ -1977,7 +2013,7 @@ private fun DrawScope.drawGpsCommandSat(
                 drawPath(front, accent.ga(0.10f + 0.10f * energy.coerceAtMost(1f)), style = Stroke(gw * 3.2f, cap = StrokeCap.Round))
                 drawPath(front, goldLo, style = Stroke(gw * 1.35f, cap = StrokeCap.Round))
                 drawPath(front, gold, style = Stroke(gw, cap = StrokeCap.Round))
-                drawPath(front, goldHi.ga(0.85f), style = Stroke(gw * 0.32f, cap = StrokeCap.Round))
+                drawPath(front, goldHi, style = Stroke(gw * 0.38f, cap = StrokeCap.Round))
                 if (beadZ >= -0.1f) {
                     drawCircle(Color.White.ga(0.35f), sz * 0.075f, beadP)
                     drawCircle(Color.White.ga(0.95f), max(1.5f * u, sz * 0.030f), beadP)
@@ -2242,6 +2278,35 @@ private fun DrawScope.drawGpsCommandSat(
         drawLine(greenBeacon.ga(0.7f * bl), Offset(mt.x - fl, mt.y), Offset(mt.x + fl, mt.y), 1.1f * u)
         drawLine(greenBeacon.ga(0.7f * bl), Offset(mt.x, mt.y - fl), Offset(mt.x, mt.y + fl), 1.1f * u)
     })
+
+    // ---- два тонких концентрических неоновых кольца вокруг корпуса (только в крупном пролёте): внутреннее циан,
+    // внешнее маджента/золото; штрихи чёткие, кольца вращаются в противоположные стороны. Каждый штрих — отдельный кусок
+    // с глубиной, поэтому дальняя половина колец уходит за корпус, а ближняя проходит перед ним
+    if (tk > 0.02f) {
+        val dashN = 22
+        val dStep = twoPi / dashN
+        val gyR = (yT + yB) * 0.5f
+        val lw = max(1.4f * u, sz * 0.016f)
+        for (ri in 0..1) {
+            val rad = if (ri == 0) 1.30f else 1.55f
+            val ph = (if (ri == 0) 1f else -1f) * clock * (if (ri == 0) 0.85f else 0.60f)
+            for (k in 0 until dashN) {
+                val a0 = ph + k * dStep
+                val a1 = a0 + dStep * 0.62f
+                val col = if (ri == 0) GPS_RING_CYAN else if (k % 2 == 0) GPS_RING_MAGENTA else GPS_RING_GOLD
+                val pA = loc(rad * cos(a0), gyR + rad * sin(a0), 0f)
+                val pB = loc(rad * cos(a1), gyR + rad * sin(a1), 0f)
+                val qa = scr(pA)
+                val qb = scr(pB)
+                val zz = (pA.z + pB.z) * 0.5f
+                val al = tk * (if (zz >= 0f) 1f else 0.50f)
+                items.add(GpsItem(zz) {
+                    drawLine(col.ga(0.20f * al), qa, qb, lw * 2.4f, cap = StrokeCap.Butt)
+                    drawLine(col.ga(al), qa, qb, lw, cap = StrokeCap.Butt)
+                })
+            }
+        }
+    }
 
     items.sortBy { it.z }
     for (item in items) item.draw(this)
@@ -2855,7 +2920,8 @@ private fun DrawScope.drawSpace(
             if (fl !== main && fl.sz < 1.5f) continue
             drawGpsFleetSat(
                 fl === main, fl.rig, clock, tw, accent, fl.unfold, sat.lampRate, glowOn, beat,
-                if (fl === main) chargeK else 0f
+                if (fl === main) chargeK else 0f,
+                if (fl === main) gpsHeroTurn(fl.sc) else 0f
             )
         }
     }
@@ -3136,7 +3202,8 @@ private fun DrawScope.drawSpace(
             if (fl.v.z < 0f) continue
             drawGpsFleetSat(
                 fl === main, fl.rig, clock, tw, accent, fl.unfold, sat.lampRate, glowOn, beat,
-                if (fl === main) chargeK else 0f
+                if (fl === main) chargeK else 0f,
+                if (fl === main) gpsHeroTurn(fl.sc) else 0f
             )
         }
     }
@@ -3194,7 +3261,7 @@ private fun DrawScope.drawGpsStationGlow(w: Float, h: Float, clock: Float, alpha
     val dr = w * (0.025f + 0.070f * dockGlow)
     drawCircle(
         Brush.radialGradient(
-            listOf(Color.White.ga((0.7f + 0.3f * dockGlow) * alpha * gl), blue.ga(0.5f * alpha * gl), Color.Transparent),
+            listOf(Color(0xFF00F3FF).ga((0.55f + 0.25f * dockGlow) * alpha * gl), blue.ga(0.35f * alpha * gl), Color.Transparent),
             center = dock, radius = dr
         ),
         radius = dr, center = dock
@@ -3211,42 +3278,8 @@ private fun DrawScope.drawGpsStationGlow(w: Float, h: Float, clock: Float, alpha
     // многослойные вращающиеся неоновые ореолы точно по эллипсам колец (аддитивно, BlendMode.Plus).
     // Секции ореола совпадают с секциями колец модели (8 по 37.5°, голубая и пурпурная по очереди) и бегут вместе с ними,
     // поверх идёт «комета» (яркая голова с шлейфом). Страховка к Bloom модели там, где Bloom на прозрачном фоне отключён драйвером.
-    val sk = gpsSmooth((scaleK - 0.80f) / 0.20f)
-    if (sk > 0.02f) {
-        val ppu = h * StationLayout.VIEW_H_FRAC * 0.5f /
-            (GPS_STATION_CAM_DIST * kotlin.math.tan(StationLayout.FOV_DEG * 0.5 * PI / 180.0).toFloat())
-        val ryK = sin(StationLayout.PITCH_DEG * GPS_DEG)
-        val neonCyan = Color(0xFF00F3FF)
-        val neonMag = Color(0xFFFF00FF)
-        val pul = 0.82f + 0.18f * sin(clock * 2.0f)
-        val hs = gpsHaloStrokes(w)
-        for (i in 0..2) {
-            val c = Offset(axisX, StationLayout.screenY(GPS_GLOW_RING_Y[i], h))
-            val rx = GPS_GLOW_RING_R[i] * ppu
-            val ry = rx * ryK
-            val tl = Offset(c.x - rx, c.y - ry)
-            val sz = Size(rx * 2f, ry * 2f)
-            // угол на экране = угол секции в модели минус поворот кольца (вращение вокруг вертикальной оси)
-            val th = clock * GPS_NEON_RING_SPEED[i]
-            for (k in 0 until 8) {
-                val a0 = 45f * k + 0.6f - th
-                val depth = 0.55f + 0.45f * (0.5f + 0.5f * sin((a0 + 18.2f) * GPS_DEG))
-                val col = if (k % 2 == 0) neonCyan else neonMag
-                val br = depth * pul * alpha * sk * GPS_RING_HALO_GAIN
-                drawArc(col.ga(0.050f * br), a0, 36.8f, false, tl, sz, style = hs.wide, blendMode = BlendMode.Plus)
-                drawArc(col.ga(0.100f * br), a0, 36.8f, false, tl, sz, style = hs.mid, blendMode = BlendMode.Plus)
-                drawArc(col.ga(0.220f * br), a0 + 0.6f, 35.6f, false, tl, sz, style = hs.thin, blendMode = BlendMode.Plus)
-                drawArc(colorLerp(col, Color.White, 0.35f).ga(0.38f * br), a0 + 1.4f, 34.0f, false, tl, sz, style = hs.core, blendMode = BlendMode.Plus)
-            }
-            // комета: голова бежит быстрее колец, за ней растворяющийся шлейф
-            val hd = -(clock * (58f + 22f * i)) + i * 117f
-            val cc = if (i == 1) neonMag else neonCyan
-            val cb = (0.55f + 0.45f * (0.5f + 0.5f * sin(hd * GPS_DEG))) * alpha * sk * GPS_RING_HALO_GAIN
-            drawArc(cc.ga(0.10f * cb), hd, 46f, false, tl, sz, style = hs.mid, blendMode = BlendMode.Plus)
-            drawArc(cc.ga(0.22f * cb), hd, 26f, false, tl, sz, style = hs.thin, blendMode = BlendMode.Plus)
-            drawArc(colorLerp(cc, Color.White, 0.4f).ga(0.55f * cb), hd, 9f, false, tl, sz, style = hs.core, blendMode = BlendMode.Plus)
-        }
-    }
+    // Размытые Canvas-ореолы колец убраны: сегменты колец светятся только геометрией модели (чистый циан #00F3FF и пурпур #FF00FF,
+    // тёмно-бронзовый каркас), без белого пересвета и широкого облака.
 }
 
 /**
