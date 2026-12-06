@@ -60,15 +60,23 @@ uniform float4 iP;    // x = время (с), y = пульс, z = плазма (
 uniform float3 iT;    // касание: xy = точка в единицах радиуса шара, z = сила 0..1
 uniform float2 iRot;  // cos и sin медленного поворота шара вокруг вертикали
 
-// Расстояние до оси широкой вуали: наклонная плоскость на единичной сфере, изогнутая двумя медленными волнами.
-// Вуаль = гауссов пояс вокруг d = 0: очень гладкая, без изломов и мелких деталей.
-float bandD(float3 n, float t, float ang, float off, float ph) {
-    float ca = cos(ang);
-    float sa = sin(ang);
-    float d = n.y * ca - n.x * sa + off;
-    d += 0.24 * sin(n.x * 2.1 + n.z * 1.6 + t * 0.23 + ph);
-    d += 0.09 * sin(n.y * 3.3 - n.z * 2.0 - t * 0.17 + ph * 1.7);
-    return d;
+// Два поля шёлковых лент. Domain warping из синусов: координата сначала изгибается тремя октавами волн, и только потом по ней
+// считаются два широких плавных поля (для двух потоков).
+float2 ribbonField(float3 n, float t) {
+    float3 q = n * 1.30;
+    q += 0.62 * sin(q.yzx * 1.7 + float3(t * 0.31, -t * 0.27, t * 0.23));
+    q += 0.34 * sin(q.zxy * 2.6 + float3(-t * 0.21, t * 0.25, -t * 0.19));
+    q += 0.14 * sin(q.yzx * 3.6 + float3(t * 0.17, t * 0.13, -t * 0.15));
+    return float2(
+        sin(q.x * 2.0 + q.y * 1.2 + q.z * 0.8 + t * 0.14),
+        sin(q.y * 2.7 - q.z * 1.6 + q.x * 1.3 - t * 0.11)
+    );
+}
+
+// Односторонняя лента: острый яркий край на изолинии f = 0 и длинное мягкое растворение в прозрачность при f > 0
+// (при f < 0 ленты нет: там тёмные «окна» космоса)
+float silk(float f, float k) {
+    return smoothstep(0.0, 0.035, f) * exp(-f * k);
 }
 
 half4 main(float2 fc) {
@@ -79,9 +87,9 @@ half4 main(float2 fc) {
     half dr = half(iP.w);
     half gain = half(0.35 + 0.65 * iP.z);
 
-    // живой неровный край: радиус «дышит» по углу тремя медленными волнами (до ~3,5%) и вместе с пульсом
-    float edgeWave = 0.018 * sin(th * 3.0 + t * 0.40) + 0.012 * sin(th * 5.0 - t * 0.55 + 1.3) + 0.007 * sin(th * 8.0 + t * 0.80 + 2.1)
-        + 0.010 * iP.y;
+    // почти круглый край: лёгкое дыхание радиуса (до ~1%) и пульс
+    float edgeWave = 0.005 * sin(th * 3.0 + t * 0.40) + 0.003 * sin(th * 5.0 - t * 0.55 + 1.3) + 0.0015 * sin(th * 8.0 + t * 0.80 + 2.1)
+        + 0.008 * iP.y;
     float rawR = length(p);
     float r = rawR / (1.0 + edgeWave);
     if (rawR > 1.9) {
@@ -122,30 +130,27 @@ half4 main(float2 fc) {
         float3 nf = float3(ps.x * iRot.x + zs * iRot.y, ps.y, -ps.x * iRot.y + zs * iRot.x);
         float3 nbk = float3(ps.x * iRot.x - zs * iRot.y, ps.y, -ps.x * iRot.y - zs * iRot.x);
 
-        // ДВА широких потока (синий и циан), пересекающих центр; по бокам остаются тёмные «окна» космоса
-        float d1 = bandD(nf, t, 0.55 + 0.18 * sin(t * 0.13), 0.04, 0.0);
-        float d2 = bandD(nf, t, -0.75 + 0.18 * sin(t * 0.11 + 1.0), -0.06, 2.4);
-        half v1 = half(exp(-d1 * d1 * 5.0));
-        half v2 = half(exp(-d2 * d2 * 5.0));
-        // дальняя стенка объёма: те же два потока, но тусклее и в другой фазе (глубина)
-        float e1 = bandD(nbk, t + 5.0, 0.55 + 0.18 * sin(t * 0.13), 0.04, 0.0);
-        float e2 = bandD(nbk, t + 5.0, -0.75 + 0.18 * sin(t * 0.11 + 1.0), -0.06, 2.4);
-        half b1 = half(exp(-e1 * e1 * 5.0));
-        half b2 = half(exp(-e2 * e2 * 5.0));
+        // ДВА широких шёлковых потока (синий и циан): острый край ленты и длинный мягкий шлейф, между ними тёмные окна
+        float2 F = ribbonField(nf, t);
+        float2 Bk = ribbonField(nbk, t + 7.0);
+        half v1 = half(silk(F.x, 2.6));
+        half v2 = half(silk(F.y, 3.2));
+        half b1 = half(silk(Bk.x, 2.6));
+        half b2 = half(silk(Bk.y, 3.2));
+        // яркая прожилка вдоль самого края ленты
+        half e1 = half(exp(-F.x * F.x * 220.0));
+        half e2 = half(exp(-F.y * F.y * 260.0));
 
-        // шёлковый перелив яркости вдоль потоков (очень плавный, без мелких деталей)
         half sh1 = half(0.62 + 0.38 * sin(nf.x * 2.2 - nf.z * 1.5 + t * 0.21));
         half sh2 = half(0.62 + 0.38 * sin(nf.y * 2.0 + nf.x * 1.4 - t * 0.19 + 1.7));
-        half edgeW = half(0.65 + 0.70 * float(omz));    // у края слой ближе к лучу зрения: вуали плотнее
+        half edgeW = half(0.65 + 0.80 * float(omz));    // у края слой ближе к лучу зрения: ленты плотнее
 
-        // центр потока светлее: края глубокий синий, ось ледяной циан; поток 1 тянется к синему, поток 2 к циану
-        half3 col1 = mix(cB, cC, v1 * v1 * 0.85);
-        half3 col2 = mix(mix(cB, cC, half(0.45)), cC, v2 * v2 * 0.6);
-        half3 front = col1 * (v1 * sh1) * 1.05 + col2 * (v2 * sh2) * 0.95;
-        half3 back = mix(cB, cC, half(0.25)) * (b1 * 0.55 + b2 * 0.45) * 0.30;
+        half3 col1 = mix(cB, cC, half(0.25));
+        half3 col2 = mix(cB, cC, half(0.75));
+        half3 front = col1 * (v1 * sh1) * 0.95 + col2 * (v2 * sh2) * 0.85 + cC * (e1 * 0.55 + e2 * 0.45);
+        half3 back = mix(cB, cC, half(0.3)) * (b1 * 0.60 + b2 * 0.45) * 0.38;
         half3 veils = (front * edgeW + back) * gain * half(0.92 + 0.18 * float(pu) + 0.20 * float(dr));
-        // мягкое насыщение вместо пересвета: прозрачная вуаль, потолок 0,86
-        half3 mapped = (half3(1.0) - exp(-veils * 1.5)) * 0.86;
+        half3 mapped = (half3(1.0) - exp(-veils * 1.5)) * 0.90;
 
         // глубокое тёмное стекло #02050E и лёгкий синий объём у края
         half3 glass = half3(0.008, 0.020, 0.055) + cB * (0.06 * omz * omz);
@@ -153,7 +158,7 @@ half4 main(float2 fc) {
         // ободок Френеля: яркий голубо-циановый, снизу HDR-пересвет (розовый #FF2A85 + красно-оранжевый #FF6B4A + белый центр)
         float dpx = (1.0 - r) * iCR.z;
         half3 cRim = mix(half3(0.0, 0.635, 1.0), cC, half(0.5 + 0.5 * sin(th * 2.0 + t * 0.30)));
-        half rim = half(exp(-dpx / 16.0)) * 0.24 + half(exp(-dpx / 3.0)) * 0.62;
+        half rim = half(exp(-dpx / 18.0)) * 0.30 + half(exp(-dpx / 3.5)) * 0.95;
         half hdrWide = half(exp(-dpx / 38.0));
         half hdrCore = half(exp(-dpx * dpx / 70.0));
         half hdrWhite = half(exp(-dpx * dpx / 16.0));
@@ -173,17 +178,17 @@ half4 main(float2 fc) {
     if (r > 0.98) {
         float ro = max(r - 1.0, 0.0);
         // шлейф изгибается наружу: угол смещается с расстоянием от края
-        float lobeAng = th + 0.80 + 1.10 * ro + 0.16 * sin(t * 0.30 + ro * 3.0);
-        float lobe = pow(0.5 + 0.5 * cos(lobeAng), 6.0);
-        float hgt = 0.05 + 0.50 * lobe * (0.70 + 0.35 * float(dr));
+        float lobeAng = th + 0.80 + 1.60 * ro + 0.20 * sin(t * 0.30 + ro * 3.0);
+        float lobe = pow(0.5 + 0.5 * cos(lobeAng), 4.0);
+        float hgt = 0.06 + 0.62 * lobe * (0.75 + 0.30 * float(dr));
         float fall = exp(-ro / hgt);
-        float swirl = 0.5 + 0.5 * sin(ro * 7.0 - th * 2.0 + t * 0.45);
-        half wisp = half(fall * lobe * (0.45 + 0.55 * swirl));
+        float swirl = 0.5 + 0.5 * sin(ro * 6.0 - th * 2.0 + t * 0.45);
+        half wisp = half(fall * lobe * (0.55 + 0.45 * swirl));
         half wk = half(smoothstep(0.0, 1.0, ro / (hgt * 2.2)));
-        half3 plume = mix(cC, cB, wk) * wisp * 0.80 * gain;
+        half3 plume = mix(cC, cB, wk) * wisp * 1.05 * gain;
 
         // ровное голубое гало контура (затухает задолго до края области)
-        half3 halo = mix(cB, cC, half(0.5)) * half(exp(-ro * 13.0)) * 0.30 * gain;
+        half3 halo = mix(cB, cC, half(0.6)) * half(exp(-ro * 12.0)) * 0.34 * gain;
 
         // огненно-розовое / красно-оранжевое / белое свечение за контуром снизу и слабое на 10 и 4 часах
         half3 hdrOut = (cP * half(exp(-ro * 9.0)) * 0.85 + cO * half(exp(-ro * 18.0)) * 0.55 + cW * half(exp(-ro * 40.0)) * 0.70) * wBot * half(fk)
