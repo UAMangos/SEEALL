@@ -53,7 +53,7 @@ private const val V_REACH = 1.6f               // шейдер рисуется 
  *
  * 1. Точка сферы по пикселю (аналитически, z = sqrt(1 - r²)) переводится в систему координат вращающейся сферы.
  * 2. Рельеф: h = sin(y' * K + sin(x' * 3) * 1.8 - фаза), где (x', y') — координаты, повёрнутые на ~35° (S-образные параллельные складки).
- *    Силуэт почти круглый: на контур идёт лишь ~28% рельефа (без «пальцев» и зубцов).
+ *    Силуэт почти круглый: на контур идёт лишь ~30% рельефа (без «пальцев» и зубцов).
  * 3. Нормаль считается конечными разностями h в двух касательных направлениях (а не угадывается), свет честно скользит по складкам.
  * 4. Цвет привязан к экрану: слева изумруд #00FF88, на гребнях ярко-розовый #FF44DD с бело-сиреневым бликом #FFE6FF,
  *    справа кобальт #2563EB. Минимальная яркость 0,18 — чёрной дыры в центре нет.
@@ -70,26 +70,32 @@ uniform float4 iA;    // x = фаза волны (0..2π), y = амплитуд�
 uniform float3 iM0;   // строки матрицы поворота сферы (объект → экран)
 uniform float3 iM1;
 uniform float3 iM2;
+uniform float iB;     // медленная фаза «дыхательных» вмятин (0..2π)
 
-// высота рельефа: диагональные (~35°) S-образные параллельные складки
-float hf(float3 o, float ph) {
+// высота рельефа: диагональные (~35°) S-образные параллельные складки + крупные медленные вмятины,
+// которые плавно уходят внутрь и возвращаются (фаза pb)
+float hf(float3 o, float ph, float pb) {
     float a = o.x * 0.8192 - o.y * 0.5736;
     float b = o.x * 0.5736 + o.y * 0.8192;
-    return sin(b * 13.0 + sin(a * 3.0) * 1.8 - ph);
+    float folds = sin(b * 13.0 + sin(a * 3.0) * 1.8 - ph);
+    float dents = sin(o.x * 1.8 + pb) * sin(o.y * 1.6 - pb + 1.0) * sin(o.z * 1.5 + 2.0 * pb + 2.0);
+    return folds * 0.62 + dents * 1.35;
 }
 
 // палитра по экрану: изумруд → бирюза → розовый → фиолет → кобальт
 half3 pal(float x) {
-    half3 c0 = half3(0.0, 1.0, 0.533);      // #00FF88
-    half3 c1 = half3(0.07, 0.78, 0.78);
-    half3 c2 = half3(1.0, 0.267, 0.867);    // #FF44DD
-    half3 c3 = half3(0.54, 0.235, 1.0);
-    half3 c4 = half3(0.145, 0.388, 0.922);  // #2563EB
+    half3 c0 = half3(0.0, 1.0, 0.533);      // изумруд #00FF88
+    half3 c1 = half3(0.05, 0.85, 0.85);     // бирюза
+    half3 c2 = half3(0.10, 0.55, 1.0);      // небесно-синий
+    half3 c3 = half3(1.0, 0.267, 0.867);    // розовый #FF44DD (узкая зона)
+    half3 c4 = half3(0.54, 0.235, 1.0);     // фиолет
+    half3 c5 = half3(0.145, 0.388, 0.922);  // кобальт #2563EB
     x = clamp(x, 0.0, 1.0);
-    half3 c = mix(c0, c1, half(smoothstep(0.0, 0.22, x)));
-    c = mix(c, c2, half(smoothstep(0.22, 0.50, x)));
-    c = mix(c, c3, half(smoothstep(0.50, 0.74, x)));
-    c = mix(c, c4, half(smoothstep(0.74, 1.0, x)));
+    half3 c = mix(c0, c1, half(smoothstep(0.0, 0.18, x)));
+    c = mix(c, c2, half(smoothstep(0.18, 0.38, x)));
+    c = mix(c, c3, half(smoothstep(0.42, 0.52, x)));
+    c = mix(c, c4, half(smoothstep(0.55, 0.70, x)));
+    c = mix(c, c5, half(smoothstep(0.72, 1.0, x)));
     return c;
 }
 
@@ -105,29 +111,29 @@ half4 main(float2 fc) {
     // первый проход: направление на сфере без рельефа, высота в этой точке
     float z0 = sqrt(max(1.0 - min(r0 * r0, 1.0), 0.0));
     float3 v0 = float3(p.x, p.y, z0);
-    float3 o0 = iM0 * v0.x + iM1 * v0.y + iM2 * v0.z;
-    float h0 = hf(o0, ph);
-    // почти круглый силуэт: на контур идёт лишь ~28% рельефа, складки видны в основном светом
-    float2 p1 = p / (1.0 + 0.28 * amp * h0);   // контур остаётся мягко-округлым: ~28% рельефа
+    float3 o0 = normalize(iM0 * v0.x + iM1 * v0.y + iM2 * v0.z);   // единичный вектор: без скачка высоты на контуре (нет «колючек»)
+    float h0 = hf(o0, ph, iB);
+    // почти круглый силуэт: на контур идёт лишь ~30% рельефа, складки видны в основном светом
+    float2 p1 = p / (1.0 + 0.30 * amp * h0);   // контур остаётся мягко-округлым: ~30% рельефа
     float r = length(p1);
 
     // софт-маска сферы: z < 0.25 плавно уходит в расфокус (боке)
     float zr = sqrt(max(1.0 - min(r * r, 1.0), 0.0));
-    float mask = smoothstep(0.0, 0.25, zr);
+    float mask = smoothstep(0.0, 0.32, zr);
 
     half3 col = half3(0.0);
     if (r < 1.0) {
         float3 v = float3(p1.x, p1.y, zr);
         float3 o = normalize(iM0 * v.x + iM1 * v.y + iM2 * v.z);
-        float h = hf(o, ph);
+        float h = hf(o, ph, iB);
 
         // 3D-нормаль по конечным разностям h вдоль двух касательных
         float3 ax = abs(o.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
         float3 t1 = normalize(cross(ax, o));
         float3 t2 = cross(o, t1);
         float e = 0.012;
-        float g1 = (hf(normalize(o + e * t1), ph) - h) / e;
-        float g2 = (hf(normalize(o + e * t2), ph) - h) / e;
+        float g1 = (hf(normalize(o + e * t1), ph, iB) - h) / e;
+        float g2 = (hf(normalize(o + e * t2), ph, iB) - h) / e;
         float3 n = normalize(o - amp * 1.6 * (g1 * t1 + g2 * t2));   // нормаль берёт полный (усиленный) рельеф: гребни чётче
         float3 nv = float3(dot(iM0, n), dot(iM1, n), dot(iM2, n));
 
@@ -147,7 +153,8 @@ half4 main(float2 fc) {
         // бело-сиреневый блик #FFE6FF на самых пиках розовых гребней
         float ci = max(0.0, 1.0 - abs(hp - 0.5) / 0.28);
         half hl = half(0.70 * ci * shade * shade * shade);
-        c = mix(c, half3(1.0, 0.902, 1.0) * tn * bright, hl);
+        half3 hc = mix(half3(1.0, 0.902, 1.0), half3(1.0, 0.78, 0.45), half(0.5 + 0.5 * sin(hp * 11.0 + iA.w * 20.0)));
+        c = mix(c, hc * tn * bright, hl);
         // яркость выше 1 нормируем по максимальному каналу: оттенок (изумруд, розовый, кобальт) не выгорает
         half mx = max(c.r, max(c.g, c.b));
         if (mx > 1.0) {
@@ -162,11 +169,10 @@ half4 main(float2 fc) {
         float ta = o.x * 0.8192 - o.y * 0.5736;
         float tb = o.x * 0.5736 + o.y * 0.8192;
         float fold = tb * 13.0 + sin(ta * 3.0) * 1.8;
-        float stripes = 0.5 + 0.5 * cos(fold * 20.0 + sin(ta * 40.0) * 0.6);
-        float scale = 0.85 + 0.15 * cos(ta * 150.0);
-        float tsm = smoothstep(0.15, 0.85, stripes) * scale;
+        float stripes = 0.5 + 0.5 * cos(fold * 9.0 + sin(ta * 12.0) * 0.8);
+        float tsm = smoothstep(0.0, 1.0, stripes);
         float tfade = smoothstep(0.25, 0.65, zr);
-        half tex = half(1.0 - tfade * (1.0 - (0.65 + 0.35 * tsm)));
+        half tex = half(1.0 - tfade * (1.0 - (0.82 + 0.18 * tsm)));
         c = c * tex;
 
         // у края слой толще и мягче: синий френель и расфокус
@@ -197,6 +203,7 @@ private class VortexState {
     var lastT = -1f
     var clock = 0f
     var ph1 = 0f
+    var ph2 = 0f
     var hueT = 0f
 
     // музыка
@@ -314,8 +321,9 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     val speed = 1f + 0.22f * pulse                 // скорость волн
     // фаза копится, поэтому скорость меняется без скачков; по модулю 2π, чтобы float не терял точность
     st.ph1 = (st.ph1 + dt * WAVE_SPEED * speed) % VTAU
+    st.ph2 = (st.ph2 + dt * 0.42f) % VTAU          // медленное дыхание вмятин
     st.hueT += dt * 0.035f
-    val hd = 0.08f * sin(st.hueT * 8f)             // медленный дрейф цветов вдоль экрана
+    val hd = 0.16f * sin(st.hueT * 8f)             // медленный дрейф цветов вдоль экрана
 
     // ---- автономное 3D-вращение сразу по трём осям: плавные синусоиды с разным периодом
     val yaw = 0.40f * ck + 0.55f * sin(ck * 0.13f)
@@ -336,6 +344,7 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
             sh.setFloatUniform("iA", st.ph1, amp, pulse, hd)
             sh.setFloatUniform("iM0", cr * cy0 - sr * sp * sy0, -sr * cp, cr * sy0 + sr * sp * cy0)
             sh.setFloatUniform("iM1", sr * cy0 + cr * sp * sy0, cr * cp, sr * sy0 - cr * sp * cy0)
+            sh.setFloatUniform("iB", st.ph2)
             sh.setFloatUniform("iM2", -cp * sy0, sp, cp * cy0)
             val reach = rad * V_REACH
             clipRect(cx - reach, cy - reach, cx + reach, cy + reach) {

@@ -73,10 +73,10 @@ float2 ribbonField(float3 n, float t) {
     );
 }
 
-// Односторонняя лента: острый яркий край на изолинии f = 0 и длинное мягкое растворение в прозрачность при f > 0
+// Односторонняя лента: мягко нарастающий край у изолинии f = 0 и длинное растворение в прозрачность при f > 0
 // (при f < 0 ленты нет: там тёмные «окна» космоса)
 float silk(float f, float k) {
-    return smoothstep(0.0, 0.035, f) * exp(-f * k);
+    return smoothstep(0.0, 0.16, f) * exp(-f * k);
 }
 
 half4 main(float2 fc) {
@@ -106,8 +106,8 @@ half4 main(float2 fc) {
 
     // HDR-вспышка строго снизу, на 5–6 часах (угол th ≈ 1,35 рад, ось y экрана вниз); слабые красно-розовые отблески на 10 и 4 часах
     float wb = pow(0.5 + 0.5 * cos(th - 1.35), 7.0);
-    float w10 = pow(0.5 + 0.5 * cos(th - 3.67), 22.0) * 0.42;
-    float w4 = pow(0.5 + 0.5 * cos(th - 0.52), 22.0) * 0.32;
+    float w10 = pow(0.5 + 0.5 * cos(th - 3.67), 18.0) * 0.70;
+    float w4 = pow(0.5 + 0.5 * cos(th - 0.52), 18.0) * 0.55;
     half wBot = half(wb);
     half wSide = half(w10 + w4);
     half wAll = half(min(wb + w10 + w4, 1.0));
@@ -127,6 +127,11 @@ half4 main(float2 fc) {
         float2 ps = iT.xy + float2(ca * dT.x - sa * dT.y, sa * dT.x + ca * dT.y) * (1.0 - 0.30 * g);
         float r2s = min(dot(ps, ps), 0.998);
         float zs = sqrt(1.0 - r2s);
+        // вихрь: ближе к краю потоки закручиваются спиралью вокруг оси взгляда
+        float tw = 0.85 * r * r + 0.30 * sin(t * 0.19);
+        float ct = cos(tw);
+        float st = sin(tw);
+        ps = float2(ct * ps.x - st * ps.y, st * ps.x + ct * ps.y);
         float3 nf = float3(ps.x * iRot.x + zs * iRot.y, ps.y, -ps.x * iRot.y + zs * iRot.x);
         float3 nbk = float3(ps.x * iRot.x - zs * iRot.y, ps.y, -ps.x * iRot.y - zs * iRot.x);
 
@@ -138,8 +143,13 @@ half4 main(float2 fc) {
         half b1 = half(silk(Bk.x, 2.6));
         half b2 = half(silk(Bk.y, 3.2));
         // яркая прожилка вдоль самого края ленты
-        half e1 = half(exp(-F.x * F.x * 220.0));
-        half e2 = half(exp(-F.y * F.y * 260.0));
+        half e1 = half(exp(-F.x * F.x * 70.0)) * 0.6;
+        half e2 = half(exp(-F.y * F.y * 85.0)) * 0.6;
+        // тонкие полупрозрачные нити рядом с лентами (волокна вуали)
+        float fx = sin(F.x * 8.0 + F.y * 3.0 + t * 0.30);
+        float fy = sin(F.y * 7.0 - F.x * 2.5 - t * 0.26);
+        half fil = half(exp(-fx * fx * 160.0) * smoothstep(0.0, 0.4, F.x) * exp(-F.x * 1.6)
+                      + exp(-fy * fy * 160.0) * smoothstep(0.0, 0.4, F.y) * exp(-F.y * 1.8));
 
         half sh1 = half(0.62 + 0.38 * sin(nf.x * 2.2 - nf.z * 1.5 + t * 0.21));
         half sh2 = half(0.62 + 0.38 * sin(nf.y * 2.0 + nf.x * 1.4 - t * 0.19 + 1.7));
@@ -147,7 +157,7 @@ half4 main(float2 fc) {
 
         half3 col1 = mix(cB, cC, half(0.25));
         half3 col2 = mix(cB, cC, half(0.75));
-        half3 front = col1 * (v1 * sh1) * 0.95 + col2 * (v2 * sh2) * 0.85 + cC * (e1 * 0.55 + e2 * 0.45);
+        half3 front = col1 * (v1 * sh1) * 0.95 + col2 * (v2 * sh2) * 0.85 + cC * (e1 * 0.55 + e2 * 0.45) + mix(cB, cC, half(0.6)) * (fil * 0.40);
         half3 back = mix(cB, cC, half(0.3)) * (b1 * 0.60 + b2 * 0.45) * 0.38;
         half3 veils = (front * edgeW + back) * gain * half(0.92 + 0.18 * float(pu) + 0.20 * float(dr));
         half3 mapped = (half3(1.0) - exp(-veils * 1.5)) * 0.90;
@@ -179,13 +189,13 @@ half4 main(float2 fc) {
         float ro = max(r - 1.0, 0.0);
         // шлейф изгибается наружу: угол смещается с расстоянием от края
         float lobeAng = th + 0.80 + 1.60 * ro + 0.20 * sin(t * 0.30 + ro * 3.0);
-        float lobe = pow(0.5 + 0.5 * cos(lobeAng), 4.0);
-        float hgt = 0.06 + 0.62 * lobe * (0.75 + 0.30 * float(dr));
+        float lobe = pow(0.5 + 0.5 * cos(lobeAng), 9.0);
+        float hgt = 0.05 + 0.70 * lobe * (0.75 + 0.30 * float(dr));
         float fall = exp(-ro / hgt);
         float swirl = 0.5 + 0.5 * sin(ro * 6.0 - th * 2.0 + t * 0.45);
-        half wisp = half(fall * lobe * (0.55 + 0.45 * swirl));
+        half wisp = half(fall * lobe * (0.30 + 0.70 * swirl) * (0.55 + 0.45 * sin(ro * 30.0 - th * 4.0 + t * 0.6)));
         half wk = half(smoothstep(0.0, 1.0, ro / (hgt * 2.2)));
-        half3 plume = mix(cC, cB, wk) * wisp * 1.05 * gain;
+        half3 plume = mix(cC, cB, wk) * wisp * 1.25 * gain;
 
         // ровное голубое гало контура (затухает задолго до края области)
         half3 halo = mix(cB, cC, half(0.6)) * half(exp(-ro * 12.0)) * 0.34 * gain;
