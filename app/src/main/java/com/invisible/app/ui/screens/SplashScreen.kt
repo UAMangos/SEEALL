@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.invisible.app.AppLifecycle
@@ -397,9 +398,25 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
         SplashGfx(ea.toIntArray(), eb.toIntArray())
     }
 
+    // палец на шаре: только читаем касания (ничего не поглощаем), шейдер закручивает плазму к точке касания
+    val touch = remember { FloatArray(3) }   // x, y в пикселях, 1 = палец на экране
+
     Box(
         Modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        val c = ev.changes.firstOrNull()
+                        if (c != null && c.pressed) {
+                            touch[0] = c.position.x
+                            touch[1] = c.position.y
+                            touch[2] = 1f
+                        } else touch[2] = 0f
+                    }
+                }
+            }
             .pointerInput(canSkip) {
                 if (canSkip) detectTapGestures { finish() }
             }
@@ -410,7 +427,7 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
         // свечение рисуют готовые маски-спрайты
         if (ball != null && !ball.failed) {
             // Android 13+: шар рисует AGSL-шейдер (яркая плазма, непрозрачное стекло, мягкий пульс 3,6 с)
-            PlasmaBallLayer(ball, { time }, idle, SKIP_AFTER_S)
+            PlasmaBallLayer(ball, { time }, idle, SKIP_AFTER_S, touch)
         } else NeonCanvas(Modifier.fillMaxSize(), 20.dp, withGlow = false) { glow ->
             val t = time
             val u = 1.dp.toPx()
