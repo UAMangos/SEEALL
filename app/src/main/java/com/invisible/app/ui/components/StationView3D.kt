@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.SideEffect
 import com.google.android.filament.Camera
@@ -43,6 +44,12 @@ object StationLayout {
     const val VIEW_W_FRAC = 1.30f
     /** Где стоит ось станции по горизонтали, доли ширины экрана. */
     const val AXIS_X_FRAC = 0.76f
+
+    /**
+     * Во сколько раз вид рисуется крупнее, чем показывается в покое: станция подлетает к экрану до 1.5×, и при таком
+     * запасе пикселей увеличение не размывает кольца (в покое картинка, наоборот, сжимается и выглядит чётче).
+     */
+    const val RENDER_SCALE = 1.5f
 
     const val FOV_DEG = 45.0
     const val PITCH_DEG = 20f
@@ -83,7 +90,9 @@ object StationLayout {
  *
  * [clock] — секунды (общие часы экрана), [beacon] — 0 спутник на базе, 1 вылетел, [alpha] — прозрачность вида,
  * [slide] — сдвиг станции вправо в ширинах экрана: 0 — на месте, 1 — за правым краем (станция прилетает и улетает).
- * [scale] — масштаб вида: станция «приплывает из глубины» (мало → 1) и «уходит вдаль» (1 → мало) вокруг своей оси.
+ * [scale] — масштаб вида: станция «приплывает из глубины» (мало → 1.5, у самого экрана) и «уходит вдаль» вокруг своей оси.
+ * [lift] — сдвиг вниз в долях высоты экрана (при подлёте к экрану станция опускается от верхнего края), [yaw] — проворот
+ * всей станции вокруг вертикальной оси, градусы (поверх собственного вращения колец).
  */
 @Composable
 fun StationView3D(
@@ -92,11 +101,14 @@ fun StationView3D(
     alpha: () -> Float,
     modifier: Modifier = Modifier,
     slide: () -> Float = { 0f },
-    scale: () -> Float = { 1f }
+    scale: () -> Float = { 1f },
+    lift: () -> Float = { 0f },
+    yaw: () -> Float = { 0f }
 ) {
     BoxWithConstraints(modifier = modifier) {
-        val viewW = maxWidth * StationLayout.VIEW_W_FRAC
-        val viewH = maxHeight * StationLayout.VIEW_H_FRAC
+        val rs = StationLayout.RENDER_SCALE
+        val viewW = maxWidth * StationLayout.VIEW_W_FRAC * rs
+        val viewH = maxHeight * StationLayout.VIEW_H_FRAC * rs
         val aspect = viewW.value / viewH.value
 
         val engine = rememberEngine()
@@ -107,7 +119,7 @@ fun StationView3D(
             view.bloomOptions = View.BloomOptions().apply {
                 enabled = true
                 threshold = true
-                strength = 0.55f
+                strength = 0.45f
                 resolution = 384
                 levels = 7
                 blendMode = View.BloomOptions.BlendMode.ADD
@@ -129,16 +141,21 @@ fun StationView3D(
         SceneView(
             modifier = Modifier
                 .wrapContentSize(align = Alignment.TopStart, unbounded = true)
-                .offset(x = maxWidth * (StationLayout.AXIS_X_FRAC - StationLayout.VIEW_W_FRAC / 2f))
+                .offset(x = maxWidth * StationLayout.AXIS_X_FRAC - viewW / 2f)
                 .size(viewW, viewH)
                 .graphicsLayer {
                     this.alpha = alpha().coerceIn(0f, 1f)
-                    // центр вида стоит на оси станции по горизонтали, поэтому масштаб не сдвигает ось
+                    // вид нарисован в RENDER_SCALE раз крупнее и сжат обратно; масштаб считается вокруг оси станции (верх вида),
+                    // а сдвиг по высоте возвращает центр масштабирования на середину «обычного» вида, как рисуют огни на Canvas
                     val sc = scale().coerceIn(0.05f, 1.5f)
-                    this.scaleX = sc
-                    this.scaleY = sc
-                    // size.width — ширина вида; ширина экрана = она / VIEW_W_FRAC
-                    this.translationX = slide() * (size.width / StationLayout.VIEW_W_FRAC)
+                    this.transformOrigin = TransformOrigin(0.5f, 0f)
+                    this.scaleX = sc / rs
+                    this.scaleY = sc / rs
+                    val viewH0 = size.height / rs
+                    val screenW = size.width / (rs * StationLayout.VIEW_W_FRAC)
+                    val screenH = viewH0 / StationLayout.VIEW_H_FRAC
+                    this.translationX = slide() * screenW
+                    this.translationY = viewH0 * 0.5f * (1f - sc) + lift() * screenH
                 },
             engine = engine,
             view = view,
@@ -164,14 +181,15 @@ fun StationView3D(
         ) {
             val t = clock()
             val b = beacon()
+            val yw = yaw()
 
             // корпус: тёмно-титановый ярусный диск с иллюминаторами, шпиль и нижний стержень (без батарей и тарелки; лучей станция не выпускает)
-            body?.let { ModelNode(modelInstance = it, autoAnimate = false) }
+            body?.let { ModelNode(modelInstance = it, autoAnimate = false, rotation = Rotation(y = yw % 360f)) }
 
             // кольца: вращение вокруг вертикальной оси, среднее — в другую сторону
-            ring1?.let { ModelNode(modelInstance = it, autoAnimate = false, rotation = Rotation(y = (t * 24f) % 360f)) }
-            ring2?.let { ModelNode(modelInstance = it, autoAnimate = false, rotation = Rotation(y = (-t * 16f) % 360f)) }
-            ring3?.let { ModelNode(modelInstance = it, autoAnimate = false, rotation = Rotation(y = (t * 32f) % 360f)) }
+            ring1?.let { ModelNode(modelInstance = it, autoAnimate = false, rotation = Rotation(y = (t * 24f + yw) % 360f)) }
+            ring2?.let { ModelNode(modelInstance = it, autoAnimate = false, rotation = Rotation(y = (-t * 16f + yw) % 360f)) }
+            ring3?.let { ModelNode(modelInstance = it, autoAnimate = false, rotation = Rotation(y = (t * 32f + yw) % 360f)) }
 
             // маячки светят всегда и плавно пульсируют размером: зелёный сверху (ровно), красный на нижнем стержне
             // (чаще, пока помощники вылетели). Геометрия маячков смещена в ноль, поэтому позиция задаётся узлом.
