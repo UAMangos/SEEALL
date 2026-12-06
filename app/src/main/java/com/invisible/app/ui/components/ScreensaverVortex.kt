@@ -45,7 +45,7 @@ import kotlin.math.sin
 
 private const val VTAU = (2.0 * PI).toFloat()
 private const val VHIDE_MS = 3000L             // через сколько кнопка «Выход» скрывается
-private const val WAVE_SPEED = 1.9f            // скорость бега складок (рад/с)
+private const val WAVE_SPEED = 2.3f            // скорость бега складок (рад/с)
 private const val V_SIZE = 0.45f               // радиус сферы в долях ширины экрана (было 0.36; 0.45 -> диаметр ~90% ширины)
 private const val V_EXTRA_CM = 1.0f              // на сколько сантиметров вихрь выше круга (всего; по половине сверху и снизу)
 private const val V_REACH = 1.6f               // шейдер рисуется только в квадрате ±1,6 радиуса вокруг сферы (дальше он прозрачен)
@@ -82,7 +82,7 @@ float hf(float3 o, float ph, float pb) {
     float b = o.x * 0.5736 + o.y * 0.8192;
     float folds = sin(b * 13.0 + sin(a * 3.0) * 1.8 - ph);
     float dents = sin(o.x * 1.8 + pb) * sin(o.y * 1.6 - pb + 1.0) * sin(o.z * 1.5 + 2.0 * pb + 2.0);
-    return folds * 1.0 + dents * 1.85;   // вмятины: ещё глубже (было 0.85, потом 1.49)
+    return folds * 1.0 + dents * 2.45;   // вмятины: ещё глубже внутрь и наружу (было 0.85 → 1.49 → 1.85 → 2.45)
 }
 
 // палитра по экрану: изумруд → бирюза → розовый → фиолет → кобальт
@@ -331,7 +331,7 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     val speed = 1f + 0.22f * pulse                 // скорость волн
     // фаза копится, поэтому скорость меняется без скачков; по модулю 2π, чтобы float не терял точность
     st.ph1 = (st.ph1 + dt * WAVE_SPEED * speed) % VTAU
-    st.ph2 = (st.ph2 + dt * 0.52f) % VTAU          // медленное дыхание вмятин
+    st.ph2 = (st.ph2 + dt * 0.62f) % VTAU          // дыхание вмятин (было 0.52)
     st.hueT += dt * 0.035f
     val hd = 0.20f * sin(st.hueT * 8f)             // медленный дрейф цветов вдоль экрана
 
