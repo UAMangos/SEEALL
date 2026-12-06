@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.invisible.app.audio.AudioEngine
 import com.invisible.app.audio.MusicPulse
@@ -46,6 +47,7 @@ private const val VTAU = (2.0 * PI).toFloat()
 private const val VHIDE_MS = 3000L             // через сколько кнопка «Выход» скрывается
 private const val WAVE_SPEED = 1.5f            // скорость бега складок (рад/с)
 private const val V_SIZE = 0.45f               // радиус сферы в долях ширины экрана (было 0.36; 0.45 -> диаметр ~90% ширины)
+private const val V_EXTRA_CM = 1.0f              // на сколько сантиметров вихрь выше круга (всего; по половине сверху и снизу)
 private const val V_REACH = 1.6f               // шейдер рисуется только в квадрате ±1,6 радиуса вокруг сферы (дальше он прозрачен)
 
 /**
@@ -71,6 +73,7 @@ uniform float3 iM0;   // строки матрицы поворота сферы
 uniform float3 iM1;
 uniform float3 iM2;
 uniform float iB;     // медленная фаза «дыхательных» вмятин (0..2π)
+uniform float iS;     // растяжение сферы по высоте (1 = круг; >1 = овал, ширина прежняя)
 
 // высота рельефа: диагональные (~35°) S-образные параллельные складки + крупные медленные вмятины,
 // которые плавно уходят внутрь и возвращаются (фаза pb)
@@ -79,7 +82,7 @@ float hf(float3 o, float ph, float pb) {
     float b = o.x * 0.5736 + o.y * 0.8192;
     float folds = sin(b * 13.0 + sin(a * 3.0) * 1.8 - ph);
     float dents = sin(o.x * 1.8 + pb) * sin(o.y * 1.6 - pb + 1.0) * sin(o.z * 1.5 + 2.0 * pb + 2.0);
-    return folds * 1.0 + dents * 0.85;
+    return folds * 1.0 + dents * 1.36;   // вмятины +60% (было 0.85)
 }
 
 // палитра по экрану: изумруд → бирюза → розовый → фиолет → кобальт
@@ -98,7 +101,8 @@ half3 pal(float x) {
 }
 
 half4 main(float2 fc) {
-    float2 p = (fc - iCR.xy) / iCR.z;
+    float2 d0 = fc - iCR.xy;
+    float2 p = float2(d0.x, d0.y / iS) / iCR.z;   // координаты считаются в растянутой системе: складки не сплющиваются
     float r0 = length(p);
     if (r0 > 1.6) {
         return half4(0.0);
@@ -145,6 +149,15 @@ half4 main(float2 fc) {
         // оттенок привязан к экрану: слева изумруд, по центру розовый, справа кобальт
         float hp = 0.5 + 0.47 * sxn + 0.05 * h + iA.w;
         half3 base = pal(hp);
+        // немного разных цветов по логике рельефа (а не вертикальной полосой): холодный второй оттенок по глубине складок
+        float hp2 = hp + 0.20 * sin(h * 1.4 + iA.w * 10.0);
+        half3 cool = mix(half3(0.30, 0.32, 0.95), half3(0.10, 0.86, 0.92), half(smoothstep(0.35, 0.75, hp2)));
+        cool = mix(cool, half3(0.45, 0.92, 0.50), half(smoothstep(0.80, 1.05, hp2) * 0.6));
+        base = mix(base, cool, half(0.30));
+        // тёплые акценты (янтарь и мягкий пурпур) только на гребнях складок и понемногу
+        float wm = shade * shade * smoothstep(0.55, 1.0, 0.5 + 0.5 * sin(h * 1.7 + hp * 6.0 + iA.w * 18.0)) * 0.40;
+        half3 warm = mix(half3(1.0, 0.68, 0.24), half3(0.86, 0.34, 0.78), half(0.5 + 0.5 * sin(hp * 5.0 + iA.w * 12.0)));
+        base = mix(base, warm, half(wm));
         half tn = half(tone);
         half bright = half(1.05 + 0.20 * iA.z);   // приглушено: глубокие тона как в видео
         half3 c = base * (tn * bright);
@@ -235,6 +248,7 @@ fun NeonVortexScreensaver(onExit: () -> Unit) {
     BackHandler { onExit() }
     val time = frameSeconds()
     val st = remember { VortexState() }
+    val ydpi = LocalContext.current.resources.displayMetrics.ydpi   // физические пиксели на дюйм: для точного «сантиметра»
     var touchTick by remember { mutableIntStateOf(0) }
     var shown by remember { mutableStateOf(true) }
     LaunchedEffect(touchTick) {
@@ -265,7 +279,9 @@ fun NeonVortexScreensaver(onExit: () -> Unit) {
                 val h = size.height
                 val cx = w * 0.5f
                 val cy = h * 0.5f
-                val rad = min(w, h) * V_SIZE          // строгий круг 1:1 в центре экрана
+                val rad = min(w, h) * V_SIZE          // радиус по ширине
+                // вихрь выше на V_EXTRA_CM сантиметров (поровну вверх и вниз); ширина прежняя
+                val ys = 1f + (V_EXTRA_CM * 0.5f * ydpi / 2.54f) / rad
                 val fog = Brush.radialGradient(
                     listOf(Color(0x28103CFF), Color(0x0C081C80), Color.Transparent),
                     center = Offset(cx, cy),
@@ -273,7 +289,7 @@ fun NeonVortexScreensaver(onExit: () -> Unit) {
                 )
                 st.ensureShader()
                 onDrawBehind {
-                    drawVortex(st, time.value, cx, cy, rad, fog)
+                    drawVortex(st, time.value, cx, cy, rad, ys, fog)
                 }
             }
     ) {
@@ -295,7 +311,7 @@ fun NeonVortexScreensaver(onExit: () -> Unit) {
     }
 }
 
-private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float, rad: Float, fog: Brush) {
+private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float, rad: Float, ys: Float, fog: Brush) {
     // ---- время кадра
     val dt = if (st.lastT < 0f) 0.008f else (t - st.lastT).coerceIn(0f, 0.05f)
     st.lastT = t
@@ -315,7 +331,7 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     st.ph1 = (st.ph1 + dt * WAVE_SPEED * speed) % VTAU
     st.ph2 = (st.ph2 + dt * 0.42f) % VTAU          // медленное дыхание вмятин
     st.hueT += dt * 0.035f
-    val hd = 0.16f * sin(st.hueT * 8f)             // медленный дрейф цветов вдоль экрана
+    val hd = 0.20f * sin(st.hueT * 8f)             // медленный дрейф цветов вдоль экрана
 
     // ---- автономное 3D-вращение сразу по трём осям: плавные синусоиды с разным периодом
     val yaw = 0.40f * ck + 0.55f * sin(ck * 0.13f)
@@ -337,9 +353,11 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
             sh.setFloatUniform("iM0", cr * cy0 - sr * sp * sy0, -sr * cp, cr * sy0 + sr * sp * cy0)
             sh.setFloatUniform("iM1", sr * cy0 + cr * sp * sy0, cr * cp, sr * sy0 - cr * sp * cy0)
             sh.setFloatUniform("iB", st.ph2)
+            sh.setFloatUniform("iS", ys)
             sh.setFloatUniform("iM2", -cp * sy0, sp, cp * cy0)
             val reach = rad * V_REACH
-            clipRect(cx - reach, cy - reach, cx + reach, cy + reach) {
+            val reachY = reach * ys
+            clipRect(cx - reach, cy - reachY, cx + reach, cy + reachY) {
                 drawRect(brush = br)
             }
             return
