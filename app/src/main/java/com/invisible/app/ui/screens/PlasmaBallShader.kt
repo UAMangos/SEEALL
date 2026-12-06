@@ -76,6 +76,12 @@ float3 veilField(float3 n, float t) {
     );
 }
 
+// Односторонняя шёлковая вуаль: острый яркий край на изолинии f = 0 и широкое мягкое растворение в прозрачность при f > 0
+// (при f < 0 вуаль отсутствует, поэтому замкнутых «трубок» нет)
+float silk(float f, float k) {
+    return smoothstep(0.0, 0.03, f) * exp(-f * k);
+}
+
 half4 main(float2 fc) {
     float2 p = (fc - iCR.xy) / iCR.z;
     float th = atan(p.y, p.x);
@@ -100,13 +106,14 @@ half4 main(float2 fc) {
 
     half inside = half(1.0 - smoothstep(1.0 - 1.5 / iCR.z, 1.0, r));
 
-    // «низ и левая кромка»: вес 1 в направлении вниз-влево (th ≈ 2,4 рад), плавно спадает к остальному контуру
-    float wbf = 0.5 + 0.5 * cos(th - 2.4);
-    half wBL = half(wbf * wbf * wbf);
+    // пятно HDR внизу, на 5–7 часах (th ≈ 1,75 рад: низ чуть левее центра): узкое, остальной контур шара голубой
+    float wbf = 0.5 + 0.5 * cos(th - 1.75);
+    float wb3 = wbf * wbf * wbf;
+    half wBL = half(wb3 * wb3);
 
     // дополнительные цвета HDR-свечения снизу и слева
     half3 cP2 = half3(1.0, 0.333, 0.60);  // #FF5599
-    half wBL2 = half(wbf * wbf);
+    half wBL2 = half(wb3);
     float fk = float(gain) * (0.80 + 0.30 * float(dr) + 0.25 * float(pu));
 
     half3 body = half3(0.0);
@@ -129,17 +136,17 @@ half4 main(float2 fc) {
         float3 F = veilField(nf, t);
         float3 Bk = veilField(nbk, t + 7.0);
 
-        // широкие вуали: гауссовы пояса у нуля поля (ширина пояса ~ 0,15 радиуса шара), три разных ширины, без тонких линий
-        half v1 = half(exp(-F.x * F.x * 34.0) + 0.10 * exp(-F.x * F.x * 5.0));
-        half v2 = half(exp(-F.y * F.y * 55.0) + 0.08 * exp(-F.y * F.y * 7.0));
-        half v3 = half(exp(-F.z * F.z * 95.0));
-        half veil = v1 * 1.30 + v2 * 1.00 + v3 * 0.75;
+        // широкие односторонние вуали: острый край у нуля поля и мягкий шлейф в прозрачность, три разные длины шлейфа
+        half v1 = half(silk(F.x, 3.5));
+        half v2 = half(silk(F.y, 4.5));
+        half v3 = half(silk(F.z, 6.0));
+        half veil = v1 * 0.95 + v2 * 0.70 + v3 * 0.55;
         // тонкие розовые жгуты: узкие пояса двух других полей
-        half pinkThin = half(exp(-F.y * F.y * 170.0) * 1.2 + exp(-F.z * F.z * 230.0) * 0.8);
+        half pinkThin = half(exp(-F.y * F.y * 170.0) * 0.9 + exp(-F.z * F.z * 230.0) * 0.6);
         // розовые жгуты живут только у самой кромки и не уходят вниз внутрь шара: без отдельной «петельки» (там ровное розовое свечение ободка)
         pinkThin = pinkThin * half(1.0 - smoothstep(0.10, 0.50, p.y) * (1.0 - smoothstep(0.80, 0.97, r)));
-        half b1 = half(exp(-Bk.x * Bk.x * 30.0));
-        half b2 = half(exp(-Bk.y * Bk.y * 48.0));
+        half b1 = half(silk(Bk.x, 3.5));
+        half b2 = half(silk(Bk.y, 4.5));
         half bveil = b1 * 0.80 + b2 * 0.50;
 
         // шёлковый перелив яркости вдоль вуалей: прозрачные и плотные участки
@@ -148,8 +155,8 @@ half4 main(float2 fc) {
         // цвет вуали течёт между электрик-синим и ледяным цианом; внизу слева уходит в розово-пурпурный
         half s = half(0.5 + 0.5 * sin(nf.x * 2.3 + nf.y * 1.7 - nf.z * 1.9 + t * 0.20));
         half3 tint = mix(cB, cC, smoothstep(0.25, 0.75, s));
-        half pz = half(smoothstep(0.10, 1.10, 0.70 * p.y - 0.55 * p.x));
-        tint = mix(tint, cP, pz * 0.55 * half(smoothstep(0.55, 0.95, r)));
+        half pz = half(smoothstep(0.35, 1.00, p.y));
+        tint = mix(tint, cP, pz * 0.30 * half(smoothstep(0.55, 0.95, r)));
 
         half edgeW = half(0.55 + 0.80 * float(omz));              // у края слой ближе к лучу зрения: вуали гуще
         // абсолютно гладкая стеклянная поверхность: никакого зерна и шума, только чёткие ленты
@@ -164,11 +171,12 @@ half4 main(float2 fc) {
 
         // мягкий ободок Френеля без ровной линии; снизу и слева мощный HDR-пересвет: пурпур #FF1E8A, розовый #FF5599, белый центр
         float dpx = (1.0 - r) * iCR.z;
-        half rim = half(exp(-dpx / 16.0)) * 0.22;
+        half3 cRim = mix(half3(0.0, 0.635, 1.0), cC, half(0.5 + 0.5 * sin(th * 2.0 + t * 0.30)));   // #00A2FF ↔ #00F3FF
+        half rim = half(exp(-dpx / 16.0)) * 0.22 + half(exp(-dpx / 3.0)) * 0.55;
         half hdrWide = half(exp(-dpx / 38.0)) * wBL2;
         half hdrCore = half(exp(-dpx * dpx / 70.0)) * wBL;
         half hdrWhite = half(exp(-dpx * dpx / 16.0)) * wBL * wBL;
-        half3 rimLit = mix(cC, cP, wBL * 0.90) * rim * half(0.78 + 0.22 * float(pu)) * gain
+        half3 rimLit = mix(cRim, cP, wBL * 0.90) * rim * half(0.78 + 0.22 * float(pu)) * gain
             + (cP * (hdrWide * 1.40) + cP2 * (hdrCore * 1.35) + cW * (hdrWhite * 1.6 + hdrCore * 0.35)) * half(fk)
             + cB * (omz * omz * omz * 0.55);
 
@@ -187,6 +195,8 @@ half4 main(float2 fc) {
         lobe = lobe * lobe;                                       // выбросы сверху и снизу
         float wtr = 0.5 + 0.5 * cos(th + 0.85 + 0.25 * sin(t * 0.19));
         lobe = max(lobe, 0.90 * wtr * wtr * wtr);                 // и сверху справа
+        float wtop = 0.5 - 0.5 * sin(th);                         // 1 на макушке
+        lobe = max(lobe, 0.95 * wtop * wtop * wtop);              // синий выброс над верхушкой
         float swirl = 0.5 + 0.5 * sin(th * 3.0 + ro * 4.0 + t * 0.31 + 1.7 * sin(th * 2.0 - t * 0.17));
         float hgt = 0.05 + 0.34 * lobe * (0.60 + 0.50 * float(dr)) * (0.55 + 0.60 * swirl);
         float fall = exp(-ro / hgt);
