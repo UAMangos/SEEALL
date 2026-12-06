@@ -40,7 +40,7 @@ import kotlin.math.sin
  * Каждый пиксель считается на GPU: тёмно-синее стекло, светящееся везде (ярче к краю), внутри тонкие яркие нити электрик-синего и
  * циана с мягким свечением вокруг и бело-голубыми пересечениями (как в эталоне iStock), без широкого дыма и без зерна.
  * Ободок: тонкая яркая сине-белая линия по всей окружности. Снизу на 5–6 часах белое HDR-ядро, оранжевая зона и розово-красный край,
- * красные искры; слабые отблески на 10 и 4 часах. На 1–2 часах из ободка растёт одна прозрачная синяя лента с резкой кромкой.
+ * красные искры; слабые отблески на 10 и 4 часах. Шлейфа снаружи нет. Нити «пухлые»: тонкая жила + широкая неоновая дымка (циан, синий, немного пурпура).
  * Альфа растворяется в 0 к радиусу 1,9, рамки clipRect не видно.
  * Если шейдер не собрался или упал при рисовании (экзотический драйвер), SplashScreen рисует прежний Canvas-вариант.
  *
@@ -78,6 +78,12 @@ float2 ribbonField(float3 n, float t) {
 // (при f < 0 ленты нет: там тёмные «окна» космоса)
 float silk(float f, float k) {
     return smoothstep(0.0, 0.16, f) * exp(-f * k);
+}
+
+// неон нитей: циан → электрик-синий, на пиках чуть пурпура (u = 0..1)
+half3 neon(float u) {
+    half3 c = mix(half3(0.0, 0.898, 1.0), half3(0.0, 0.267, 1.0), half(smoothstep(0.0, 0.5, u)));
+    return mix(c, half3(0.78, 0.25, 1.0), half(smoothstep(0.55, 1.0, u) * 0.75));
 }
 
 half4 main(float2 fc) {
@@ -151,6 +157,12 @@ half4 main(float2 fc) {
         half l2 = half(exp(-g2 * g2 * 260.0) * shim) * sh2;
         half h1 = half(exp(-g1 * g1 * 22.0)) * sh1;
         half h2 = half(exp(-g2 * g2 * 22.0)) * sh2;
+        // широкая неоновая дымка вокруг жил («пухлые» нити): средняя густота, просветы остаются
+        half w1 = half(exp(-g1 * g1 * 8.0)) * sh1;
+        half w2 = half(exp(-g2 * g2 * 8.0)) * sh2;
+        // цвет меняется вдоль нитей: циан, синий и немного пурпура
+        half3 n1 = neon(0.5 + 0.5 * sin(F.x * 1.7 + nf.y * 2.2 + t * 0.15));
+        half3 n2 = neon(0.5 + 0.5 * sin(F.y * 1.5 - nf.x * 1.8 - t * 0.12 + 1.3));
         // объёмная дымка: мягкий свет рядом с нитями, тёмные «окна» остаются, но не чёрные
         half haze = half(smoothstep(-0.2, 0.9, F.x) * 0.50 + smoothstep(-0.2, 0.9, F.y) * 0.40);
         // задняя стенка шара: те же нити, но слабее
@@ -159,7 +171,8 @@ half4 main(float2 fc) {
         half bl = half(exp(-bg1 * bg1 * 200.0) + exp(-bg2 * bg2 * 200.0));
 
         half edgeW = half(0.65 + 0.80 * float(omz));    // у края слой ближе к лучу зрения: нити плотнее
-        half3 front = cC * (l1 * 0.95 + l2 * 0.85) + cB * (h1 * 0.30 + h2 * 0.26) + cB * (haze * 0.12) + cWB * (l1 * l2 * 0.9);
+        half3 front = mix(cC, n1, half(0.35)) * (l1 * 0.80) + mix(cC, n2, half(0.35)) * (l2 * 0.72)
+            + n1 * (w1 * 0.34 + h1 * 0.30) + n2 * (w2 * 0.30 + h2 * 0.26) + cB * (haze * 0.14) + cWB * (l1 * l2 * 0.9);
         half3 back = mix(cB, cC, half(0.3)) * bl * 0.20;
         half3 veils = (front * edgeW + back) * gain * half(0.92 + 0.18 * float(pu) + 0.20 * float(dr));
         half3 mapped = (half3(1.0) - exp(-veils * 1.5)) * 0.90;
@@ -192,6 +205,8 @@ half4 main(float2 fc) {
         float sy = smoothstep(0.15, 0.80, p.y) * (1.0 - smoothstep(0.88, 1.0, r));
         half spark = half((exp(-s1 * s1 * 90.0) + 0.7 * exp(-s2 * s2 * 110.0)) * sy);
         rimLit += mix(cR, cO, half(0.35)) * spark * 0.60 * gain;
+        half sparkHaze = half((exp(-s1 * s1 * 14.0) + 0.6 * exp(-s2 * s2 * 16.0)) * sy);
+        rimLit += cR * sparkHaze * 0.16 * gain;
 
         half3 touchGlow = mix(cB, cC, half(0.5 + 0.5 * sin(t * 1.4))) * half(g * 0.30) * gain;
 
@@ -199,33 +214,17 @@ half4 main(float2 fc) {
         body = clamp(lit, half3(0.0), half3(1.0));
     }
 
-    // снаружи: циановое гало, ОДНА прозрачная синяя лента, растущая из ободка на 1–2 часах, и HDR-свечение внизу
+    // снаружи: циановое гало и HDR-свечение внизу (шлейфа нет)
     half3 outCol = half3(0.0);
     if (r > 0.98) {
         float ro = max(r - 1.0, 0.0);
-        // центр ленты по углу: уходит от ободка и медленно изгибается наружу
-        float thc = -0.90 + 0.80 * ro + 0.12 * sin(t * 0.30 + ro * 2.5);
-        float d = th - thc;
-        float wid = 0.06 + 0.26 * exp(-ro * 1.6);      // широкая у корня, сужается к концу
-        float ac = d / wid;
-        float ac2 = ac * ac;
-        float lbody = exp(-ac2 * ac2);                  // плоская середина и резкий край ленты
-        float ae = abs(ac) - 0.92;
-        float edgeLine = exp(-ae * ae * 70.0) * lbody;  // тонкая яркая кромка
-        float along = exp(-ro * 2.4);                   // растворяется в прозрачность вдали от шара
-        float flow = 0.70 + 0.30 * sin(ro * 8.0 - t * 0.8 + ac * 1.5);   // мягкое течение света вдоль ленты
-        half pl = half(along * (0.50 * lbody * flow + 0.60 * edgeLine));
-        half3 plume = mix(cC, cB, half(smoothstep(0.0, 0.5, ro))) * pl * 1.35 * gain;
-        // корень ленты: плотное свечение прямо из ободка, чтобы не было разрыва
-        plume += mix(cC, cB, half(0.3)) * half(exp(-ro * 22.0) * exp(-(d / 0.38) * (d / 0.38))) * 0.70 * gain;
-
         // ровное голубое гало контура (затухает задолго до края области)
         half3 halo = mix(cB, cC, half(0.6)) * half(exp(-ro * 12.0)) * 0.34 * gain;
 
         // розово-красное / оранжевое / белое свечение за контуром снизу и слабое на 10 и 4 часах
         half3 hdrOut = (cP * half(exp(-ro * 9.0)) * 0.85 + cO * half(exp(-ro * 18.0)) * 0.65 + cW * half(exp(-ro * 40.0)) * 0.80) * wBot * half(fk)
             + (cR * half(exp(-ro * 12.0)) * 0.50 + cO * half(exp(-ro * 24.0)) * 0.30) * wSide * half(fk);
-        outCol = plume + halo + hdrOut;
+        outCol = halo + hdrOut;
     }
 
     half3 outc = body * inside + outCol * (1.0 - inside);
