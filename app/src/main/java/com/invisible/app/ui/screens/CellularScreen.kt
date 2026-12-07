@@ -323,13 +323,14 @@ private fun SotaScene(
         }
     }
 
-    // кэш телефона (геометрия, кисти, пути, раскладка названия оператора) строится один раз на размер/оператора
+    // кэши телефона и вышки (геометрия, кисти, пути, раскладка текста) строятся один раз на размер/оператора
     Spacer(
         modifier = modifier
             .height(230.dp)
             .drawWithCache {
                 val pc = buildPhoneCache(size.width, size.height, operator, measurer)
-                onDrawBehind { drawSota(clock.value, blink, level.coerceIn(0, 4), color, pc) }
+                val tc = buildTowerCache(size.width, size.height, color)
+                onDrawBehind { drawSota(clock.value, blink, level.coerceIn(0, 4), color, pc, tc) }
             }
     )
 }
@@ -378,7 +379,12 @@ private class PhoneCache(
     val iconStroke: Stroke,
     val nameLayout: TextLayoutResult,
     val nameTopLeft: Offset,
-    val nameShadow: Shadow
+    val nameShadow: Shadow,
+    val glossBrush: Brush,
+    val gloss2: Path,
+    val flashBrush: Brush,
+    val iconHalo: Brush,
+    val iconCy: Float
 )
 
 private fun Density.buildPhoneCache(w: Float, h: Float, operator: String, measurer: TextMeasurer): PhoneCache {
@@ -386,15 +392,22 @@ private fun Density.buildPhoneCache(w: Float, h: Float, operator: String, measur
     val ph = h * 0.60f
     val pw = ph * 0.50f
     val depth = 9f * u
-    val n = 7
-    // слои толщины корпуса: ближний к лицу — светлый титан, дальний — тёмный (скругление торца)
-    val layerColors = Array(n) { i -> lerp(Color(0xFFA3AFBE), Color(0xFF232A34), i / (n - 1f)) }
+    val n = 14
+    // слои толщины корпуса — боковая грань: у лицевой кромки светлый титан, в середине зеркальный блик-«ребро»,
+    // к задней стенке тёмный металл
+    val layerColors = Array(n) { i ->
+        val f = i / (n - 1f)
+        val metal = lerp(Color(0xFFD5DDE7), Color(0xFF2A313B), smooth01(f))
+        val k = (f - 0.30f) / 0.12f
+        lerp(metal, Color.White, 0.38f * exp(-k * k))
+    }
     val inset = pw * 0.07f
     val sl = -pw / 2f + inset
     val st = -ph / 2f + inset * 1.5f
     val sw = pw - inset * 2f
     val sh = ph - inset * 3f
     val scrCorner = CornerRadius(pw * 0.11f)
+    val iconCy = st + sh * 0.30f
 
     // название оператора: шрифт подгоняется под ширину экрана, раскладка считается один раз
     val name = operator.trim().ifBlank { "Нет сети" }
@@ -482,7 +495,35 @@ private fun Density.buildPhoneCache(w: Float, h: Float, operator: String, measur
         iconStroke = Stroke(2f * u, cap = StrokeCap.Round),
         nameLayout = layout,
         nameTopLeft = Offset(-layout.size.width / 2f, st + sh * 0.56f - layout.size.height / 2f),
-        nameShadow = Shadow(SotaGlass.copy(alpha = 0.9f), Offset.Zero, 10f)
+        nameShadow = Shadow(SotaGlass.copy(alpha = 0.9f), Offset.Zero, 10f),
+        // мягкий угловой блик по стеклу и вторая диагональная полоса отражения
+        glossBrush = Brush.linearGradient(
+            0f to Color.White.copy(alpha = 0.18f),
+            1f to Color.Transparent,
+            start = Offset(sl, st),
+            end = Offset(sl + sw * 0.7f, st + sh * 0.5f)
+        ),
+        gloss2 = Path().apply {
+            moveTo(sl + sw * 0.78f, st)
+            lineTo(sl + sw * 0.92f, st)
+            lineTo(sl + sw * 0.18f, st + sh)
+            lineTo(sl + sw * 0.04f, st + sh)
+            close()
+        },
+        // вспышка приёма: заливка экрана от иконки и яркий ореол вокруг неё
+        flashBrush = Brush.radialGradient(
+            0f to Color.White.copy(alpha = 0.85f),
+            0.35f to SotaGlass.copy(alpha = 0.45f),
+            1f to Color.Transparent,
+            center = Offset(0f, iconCy),
+            radius = sh * 0.7f
+        ),
+        iconHalo = Brush.radialGradient(
+            listOf(Color.White.copy(alpha = 0.95f), SotaGlass.copy(alpha = 0.40f), Color.Transparent),
+            center = Offset(0f, iconCy + pw * 0.05f),
+            radius = pw * 0.34f
+        ),
+        iconCy = iconCy
     )
 }
 
@@ -519,10 +560,12 @@ private fun DrawScope.drawRecvRings(pc: PhoneCache, t: Float, front: Boolean) {
 }
 
 /**
- * Объёмный смартфон: титановый корпус выдавлен слоями (толщина 9dp), боковые кнопки на торце,
- * стеклянная лицевая панель с глянцем и бегущим бликом по экрану. Начало координат — центр телефона.
+ * Объёмный смартфон (разворот 3/4): титановый корпус выдавлен слоями с металлическим градиентом боковой грани,
+ * на правом торце три кнопки, на нижнем — порт USB-C и динамики. Лицевая панель — тёмное стекло с угловым бликом,
+ * диагональными отражениями и бегущей полосой. При касании волной ([flash]) на экране вспыхивает индикатор приёма.
+ * Начало координат — центр телефона.
  */
-private fun DrawScope.drawPhone3D(pc: PhoneCache, level: Int, color: Color, ms: Float, scr: Float, rs: Float) {
+private fun DrawScope.drawPhone3D(pc: PhoneCache, level: Int, color: Color, ms: Float, scr: Float, rs: Float, flash: Float) {
     val u = pc.u
     val pw = pc.pw
     val ph = pc.ph
@@ -530,6 +573,7 @@ private fun DrawScope.drawPhone3D(pc: PhoneCache, level: Int, color: Color, ms: 
     val top = -ph / 2f
     val body = Size(pw, ph)
     val d = pc.depth
+    val fa = flash.coerceIn(0f, 1f)
 
     // тень корпуса
     drawRoundRect(
@@ -538,7 +582,7 @@ private fun DrawScope.drawPhone3D(pc: PhoneCache, level: Int, color: Color, ms: 
         body,
         pc.corner
     )
-    // толщина титанового корпуса: слои от дальнего к ближнему
+    // боковая металлическая грань: слои от дальнего к ближнему
     val n = pc.layerColors.size
     for (i in n - 1 downTo 0) {
         val f = (i + 1f) / n
@@ -547,12 +591,26 @@ private fun DrawScope.drawPhone3D(pc: PhoneCache, level: Int, color: Color, ms: 
     // боковые кнопки на правом торце: питание и две клавиши громкости
     val bx = pw / 2f + pc.dirX * d * 0.55f - 1.2f * u
     val by0 = pc.dirY * d * 0.55f
-    drawRoundRect(Color(0xFFC9D3DF), Offset(bx, by0 - ph * 0.05f), Size(2.6f * u, ph * 0.15f), CornerRadius(1.3f * u))
-    drawRoundRect(Color(0xFF47515E), Offset(bx + 1.6f * u, by0 - ph * 0.05f), Size(1.0f * u, ph * 0.15f), CornerRadius(0.5f * u))
+    val btnH = ph * 0.15f
+    drawRoundRect(Color(0xFFC9D3DF), Offset(bx, by0 - ph * 0.05f), Size(2.6f * u, btnH), CornerRadius(1.3f * u))
+    drawRoundRect(Color(0xFF47515E), Offset(bx + 1.6f * u, by0 - ph * 0.05f), Size(1.0f * u, btnH), CornerRadius(0.5f * u))
+    drawRoundRect(Color.White.copy(alpha = 0.60f), Offset(bx + 0.3f * u, by0 - ph * 0.05f + 1f * u), Size(0.8f * u, btnH - 2f * u), CornerRadius(0.4f * u))
     for (k in 0..1) {
         val y = by0 - ph * (0.32f - 0.11f * k)
-        drawRoundRect(Color(0xFFC9D3DF), Offset(bx, y), Size(2.6f * u, ph * 0.085f), CornerRadius(1.3f * u))
-        drawRoundRect(Color(0xFF47515E), Offset(bx + 1.6f * u, y), Size(1.0f * u, ph * 0.085f), CornerRadius(0.5f * u))
+        val vh = ph * 0.085f
+        drawRoundRect(Color(0xFFC9D3DF), Offset(bx, y), Size(2.6f * u, vh), CornerRadius(1.3f * u))
+        drawRoundRect(Color(0xFF47515E), Offset(bx + 1.6f * u, y), Size(1.0f * u, vh), CornerRadius(0.5f * u))
+        drawRoundRect(Color.White.copy(alpha = 0.60f), Offset(bx + 0.3f * u, y + 0.8f * u), Size(0.8f * u, vh - 1.6f * u), CornerRadius(0.4f * u))
+    }
+    // нижний торец: порт USB-C и два ряда отверстий динамика
+    val portX = pc.dirX * d * 0.5f
+    val portY = ph / 2f + pc.dirY * d * 0.5f
+    drawRoundRect(Color(0xFF0A0D12), Offset(portX - pw * 0.085f, portY - 0.8f * u), Size(pw * 0.17f, 1.6f * u), CornerRadius(0.8f * u))
+    for (si in 0..1) {
+        val s = if (si == 0) -1f else 1f
+        for (q in 0..2) {
+            drawCircle(Color(0xFF0A0D12), 0.45f * u, Offset(portX + s * (pw * 0.17f + q * 2.4f * u), portY))
+        }
     }
 
     // лицевая панель: титановая рамка, глянец, тёмное стекло
@@ -576,6 +634,10 @@ private fun DrawScope.drawPhone3D(pc: PhoneCache, level: Int, color: Color, ms: 
     if (scr > 0f) {
         drawRoundRect(pc.glowBrush, Offset(sl, st), Size(sw, sh), pc.scrCorner, alpha = scr)
     }
+    // вспышка приёма: яркая заливка экрана от иконки сигнала
+    if (fa > 0.01f) {
+        drawRoundRect(pc.flashBrush, Offset(sl, st), Size(sw, sh), pc.scrCorner, alpha = fa)
+    }
     // вырез камеры
     drawRoundRect(Color.Black, Offset(-pw * 0.12f, st + 4f * u), Size(pw * 0.24f, 5f * u), CornerRadius(3f * u))
     drawCircle(Color(0xFF123A5C), 1.2f * u, Offset(pw * 0.07f, st + 6.5f * u))
@@ -593,14 +655,15 @@ private fun DrawScope.drawPhone3D(pc: PhoneCache, level: Int, color: Color, ms: 
                 size = Size(barW, bh)
             )
         }
-        // иконка приёма: три дуги зажигаются по очереди
+        // иконка приёма: три дуги зажигаются по очереди, в момент вспышки белеют
         val icx = 0f
-        val icy = st + sh * 0.30f
+        val icy = pc.iconCy
+        val arcCol = lerp(SotaGlass, Color.White, fa)
         for (i in 1..3) {
             val rr = pw * 0.075f * i
             val on = (rs * 4f - (i - 1) * 0.7f).coerceIn(0f, 1f)
             drawArc(
-                SotaGlass.copy(alpha = (0.25f + 0.75f * on) * scr),
+                arcCol.copy(alpha = (0.25f + 0.75f * on) * scr),
                 -135f, 90f, false,
                 Offset(icx - rr, icy - rr), Size(rr * 2f, rr * 2f),
                 style = pc.iconStroke
@@ -626,10 +689,22 @@ private fun DrawScope.drawPhone3D(pc: PhoneCache, level: Int, color: Color, ms: 
             )
         }
     }
+    // яркая вспышка индикатора приёма: ореол и расходящееся кольцо вокруг иконки
+    if (fa > 0.01f) {
+        val cy = pc.iconCy + pw * 0.05f
+        drawCircle(pc.iconHalo, pw * 0.34f, Offset(0f, cy), alpha = fa)
+        drawCircle(
+            Color.White.copy(alpha = 0.9f * fa),
+            pw * (0.10f + 0.30f * (1f - fa)),
+            Offset(0f, cy),
+            style = pc.ringThin
+        )
+    }
 
-    // стеклянные блики по экрану: статичный угловой + бегущая диагональная полоса (клип по экрану)
+    // стеклянные блики по экрану: угловой градиент, диагональная полоса отражения и бегущий блик (клип по экрану)
     clipPath(pc.screenPath) {
-        drawPath(pc.gloss, Color.White.copy(alpha = 0.09f))
+        drawPath(pc.gloss, pc.glossBrush)
+        drawPath(pc.gloss2, Color.White.copy(alpha = 0.05f))
         val gp = (ms / 4200f) % 1f
         if (gp < 0.5f) {
             val f = gp / 0.5f
@@ -656,12 +731,695 @@ private fun DrawScope.drawPhone3D(pc: PhoneCache, level: Int, color: Color, ms: 
     )
 }
 
+// ============================================================================
+//  Объёмная вышка связи: четырёхгранная ферма в перспективе, две площадки с перилами,
+//  бетонный постамент, секторные антенны LTE/5G, фидеры, ярусные индикаторы и маяк на шпиле.
+//  Геометрия: ось вышки — вертикаль x = tx; в плане X вправо, Z к зрителю (камера чуть сверху),
+//  проекция: sx = tx + X·(1 + pk·Z), sy = y + Z·TW_TILT. Все узлы пересчитываются в массивы кэша —
+//  в кадре ничего не создаётся.
+// ============================================================================
+
+private val TwBronzeDeep = Color(0xFF3A2A0C)
+private val TwBronzeDark = Color(0xFF6B4B12)
+private val TwBronze = Color(0xFFB07A1F)
+private val TwGold = Color(0xFFE9C46A)
+private val TwGoldHi = Color(0xFFF4D58D)
+private val TwGoldPale = Color(0xFFFFE9A8)
+private val TwCable = Color(0xFF14100A)
+private val TwRed = Color(0xFFFF5252)
+private val TwGreen = Color(0xFF00FF9D)
+
+private const val TW_N = 8                 // отметки по высоте: верх фермы, 6 ярусов, низ
+private const val TW_TILT = 0.22f          // наклон камеры: ближние точки смещаются вниз
+private const val TW_PI = 3.1415927f
+private const val TW_SQRT2 = 1.4142135f
+private const val TW_2PI_3 = 2.0943952f
+
+/** Индексы отметок, на которых стоят технологические площадки (балконы). */
+private val TW_DECKS = intArrayOf(3, 5)
+
+/** Цвет индикатора яруса: 0 — красный, 1 — зелёный, 2 — акцент, 3 — циан. */
+private val TW_LED_MAP = intArrayOf(0, 1, 2, 3, 0, 1)
+
+/** Цвет светодиода на антенне: LTE — акцент, 5G — циан, резерв — зелёный. */
+private val TW_ANT_LED = intArrayOf(2, 3, 1)
+
+private class TowerCache(
+    val u: Float,
+    val tx: Float,
+    val ground: Float,
+    val topY: Float,
+    val spireTop: Float,
+    val bw: Float,
+    val tw: Float,
+    val pedHalf: Float,
+    val pedH: Float,
+    val pk: Float,
+    val ys: FloatArray,
+    val beacon: Offset,
+    val shadowCenter: Offset,
+    val shadowR: Float,
+    val towerGlow: Brush,
+    val phoneGlow: Brush,
+    val pedShadow: Brush,
+    val ledCols: Array<Color>,
+    val ledGlow: Array<Brush>,
+    val beaconGlow: Brush,
+    val beaconCore: Brush,
+    val arcWide: Stroke,
+    val arcThin: Stroke,
+    val hair: Stroke
+) {
+    // узлы ферм: [опора * TW_N + отметка]
+    val px = FloatArray(4 * TW_N)
+    val py = FloatArray(4 * TW_N)
+    val pz = FloatArray(4 * TW_N)      // глубина: > 0 — ближе к зрителю
+    val pl = FloatArray(4 * TW_N)      // освещённость узла 0..1
+    val fl = FloatArray(4)             // освещённость граней
+    // углы площадки и призмы (экранные координаты, глубина)
+    val dbx = FloatArray(4)
+    val dby = FloatArray(4)
+    val dbz = FloatArray(4)
+    val cbx = FloatArray(4)
+    val cby = FloatArray(4)
+    // переиспользуемые контуры
+    val quad = Path()
+    val quad2 = Path()
+}
+
+private fun Density.buildTowerCache(w: Float, h: Float, color: Color): TowerCache {
+    val u = 1.dp.toPx()
+    val tx = w * 0.20f
+    val ground = h * 0.84f
+    val topY = h * 0.29f
+    val bw = w * 0.080f
+    val tw = w * 0.024f
+    val pedHalf = bw + 8f * u
+    val pedH = 8f * u
+    val fr = floatArrayOf(0f, 0.14f, 0.30f, 0.46f, 0.62f, 0.78f, 0.92f, 1f)
+    val ys = FloatArray(TW_N) { topY + (ground - topY) * fr[it] }
+    val spireTop = topY - 36f * u
+    val baseY = ground + pedH
+    val shadowCenter = Offset(tx + pedHalf * 0.35f, baseY + pedHalf * 0.06f)
+    val shadowR = pedHalf * 1.9f
+    val ledCols = arrayOf(TwRed, TwGreen, color, SotaGlass)
+    return TowerCache(
+        u = u, tx = tx, ground = ground, topY = topY, spireTop = spireTop,
+        bw = bw, tw = tw, pedHalf = pedHalf, pedH = pedH,
+        pk = 0.0016f / u,
+        ys = ys,
+        beacon = Offset(tx, spireTop),
+        shadowCenter = shadowCenter,
+        shadowR = shadowR,
+        towerGlow = Brush.radialGradient(
+            listOf(color.copy(alpha = 0.18f), Color.Transparent),
+            center = Offset(tx, baseY),
+            radius = w * 0.2f
+        ),
+        phoneGlow = Brush.radialGradient(
+            listOf(SotaGlass, Color.Transparent),
+            center = Offset(w * 0.80f, h * 0.92f),
+            radius = w * 0.2f
+        ),
+        pedShadow = Brush.radialGradient(
+            0f to Color.Black.copy(alpha = 0.60f),
+            0.55f to Color.Black.copy(alpha = 0.28f),
+            1f to Color.Transparent,
+            center = shadowCenter,
+            radius = shadowR
+        ),
+        ledCols = ledCols,
+        ledGlow = Array(4) {
+            Brush.radialGradient(listOf(ledCols[it], Color.Transparent), center = Offset.Zero, radius = 9f * u)
+        },
+        beaconGlow = Brush.radialGradient(
+            listOf(color, Color.Transparent),
+            center = Offset.Zero,
+            radius = 28f * u
+        ),
+        beaconCore = Brush.radialGradient(
+            listOf(Color.White, color),
+            center = Offset(-1f * u, -1f * u),
+            radius = 5f * u
+        ),
+        arcWide = Stroke(2f * u, cap = StrokeCap.Round),
+        arcThin = Stroke(1.5f * u, cap = StrokeCap.Round),
+        hair = Stroke(1.1f * u)
+    )
+}
+
+/** Пересчёт проекций узлов ферм при повороте [base] и закрутке [twist] (верх закручен относительно основания). */
+private fun updateTowerNodes(tc: TowerCache, base: Float, twist: Float) {
+    val span = tc.ground - tc.topY
+    for (i in 0 until TW_N) {
+        val y = tc.ys[i]
+        val f = (y - tc.topY) / span
+        val r = (tc.tw + (tc.bw - tc.tw) * f) * TW_SQRT2
+        for (k in 0..3) {
+            val a = base + TW_PI / 4f + k * (TW_PI / 2f) + twist * (1f - f)
+            val s = sin(a)
+            val c = cos(a)
+            val idx = k * TW_N + i
+            tc.pz[idx] = c
+            tc.px[idx] = tc.tx + r * s * (1f + tc.pk * r * c)
+            tc.py[idx] = y + r * c * TW_TILT
+            tc.pl[idx] = (0.5f + 0.5f * (-0.7f * s + 0.55f * c)).coerceIn(0f, 1f)
+        }
+    }
+}
+
+/**
+ * Один пролёт грани фермы [k] между отметками [i] и [i + 1]: прозрачная панель, перекрёстные раскосы
+ * и пояс. [front] = true — ближние грани (золотисто-бронзовый металл), false — дальние (тёмная бронза).
+ */
+private fun DrawScope.drawFaceSeg(tc: TowerCache, k: Int, i: Int, front: Boolean, color: Color) {
+    val k2 = (k + 1) and 3
+    val a1 = k * TW_N + i
+    val a2 = k2 * TW_N + i
+    val b1 = a1 + 1
+    val b2 = a2 + 1
+    val z = (tc.pz[a1] + tc.pz[a2] + tc.pz[b1] + tc.pz[b2]) * 0.25f
+    if ((z >= 0f) != front) return
+    val u = tc.u
+    val pa1 = Offset(tc.px[a1], tc.py[a1])
+    val pa2 = Offset(tc.px[a2], tc.py[a2])
+    val pb1 = Offset(tc.px[b1], tc.py[b1])
+    val pb2 = Offset(tc.px[b2], tc.py[b2])
+    val q = tc.quad
+    q.reset()
+    q.moveTo(pa1.x, pa1.y)
+    q.lineTo(pa2.x, pa2.y)
+    q.lineTo(pb2.x, pb2.y)
+    q.lineTo(pb1.x, pb1.y)
+    q.close()
+    if (front) {
+        val lit = tc.fl[k]
+        val vis = 0.55f + 0.45f * z
+        drawPath(q, color.copy(alpha = 0.04f + 0.09f * vis))
+        drawLine(
+            color = lerp(TwBronze, TwGold, lit).copy(alpha = 0.85f * vis),
+            start = pa1, end = pb2, strokeWidth = 1.3f * u
+        )
+        drawLine(
+            color = lerp(TwBronzeDark, TwBronze, lit).copy(alpha = 0.90f * vis),
+            start = pa2, end = pb1, strokeWidth = 1.3f * u
+        )
+        val tie = lerp(TwGold, TwGoldHi, lit).copy(alpha = 0.90f * vis)
+        drawLine(color = tie, start = pa1, end = pa2, strokeWidth = 1.9f * u)
+        if (i == TW_N - 2) {
+            drawLine(color = tie, start = pb1, end = pb2, strokeWidth = 2.2f * u)
+        }
+    } else {
+        val a = 0.45f - 0.25f * z
+        drawPath(q, TwBronzeDeep.copy(alpha = 0.10f))
+        drawLine(color = TwBronzeDark.copy(alpha = a), start = pa1, end = pb2, strokeWidth = 1.0f * u)
+        drawLine(color = TwBronzeDeep.copy(alpha = a), start = pa2, end = pb1, strokeWidth = 1.0f * u)
+        drawLine(color = TwBronzeDark.copy(alpha = a + 0.1f), start = pa1, end = pa2, strokeWidth = 1.4f * u)
+        if (i == TW_N - 2) {
+            drawLine(color = TwBronzeDark.copy(alpha = a + 0.1f), start = pb1, end = pb2, strokeWidth = 1.6f * u)
+        }
+    }
+}
+
+/**
+ * Один пролёт несущей опоры [k] между отметками [i] и [i + 1]. Ближние опоры — полированное золото с
+ * бегущим бликом, дальние — тёмная бронза. Для опор 0..2 в верхних пролётах идёт фидерный кабель антенн.
+ */
+private fun DrawScope.drawLegSeg(tc: TowerCache, k: Int, i: Int, front: Boolean) {
+    val i1 = k * TW_N + i
+    val i2 = i1 + 1
+    val z = (tc.pz[i1] + tc.pz[i2]) * 0.5f
+    if ((z >= 0f) != front) return
+    val u = tc.u
+    val p1 = Offset(tc.px[i1], tc.py[i1])
+    val p2 = Offset(tc.px[i2], tc.py[i2])
+    if (front) {
+        val ll = (tc.pl[i1] + tc.pl[i2]) * 0.5f
+        val wm = 0.75f + 0.25f * z
+        val vis = 0.55f + 0.45f * z
+        drawLine(
+            color = TwBronzeDeep.copy(alpha = 0.90f * vis), start = p1, end = p2,
+            strokeWidth = 5.4f * u * wm, cap = StrokeCap.Round
+        )
+        drawLine(
+            color = lerp(TwBronze, TwGoldHi, ll).copy(alpha = vis), start = p1, end = p2,
+            strokeWidth = 3.6f * u * wm, cap = StrokeCap.Round
+        )
+        drawLine(
+            color = TwGoldPale.copy(alpha = (0.25f + 0.55f * ll) * vis),
+            start = Offset(p1.x - 0.9f * u, p1.y), end = Offset(p2.x - 0.9f * u, p2.y),
+            strokeWidth = 1.3f * u * wm
+        )
+        // бегущий зеркальный блик на металле
+        val spec = ((ll - 0.62f) / 0.38f).coerceIn(0f, 1f)
+        if (spec > 0.01f) {
+            val dx = p2.x - p1.x
+            val dy = p2.y - p1.y
+            drawLine(
+                color = Color.White.copy(alpha = 0.90f * spec * spec * vis),
+                start = Offset(p1.x + dx * 0.20f, p1.y + dy * 0.20f),
+                end = Offset(p1.x + dx * 0.62f, p1.y + dy * 0.62f),
+                strokeWidth = 1.5f * u * wm, cap = StrokeCap.Round
+            )
+        }
+        // узловая пластина
+        drawCircle(TwBronzeDeep.copy(alpha = 0.85f * vis), 2.5f * u * wm, p1)
+        drawCircle(lerp(TwGold, TwGoldHi, ll).copy(alpha = vis), 1.6f * u * wm, p1)
+        if (i == TW_N - 2) {
+            drawCircle(TwBronzeDeep.copy(alpha = 0.90f * vis), 3.4f * u * wm, p2)
+            drawCircle(lerp(TwBronze, TwGoldHi, ll).copy(alpha = vis), 2.2f * u * wm, p2)
+        }
+    } else {
+        val vis = 0.45f - 0.45f * z
+        drawLine(
+            color = TwBronzeDeep.copy(alpha = 0.85f * vis), start = p1, end = p2,
+            strokeWidth = 4.2f * u, cap = StrokeCap.Round
+        )
+        drawLine(
+            color = TwBronzeDark.copy(alpha = 0.95f * vis), start = p1, end = p2,
+            strokeWidth = 2.7f * u, cap = StrokeCap.Round
+        )
+        drawLine(color = TwBronze.copy(alpha = 0.35f * vis), start = p1, end = p2, strokeWidth = 0.9f * u)
+        drawCircle(TwBronzeDeep.copy(alpha = 0.7f * vis), 2.2f * u, p1)
+    }
+    // фидерный кабель вдоль опоры от антенн до верхней площадки
+    if (k < 3 && i < 3) {
+        val o1 = ((tc.px[i1] - tc.tx) * 0.12f).coerceIn(-1.8f * u, 1.8f * u)
+        val o2 = ((tc.px[i2] - tc.tx) * 0.12f).coerceIn(-1.8f * u, 1.8f * u)
+        drawLine(
+            color = TwCable.copy(alpha = if (front) 0.95f else 0.6f),
+            start = Offset(p1.x + o1, p1.y), end = Offset(p2.x + o2, p2.y),
+            strokeWidth = (if (front) 1.7f else 1.3f) * u, cap = StrokeCap.Round
+        )
+    }
+}
+
+/**
+ * Технологическая площадка (балкон) на отметке [lvl]. [part]: 0 — дальние перила (до настила),
+ * 1 — настил с боковой кромкой, 2 — ближние перила (после настила).
+ */
+private fun DrawScope.drawDeck(tc: TowerCache, lvl: Int, base: Float, twist: Float, part: Int) {
+    val u = tc.u
+    val y = tc.ys[lvl]
+    val f = (y - tc.topY) / (tc.ground - tc.topY)
+    val ang = base + twist * (1f - f)
+    val r = (tc.tw + (tc.bw - tc.tw) * f + 4.5f * u) * TW_SQRT2
+    for (k in 0..3) {
+        val a = ang + TW_PI / 4f + k * (TW_PI / 2f)
+        val z = r * cos(a)
+        tc.dbx[k] = tc.tx + r * sin(a) * (1f + tc.pk * z)
+        tc.dby[k] = y + z * TW_TILT
+        tc.dbz[k] = z
+    }
+    val rh = 6.5f * u
+    if (part != 1) {
+        val front = part == 2
+        val cTop = if (front) TwGoldHi else TwBronzeDark
+        val cMid = if (front) TwGold.copy(alpha = 0.75f) else TwBronzeDark.copy(alpha = 0.70f)
+        val cPost = if (front) TwGold else TwBronzeDark
+        for (k in 0..3) {
+            val k2 = (k + 1) and 3
+            if ((tc.dbz[k] + tc.dbz[k2] >= 0f) == front) {
+                val x1 = tc.dbx[k]
+                val y1 = tc.dby[k]
+                val x2 = tc.dbx[k2]
+                val y2 = tc.dby[k2]
+                drawLine(
+                    color = cTop, start = Offset(x1, y1 - rh), end = Offset(x2, y2 - rh),
+                    strokeWidth = (if (front) 1.5f else 1.2f) * u, cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = cMid, start = Offset(x1, y1 - rh * 0.5f), end = Offset(x2, y2 - rh * 0.5f),
+                    strokeWidth = 1.0f * u, cap = StrokeCap.Round
+                )
+                val mx = (x1 + x2) * 0.5f
+                val my = (y1 + y2) * 0.5f
+                drawLine(color = cMid, start = Offset(mx, my), end = Offset(mx, my - rh), strokeWidth = 1.1f * u)
+            }
+            if ((tc.dbz[k] >= 0f) == front) {
+                drawLine(
+                    color = cPost, start = Offset(tc.dbx[k], tc.dby[k]),
+                    end = Offset(tc.dbx[k], tc.dby[k] - rh),
+                    strokeWidth = 1.5f * u, cap = StrokeCap.Round
+                )
+            }
+        }
+        return
+    }
+    // настил
+    val th = 2.2f * u
+    for (k in 0..3) {
+        val k2 = (k + 1) and 3
+        if (tc.dbz[k] + tc.dbz[k2] >= 0f) {
+            val en = ang + (k + 1) * (TW_PI / 2f)
+            val lit = (0.5f + 0.5f * (-0.7f * sin(en) + 0.55f * cos(en))).coerceIn(0f, 1f)
+            val s = tc.quad2
+            s.reset()
+            s.moveTo(tc.dbx[k], tc.dby[k])
+            s.lineTo(tc.dbx[k2], tc.dby[k2])
+            s.lineTo(tc.dbx[k2], tc.dby[k2] + th)
+            s.lineTo(tc.dbx[k], tc.dby[k] + th)
+            s.close()
+            drawPath(s, lerp(TwBronzeDark, TwBronze, lit))
+        }
+    }
+    val q = tc.quad
+    q.reset()
+    q.moveTo(tc.dbx[0], tc.dby[0])
+    q.lineTo(tc.dbx[1], tc.dby[1])
+    q.lineTo(tc.dbx[2], tc.dby[2])
+    q.lineTo(tc.dbx[3], tc.dby[3])
+    q.close()
+    drawPath(q, Color(0xFF4F3A14))
+    // решётчатый настил: внутренний тёмный контур
+    val cx = (tc.dbx[0] + tc.dbx[1] + tc.dbx[2] + tc.dbx[3]) * 0.25f
+    val cy = (tc.dby[0] + tc.dby[1] + tc.dby[2] + tc.dby[3]) * 0.25f
+    val g = tc.quad2
+    g.reset()
+    for (k in 0..3) {
+        val gx = tc.dbx[k] + (cx - tc.dbx[k]) * 0.22f
+        val gy = tc.dby[k] + (cy - tc.dby[k]) * 0.22f
+        if (k == 0) g.moveTo(gx, gy) else g.lineTo(gx, gy)
+    }
+    g.close()
+    drawPath(g, Color(0xFF2A1E08).copy(alpha = 0.55f))
+    // светлая кромка ближних сторон
+    for (k in 0..3) {
+        val k2 = (k + 1) and 3
+        if (tc.dbz[k] + tc.dbz[k2] >= 0f) {
+            drawLine(
+                color = TwGoldPale.copy(alpha = 0.85f),
+                start = Offset(tc.dbx[k], tc.dby[k]), end = Offset(tc.dbx[k2], tc.dby[k2]),
+                strokeWidth = 1.2f * u
+            )
+        }
+    }
+}
+
+/**
+ * Параллелепипед в проекции вышки. [cx], [cz] — центр основания в плане (px), [ang] — поворот вокруг
+ * вертикали (локальная ось +Z смотрит наружу), [hw] — полуширина вдоль касательной, [hd] — полутолщина,
+ * [baseY] — y низа на оси, [height] — высота вверх. Рисуются только обращённые к зрителю грани и верх.
+ * При [relief] на внешней грани — вставная панель с рёбрами и светодиодом [led] (антенна LTE/5G).
+ */
+private fun DrawScope.drawPrism(
+    tc: TowerCache,
+    cx: Float,
+    cz: Float,
+    ang: Float,
+    hw: Float,
+    hd: Float,
+    baseY: Float,
+    height: Float,
+    top: Color,
+    dark: Color,
+    light: Color,
+    relief: Boolean = false,
+    led: Color = Color.Transparent,
+    ledA: Float = 0f
+) {
+    val u = tc.u
+    val ca = cos(ang)
+    val sa = sin(ang)
+    for (j in 0..3) {
+        val lx = if (j == 0 || j == 3) -hw else hw
+        val lz = if (j <= 1) -hd else hd
+        val x = cx + lx * ca + lz * sa
+        val z = cz - lx * sa + lz * ca
+        tc.cbx[j] = tc.tx + x * (1f + tc.pk * z)
+        tc.cby[j] = baseY + z * TW_TILT
+    }
+    for (j in 0..3) {
+        val j2 = (j + 1) and 3
+        val nlx = when (j) {
+            1 -> 1f
+            3 -> -1f
+            else -> 0f
+        }
+        val nlz = when (j) {
+            0 -> -1f
+            2 -> 1f
+            else -> 0f
+        }
+        val nx = nlx * ca + nlz * sa
+        val nz = -nlx * sa + nlz * ca
+        if (nz <= 0.02f) continue
+        val lit = (0.55f + 0.45f * (-0.7f * nx + 0.55f * nz)).coerceIn(0f, 1f)
+        val x0 = tc.cbx[j]
+        val y0 = tc.cby[j]
+        val x1 = tc.cbx[j2]
+        val y1 = tc.cby[j2]
+        val q = tc.quad
+        q.reset()
+        q.moveTo(x0, y0)
+        q.lineTo(x1, y1)
+        q.lineTo(x1, y1 - height)
+        q.lineTo(x0, y0 - height)
+        q.close()
+        drawPath(q, lerp(dark, light, lit))
+        if (relief && j == 2) {
+            val ua = 0.14f
+            val ub = 0.86f
+            val va = 0.07f
+            val vb = 0.93f
+            val s = tc.quad2
+            s.reset()
+            s.moveTo(x0 + (x1 - x0) * ua, y0 + (y1 - y0) * ua - height * va)
+            s.lineTo(x0 + (x1 - x0) * ub, y0 + (y1 - y0) * ub - height * va)
+            s.lineTo(x0 + (x1 - x0) * ub, y0 + (y1 - y0) * ub - height * vb)
+            s.lineTo(x0 + (x1 - x0) * ua, y0 + (y1 - y0) * ua - height * vb)
+            s.close()
+            drawPath(s, lerp(dark, light, (lit + 0.22f).coerceAtMost(1f)))
+            drawPath(s, Color.White.copy(alpha = 0.35f), style = tc.hair)
+            // рёбра жёсткости
+            for (g in 1..3) {
+                val v = va + (vb - va) * g * 0.22f
+                drawLine(
+                    color = dark.copy(alpha = 0.55f),
+                    start = Offset(x0 + (x1 - x0) * ua, y0 + (y1 - y0) * ua - height * v),
+                    end = Offset(x0 + (x1 - x0) * ub, y0 + (y1 - y0) * ub - height * v),
+                    strokeWidth = 0.9f * u
+                )
+            }
+            // индикатор диапазона
+            if (ledA > 0.01f) {
+                val lxa = x0 + (x1 - x0) * 0.40f
+                val lya = y0 + (y1 - y0) * 0.40f - height * 0.84f
+                val lxb = x0 + (x1 - x0) * 0.60f
+                val lyb = y0 + (y1 - y0) * 0.60f - height * 0.84f
+                drawCircle(led.copy(alpha = 0.35f * ledA), 3.2f * u, Offset((lxa + lxb) * 0.5f, (lya + lyb) * 0.5f))
+                drawLine(
+                    color = led.copy(alpha = ledA), start = Offset(lxa, lya), end = Offset(lxb, lyb),
+                    strokeWidth = 1.8f * u, cap = StrokeCap.Round
+                )
+            }
+        }
+    }
+    val t = tc.quad
+    t.reset()
+    t.moveTo(tc.cbx[0], tc.cby[0] - height)
+    t.lineTo(tc.cbx[1], tc.cby[1] - height)
+    t.lineTo(tc.cbx[2], tc.cby[2] - height)
+    t.lineTo(tc.cbx[3], tc.cby[3] - height)
+    t.close()
+    drawPath(t, top)
+    drawPath(t, Color.White.copy(alpha = 0.25f), style = tc.hair)
+}
+
+/** Секторная антенна [m] на оголовке: объёмный корпус с рельефной панелью и фидером к опоре. */
+private fun DrawScope.drawAntenna(tc: TowerCache, m: Int, ang: Float, baseY: Float, blink: Float) {
+    val u = tc.u
+    val ra = 8f * u
+    val cx = ra * sin(ang)
+    val cz = ra * cos(ang)
+    val ledI = TW_ANT_LED[m]
+    val b = 0.35f + 0.65f * abs(sin((blink + m * 0.33f) * TW_PI))
+    drawPrism(
+        tc, cx, cz, ang, 3.6f * u, 1.6f * u, baseY, 22f * u,
+        top = Color(0xFFE6ECF3), dark = Color(0xFF4B5563), light = Color(0xFFBCC6D2),
+        relief = true, led = tc.ledCols[ledI], ledA = b
+    )
+    // пигтейл: от низа антенны к верху опоры, затем кабель идёт вдоль опоры вниз
+    val sx = tc.tx + cx * (1f + tc.pk * cz)
+    val sy = baseY + cz * TW_TILT
+    val ex = tc.px[m * TW_N]
+    val ey = tc.py[m * TW_N]
+    val mx = (sx + ex) * 0.5f
+    val my = (sy + ey) * 0.5f + 3f * u
+    drawLine(color = TwCable, start = Offset(sx, sy), end = Offset(mx, my), strokeWidth = 1.6f * u, cap = StrokeCap.Round)
+    drawLine(color = TwCable, start = Offset(mx, my), end = Offset(ex, ey), strokeWidth = 1.6f * u, cap = StrokeCap.Round)
+}
+
+/**
+ * Вся вышка: вращение с закруткой при передаче, постамент, ферма, площадки, антенны, индикаторы и маяк.
+ * [send] — вспышка в момент отправки, [rf] — вспышка при приходе ответа телефона.
+ */
+private fun DrawScope.drawTower(tc: TowerCache, ms: Float, blink: Float, color: Color, send: Float, rf: Float) {
+    val u = tc.u
+    val pi = TW_PI
+    val tx = tc.tx
+    val ground = tc.ground
+    val topY = tc.topY
+
+    // разгон, два оборота, мягкая остановка; в конце цикла угол равен 4π — петля без рывка
+    val spinP = smooth01(ms / SOTA_PERIOD_MS)
+    val base = spinP * 4f * pi
+    val twist = sin(spinP * pi) * 1.1f
+    val spinGlow = sin(spinP * pi).coerceIn(0f, 1f)
+    updateTowerNodes(tc, base, twist)
+    for (k in 0..3) {
+        val an = base + (k + 1) * (pi / 2f) + twist * 0.5f
+        tc.fl[k] = (0.5f + 0.5f * (-0.7f * sin(an) + 0.55f * cos(an))).coerceIn(0.05f, 1f)
+    }
+
+    // ---- земля: тёплое свечение и мягкая тень постамента ----
+    val gw = size.width * 0.2f
+    drawOval(
+        tc.towerGlow,
+        topLeft = Offset(tx - gw, ground + tc.pedH - size.height * 0.04f),
+        size = Size(gw * 2f, size.height * 0.10f)
+    )
+    scale(scaleX = 1f, scaleY = 0.30f, pivot = tc.shadowCenter) {
+        drawCircle(tc.pedShadow, tc.shadowR, tc.shadowCenter)
+    }
+
+    // ---- бетонный постамент: фундаментная плита и тумба, вращаются вместе с вышкой ----
+    val footR = tc.pedHalf * 1.10f
+    drawPrism(
+        tc, 0f, 0f, base, footR, footR, ground + tc.pedH + 2.5f * u, 2.5f * u,
+        top = Color(0xFF77746C), dark = Color(0xFF34322E), light = Color(0xFF7C7870)
+    )
+    drawPrism(
+        tc, 0f, 0f, base, tc.pedHalf, tc.pedHalf, ground + tc.pedH, tc.pedH,
+        top = Color(0xFF9A968D), dark = Color(0xFF3D3B37), light = Color(0xFF8A867D)
+    )
+
+    // ---- задняя половина: дальние грани и опоры, затем площадки ----
+    for (i in 0 until TW_N - 1) for (k in 0..3) drawFaceSeg(tc, k, i, false, color)
+    for (i in 0 until TW_N - 1) for (k in 0..3) drawLegSeg(tc, k, i, false)
+    for (d in TW_DECKS) {
+        drawDeck(tc, d, base, twist, 0)
+        drawDeck(tc, d, base, twist, 1)
+    }
+
+    // ---- передняя половина: ближние грани и опоры, затем ближние перила ----
+    for (i in 0 until TW_N - 1) for (k in 0..3) drawFaceSeg(tc, k, i, true, color)
+    for (i in 0 until TW_N - 1) for (k in 0..3) drawLegSeg(tc, k, i, true)
+    for (d in TW_DECKS) drawDeck(tc, d, base, twist, 2)
+
+    // светящиеся «вихревые» нити вокруг вышки во время закрутки
+    if (spinGlow > 0.02f) {
+        val span = ground - topY
+        for (strand in 0..1) {
+            var prevX = 0f
+            var prevY = 0f
+            for (j in 0..36) {
+                val fr = j / 36f
+                val a = base * 1.4f + strand * pi + fr * 7.5f
+                val r = (tc.tw + (tc.bw - tc.tw) * fr) * TW_SQRT2 * 1.35f + 4f * u
+                val x = tx + r * sin(a)
+                val y = topY + span * fr + r * cos(a) * TW_TILT
+                if (j > 0) {
+                    val fv = 0.35f + 0.65f * (0.5f + 0.5f * cos(a))
+                    drawLine(
+                        color = color.copy(alpha = 0.20f * spinGlow * fv),
+                        start = Offset(prevX, prevY), end = Offset(x, y),
+                        strokeWidth = 5f * u, cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.70f * spinGlow * fv),
+                        start = Offset(prevX, prevY), end = Offset(x, y),
+                        strokeWidth = 1.4f * u, cap = StrokeCap.Round
+                    )
+                }
+                prevX = x
+                prevY = y
+            }
+        }
+    }
+
+    // ---- индикаторы ярусов: вспышка бежит от основания к вершине ----
+    for (j in 0..5) {
+        val idx = (j % 4) * TW_N + (j + 1)
+        val z = tc.pz[idx]
+        val vis = 0.45f + 0.55f * (0.5f + 0.5f * z)
+        val ph = (blink - (5 - j) * 0.12f + 1f) % 1f
+        val b = (0.25f + 0.75f * exp(-ph * 5f)) * vis
+        val lx = tc.px[idx]
+        val ly = tc.py[idx]
+        val ci = TW_LED_MAP[j]
+        translate(lx, ly) {
+            drawCircle(tc.ledGlow[ci], 9f * u, Offset.Zero, alpha = (0.75f * b).coerceIn(0f, 1f))
+        }
+        drawCircle(tc.ledCols[ci].copy(alpha = (0.5f + 0.5f * b).coerceAtMost(1f)), 2.3f * u, Offset(lx, ly))
+    }
+
+    // ---- оголовок: площадка, секторные антенны, мачта ----
+    val headAng = base + twist
+    val deckTop = topY - 3f * u
+    drawPrism(
+        tc, 0f, 0f, headAng, tc.tw + 3f * u, tc.tw + 3f * u, topY + 1f * u, 4f * u,
+        top = TwGoldHi, dark = TwBronzeDark, light = TwGold
+    )
+    for (m in 0..2) {
+        val a = headAng + TW_PI / 6f + m * TW_2PI_3
+        if (cos(a) < 0f) drawAntenna(tc, m, a, deckTop, blink)
+    }
+    val beacon = tc.beacon
+    val mastBase = Offset(tx, deckTop)
+    drawLine(color = TwBronzeDeep, start = mastBase, end = beacon, strokeWidth = 3.4f * u, cap = StrokeCap.Round)
+    drawLine(color = TwGold, start = mastBase, end = beacon, strokeWidth = 2.2f * u, cap = StrokeCap.Round)
+    drawLine(
+        color = TwGoldPale.copy(alpha = 0.6f),
+        start = Offset(tx - 0.7f * u, deckTop), end = Offset(tx - 0.7f * u, beacon.y),
+        strokeWidth = 0.8f * u
+    )
+    for (m in 0..2) {
+        val a = headAng + TW_PI / 6f + m * TW_2PI_3
+        if (cos(a) >= 0f) drawAntenna(tc, m, a, deckTop, blink)
+    }
+
+    // ---- маяк на шпиле ----
+    val spin = base * 1.25f + ms / SOTA_PERIOD_MS * pi
+    val pulse = abs(sin(blink * pi))
+    val beaconPulse = 0.45f + 0.25f * pulse + 0.5f * send + 0.5f * rf
+    rotate(spin * 180f / pi, pivot = beacon) {
+        drawArc(
+            color.copy(alpha = 0.55f), -35f, 70f, false,
+            Offset(beacon.x - 17f * u, beacon.y - 17f * u), Size(34f * u, 34f * u), style = tc.arcWide
+        )
+    }
+    rotate(-spin * 180f / pi * 1.6f, pivot = beacon) {
+        drawArc(
+            SotaGlass.copy(alpha = 0.40f), 145f, 50f, false,
+            Offset(beacon.x - 11f * u, beacon.y - 11f * u), Size(22f * u, 22f * u), style = tc.arcThin
+        )
+    }
+    translate(beacon.x, beacon.y) {
+        val sc = (14f + 14f * send) / 28f
+        scale(sc, Offset.Zero) {
+            drawCircle(tc.beaconGlow, 28f * u, Offset.Zero, alpha = beaconPulse.coerceIn(0f, 1f))
+        }
+        val fl = (0.35f + 0.25f * pulse + 0.5f * send + 0.5f * rf).coerceIn(0f, 1f)
+        drawLine(
+            color = Color.White.copy(alpha = 0.6f * fl), start = Offset(-13f * u, 0f), end = Offset(13f * u, 0f),
+            strokeWidth = 1.1f * u, cap = StrokeCap.Round
+        )
+        drawLine(
+            color = Color.White.copy(alpha = 0.6f * fl), start = Offset(0f, -13f * u), end = Offset(0f, 13f * u),
+            strokeWidth = 1.1f * u, cap = StrokeCap.Round
+        )
+        drawCircle(tc.beaconCore, 4.2f * u, Offset.Zero)
+    }
+}
+
 private fun DrawScope.drawSota(
     ms: Float,
     blink: Float,
     level: Int,
     color: Color,
-    pc: PhoneCache
+    pc: PhoneCache,
+    tc: TowerCache
 ) {
     // t: 0..1 — импульс передачи, дальше (до 2) — пауза; волна и вспышка в паузе уже погасли
     val t = ms / SOTA_PULSE_MS
@@ -672,12 +1430,12 @@ private fun DrawScope.drawSota(
     val glassCyan = Color(0xFF00E5FF)
 
     // ---- геометрия ----
-    val tx = w * 0.20f
-    val ground = h * 0.92f
-    val topY = h * 0.12f
-    val bw = w * 0.085f           // полуширина основания
-    val tw = w * 0.012f           // полуширина вверху
-    val emitter = Offset(tx, topY)
+    val tx = tc.tx
+    val ground = tc.ground
+    val topY = tc.topY
+    val bw = tc.bw
+    val emitter = tc.beacon       // волна стартует с маяка на шпиле
+    val beacon = tc.beacon
 
     val px = w * 0.80f
     val py = h * 0.56f
@@ -692,220 +1450,20 @@ private fun DrawScope.drawSota(
         else -> exp(-(t - 0.58f) * 5.5f)
     }.coerceIn(0f, 1f)
 
-    // ---- земля ----
+    // ---- земля под телефоном ----
     drawOval(
-        Brush.radialGradient(listOf(color.copy(alpha = 0.18f), Color.Transparent), center = Offset(tx, ground), radius = w * 0.2f),
-        topLeft = Offset(tx - w * 0.2f, ground - h * 0.04f),
-        size = Size(w * 0.4f, h * 0.10f)
-    )
-    drawOval(
-        Brush.radialGradient(listOf(glassCyan.copy(alpha = 0.10f + 0.12f * g), Color.Transparent), center = Offset(px, ground), radius = w * 0.2f),
-        topLeft = Offset(px - w * 0.2f, ground - h * 0.04f),
-        size = Size(w * 0.4f, h * 0.10f)
+        tc.phoneGlow,
+        topLeft = Offset(px - w * 0.2f, h * 0.92f - h * 0.04f),
+        size = Size(w * 0.4f, h * 0.10f),
+        alpha = 0.10f + 0.12f * g
     )
 
-    // ================= ВЫШКА =================
-    fun half(y: Float): Float {
-        val f = ((y - topY) / (ground - topY)).coerceIn(0f, 1f)
-        return tw + (bw - tw) * f
-    }
-    val levels = floatArrayOf(0.14f, 0.30f, 0.46f, 0.62f, 0.78f, 0.92f).map { topY + (ground - topY) * it }
-    // ---- вращение ВСЕЙ вышки при передаче: разгон, два оборота, мягкая остановка ----
-    val spinP = smooth01(ms / (SOTA_PULSE_MS + 600f))
-    val towerBase = spinP * 4f * pi
-    val twist = sin(spinP * pi) * 1.1f            // верх закручивается относительно основания, как штопор
-    val spinGlow = sin(spinP * pi).coerceIn(0f, 1f)
-    val ys = ArrayList<Float>(8).apply { add(topY); addAll(levels); add(ground) }
-    val nSeg = ys.size - 1
-
-    fun legAng(k: Int, y: Float): Float {
-        val f = ((y - topY) / (ground - topY)).coerceIn(0f, 1f)
-        return towerBase + pi / 4f + k * pi / 2f + twist * (1f - f)
-    }
-    fun legPt(k: Int, y: Float): Offset {
-        val a = legAng(k, y)
-        val r = half(y) * 1.414f
-        return Offset(tx + r * sin(a), y + r * cos(a) * 0.22f)
-    }
-    fun legDepth(k: Int, y: Float): Float = cos(legAng(k, y))
-
-    val gold = Color(0xFFE9C46A)
-    val goldDark = Color(0xFFB07A1F)
-
-    // грани: от дальней к ближней
-    val faceOrder = (0..3).sortedBy { k -> legDepth(k, (topY + ground) / 2f) + legDepth((k + 1) % 4, (topY + ground) / 2f) }
-    for (k in faceOrder) {
-        val k2 = (k + 1) % 4
-        val ymid = (topY + ground) / 2f
-        val vis = (0.5f + 0.25f * (legDepth(k, ymid) + legDepth(k2, ymid))).coerceIn(0.12f, 1f)
-        for (i in 0 until nSeg) {
-            val ya = ys[i]
-            val yb = ys[i + 1]
-            val a1 = legPt(k, ya)
-            val a2 = legPt(k2, ya)
-            val b1 = legPt(k, yb)
-            val b2 = legPt(k2, yb)
-            val quad = Path().apply {
-                moveTo(a1.x, a1.y); lineTo(a2.x, a2.y); lineTo(b2.x, b2.y); lineTo(b1.x, b1.y); close()
-            }
-            drawPath(quad, color.copy(alpha = 0.03f + 0.09f * vis))
-            drawLine(gold.copy(alpha = 0.80f * vis), a1, b2, strokeWidth = 1.3f * u)
-            drawLine(goldDark.copy(alpha = 0.90f * vis), a2, b1, strokeWidth = 1.3f * u)
-            drawLine(Color(0xFFF4D58D).copy(alpha = 0.90f * vis), a1, a2, strokeWidth = 1.9f * u)
-        }
-        val g1 = legPt(k, ground)
-        val g2 = legPt(k2, ground)
-        drawLine(Color(0xFFF4D58D).copy(alpha = 0.90f * vis), g1, g2, strokeWidth = 2.2f * u)
-    }
-
-    // кольцевые площадки (видны сквозь решётку)
-    for (i in intArrayOf(2, 4)) {
-        val y = levels[i]
-        val r = half(y) * 1.414f + 4f * u
-        drawOval(
-            Brush.horizontalGradient(listOf(Color(0xFFFFE9A8), Color(0xFF8A6A2A), Color(0xFFFFE9A8)), startX = tx - r, endX = tx + r),
-            topLeft = Offset(tx - r, y - r * 0.22f),
-            size = Size(r * 2f, r * 0.44f),
-            style = Stroke(2f * u)
-        )
-    }
-
-    // рёбра: от дальнего к ближнему
-    val legOrder = (0..3).sortedBy { legDepth(it, (topY + ground) / 2f) }
-    for (k in legOrder) {
-        val d = legDepth(k, (topY + ground) / 2f)
-        val vis = 0.5f + 0.5f * d
-        val wMul = 0.72f + 0.28f * vis
-        for (i in 0 until nSeg) {
-            val pa = legPt(k, ys[i])
-            val pb = legPt(k, ys[i + 1])
-            drawLine(Color(0xFF6B4B12).copy(alpha = 0.55f + 0.45f * vis), pa, pb, strokeWidth = 4.2f * u * wMul, cap = StrokeCap.Round)
-            drawLine(Color(0xFFFFE9A8).copy(alpha = 0.25f + 0.65f * vis), Offset(pa.x - 0.8f * u, pa.y), Offset(pb.x - 0.8f * u, pb.y), strokeWidth = 1.5f * u * wMul)
-        }
-    }
-
-    // светящиеся «вихревые» нити вокруг вышки во время закрутки
-    if (spinGlow > 0.02f) {
-        for (strand in 0..1) {
-            var prev = Offset.Zero
-            val steps = 36
-            for (j in 0..steps) {
-                val f = j / steps.toFloat()
-                val y = topY + (ground - topY) * f
-                val a = towerBase * 1.4f + strand * pi + f * 7.5f
-                val r = half(y) * 1.414f * 1.35f + 4f * u
-                val p = Offset(tx + r * sin(a), y + r * cos(a) * 0.22f)
-                if (j > 0) {
-                    val front = 0.35f + 0.65f * (0.5f + 0.5f * cos(a))
-                    drawLine(color.copy(alpha = 0.20f * spinGlow * front), prev, p, strokeWidth = 5f * u, cap = StrokeCap.Round)
-                    drawLine(Color.White.copy(alpha = 0.70f * spinGlow * front), prev, p, strokeWidth = 1.4f * u, cap = StrokeCap.Round)
-                }
-                prev = p
-            }
-        }
-    }
-
-    // индикаторы на рёбрах (вращаются вместе с вышкой)
-    val ledCols = listOf(Color(0xFFFF5252), Color(0xFF00FF9D), color, glassCyan, Color(0xFFFF5252), Color(0xFF00FF9D))
-    for (i in levels.indices) {
-        val y = levels[i]
-        val k = i % 4
-        val lp = legPt(k, y)
-        val vis = 0.45f + 0.55f * (0.5f + 0.5f * legDepth(k, y))
-        val b = (0.35f + 0.65f * abs(sin((blink + i * 0.17f) * pi))) * vis
-        drawCircle(
-            Brush.radialGradient(listOf(ledCols[i].copy(alpha = 0.75f * b), Color.Transparent), center = lp, radius = 9f * u),
-            radius = 9f * u,
-            center = lp
-        )
-        drawCircle(ledCols[i].copy(alpha = (0.5f + 0.5f * b).coerceAtMost(1f)), radius = 2.3f * u, center = lp)
-    }
-
-    // основание
-    drawRoundRect(
-        Brush.verticalGradient(listOf(Color(0xFF5A4A2E), Color(0xFF1E1810)), startY = ground, endY = ground + 9f * u),
-        topLeft = Offset(tx - bw - 8f * u, ground - 1f * u),
-        size = Size((bw + 8f * u) * 2f, 9f * u),
-        cornerRadius = CornerRadius(2f * u)
-    )
-    drawLine(color.copy(alpha = 0.7f), Offset(tx - bw - 8f * u, ground - 1f * u), Offset(tx + bw + 8f * u, ground - 1f * u), strokeWidth = 1.2f * u)
-
-    // вращающийся излучатель: три панели идут по кругу вокруг мачты (псевдо-3D), 2 оборота за цикл
-    val spin = towerBase * 1.25f + ms / SOTA_PERIOD_MS * pi
-    val armY = topY + h * 0.035f
-    val ringR = 19f * u
-    val mastTop = Offset(tx, topY - h * 0.07f)
-    drawOval(
-        Color(0xFFB07A1F).copy(alpha = 0.85f),
-        topLeft = Offset(tx - ringR, armY - 3f * u),
-        size = Size(ringR * 2f, 6f * u),
-        style = Stroke(1.6f * u)
-    )
-    fun drawPanel(k: Int) {
-        val ang = spin + k * 2f * pi / 3f
-        val cz = cos(ang)
-        val ax = tx + ringR * sin(ang)
-        val pwid = 9f * u * (0.22f + 0.78f * abs(cz))
-        val lit = 0.40f + 0.60f * (cz * 0.5f + 0.5f)
-        drawRoundRect(
-            Brush.horizontalGradient(
-                listOf(
-                    Color(0xFFFFF3D0).copy(alpha = lit),
-                    Color(0xFFB8B8B8).copy(alpha = lit),
-                    Color(0xFF6E6E6E).copy(alpha = lit)
-                ),
-                startX = ax - pwid / 2f, endX = ax + pwid / 2f
-            ),
-            topLeft = Offset(ax - pwid / 2f, armY - 3f * u),
-            size = Size(pwid, 24f * u),
-            cornerRadius = CornerRadius(2f * u)
-        )
-        drawRoundRect(
-            color.copy(alpha = 0.85f * lit),
-            topLeft = Offset(ax - pwid / 2f, armY - 3f * u),
-            size = Size(pwid, 24f * u),
-            cornerRadius = CornerRadius(2f * u),
-            style = Stroke(0.8f * u)
-        )
-        if (cz > 0.2f) {
-            // лицевая сторона панели светится — излучатель «смотрит» на нас
-            drawRect(
-                color.copy(alpha = 0.55f * cz),
-                topLeft = Offset(ax - pwid * 0.25f, armY),
-                size = Size(pwid * 0.5f, 17f * u)
-            )
-        }
-    }
-    val order = (0..2).sortedBy { cos(spin + it * 2f * pi / 3f) }
-    for (k in order) if (cos(spin + k * 2f * pi / 3f) < 0f) drawPanel(k)
-    drawLine(Color(0xFFE9C46A), Offset(tx, topY), mastTop, strokeWidth = 2.2f * u, cap = StrokeCap.Round)
-    drawLine(Color(0xFFB07A1F), Offset(tx - ringR, armY), Offset(tx + ringR, armY), strokeWidth = 2f * u, cap = StrokeCap.Round)
-    for (k in order) if (cos(spin + k * 2f * pi / 3f) >= 0f) drawPanel(k)
-
+    // ================= ВЫШКА (3D) =================
     // ответ телефона долетает до вышки: маяк коротко вспыхивает
     val rm = (ms - SOTA_REPLY_MS) / SOTA_REPLY_DUR
     val rf = if (rm in 0.72f..1.25f) sin((rm - 0.72f) / 0.53f * pi) else 0f
-    // маяк с пульсацией (сильнее в момент отправки)
     val send = (1f - t / 0.25f).coerceAtLeast(0f)
-    val beaconPulse = 0.45f + 0.25f * abs(sin(blink * pi)) + 0.5f * send + 0.5f * rf
-    val beacon = Offset(tx, topY - h * 0.07f)
-    // вращающаяся дуга-развёртка вокруг маяка
-    rotate(spin * 180f / pi, pivot = beacon) {
-        drawArc(color.copy(alpha = 0.55f), -35f, 70f, false, Offset(beacon.x - 17f * u, beacon.y - 17f * u), Size(34f * u, 34f * u), style = Stroke(2f * u, cap = StrokeCap.Round))
-    }
-    rotate(-spin * 180f / pi * 1.6f, pivot = beacon) {
-        drawArc(glassCyan.copy(alpha = 0.40f), 145f, 50f, false, Offset(beacon.x - 11f * u, beacon.y - 11f * u), Size(22f * u, 22f * u), style = Stroke(1.5f * u, cap = StrokeCap.Round))
-    }
-    drawCircle(
-        Brush.radialGradient(listOf(color.copy(alpha = beaconPulse.coerceAtMost(1f)), Color.Transparent), center = beacon, radius = (14f + 14f * send) * u),
-        radius = (14f + 14f * send) * u,
-        center = beacon
-    )
-    drawCircle(
-        Brush.radialGradient(listOf(Color.White, color), center = beacon - Offset(1f * u, 1f * u), radius = 5f * u),
-        radius = 4.2f * u,
-        center = beacon
-    )
+    drawTower(tc, ms, blink, color, send, rf)
 
     // ================= РАДИОВОЛНА =================
     val dx = target.x - emitter.x
@@ -1000,7 +1558,7 @@ private fun DrawScope.drawSota(
 
     translate(px + shakeX, py + shakeY) {
         rotate(-7f + wobble, pivot = Offset.Zero) {
-            drawPhone3D(pc, level, color, ms, scr, rs)
+            drawPhone3D(pc, level, color, ms, scr, rs, g)
         }
     }
     // передние дуги волн приёма (поверх корпуса)
