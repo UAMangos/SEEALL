@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.State
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -670,13 +671,9 @@ private fun AutoFitLine(
     }
 }
 
-/** Холодный голубой цвет подписи «СОВЕТ СИНОПТИКА» (фиксированный). */
-private val WX_TIP_LABEL = Color(0xFF5C9CE6)
-
 /**
- * Капсула «нажми» в стиле кнопки «Назад»: тёмная внутренняя заливка того же цвета, что у «Назад»,
- * яркая оранжевая объёмная 3D-рамка (светлая сверху, насыщенная снизу, тонкая внутренняя фаска)
- * и нижняя ступенька толщиной 5.dp. Размер на ~15% меньше прежнего (80x44 -> 68x37).
+ * Капсула «нажми» в стиле кнопки «Назад»: тёмная внутренняя подложка, яркая жёлто-оранжевая объёмная рамка,
+ * тёмно-оранжевая нижняя ступенька (толщина кнопки), тонкий блик сверху и чёткий светлый текст.
  * При нажатии верхняя грань пружинно уходит вниз на толщину ступеньки.
  */
 @Composable
@@ -687,29 +684,29 @@ private fun RoundTipButton(
 ) {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    val depth = 5.dp
+    val depth = 4.dp
     val pressShift by animateDpAsState(
         targetValue = if (pressed) depth else 0.dp,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "tipPress"
     )
-    val faceW = 68.dp
-    val faceH = 37.dp
+    val faceW = 80.dp
+    val faceH = 38.dp + 6.dp   // +6.dp высоты по общему правилу для кнопок (ButtonExtraHeight)
     val capsule = RoundedCornerShape(percent = 50)
     Box(
         modifier = modifier
             .size(width = faceW, height = faceH + depth)
             .clickable(interactionSource = src, indication = null, onClick = onClick)
     ) {
-        // нижняя ступенька (толщина кнопки, 5.dp): насыщенный оранжевый, темнеет книзу
+        // нижняя ступенька (толщина кнопки): тёмно-оранжевая, с яркой кромкой снизу
         Box(
             Modifier
                 .offset(y = depth)
                 .size(width = faceW, height = faceH)
                 .clip(capsule)
-                .background(Brush.verticalGradient(listOf(Color(0xFFFF7A00), Color(0xFFB34700))))
+                .background(Brush.verticalGradient(listOf(Color(0xFFB85D00), Color(0xFF8A4300))))
         )
-        // верхняя грань: тёмная заливка как у «Назад» и яркая оранжевая 3D-рамка
+        // верхняя грань: тёмная подложка и яркая объёмная жёлто-оранжевая рамка
         Box(
             modifier = Modifier
                 .offset(y = pressShift)
@@ -717,38 +714,25 @@ private fun RoundTipButton(
                 .clip(capsule)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0xFF4A3F1E), Color(0xFF2E2711), Color(0xFF1D180B))
+                        listOf(Color(0xFF4B3209), Color(0xFF2C1D07), Color(0xFF1B1204))
                     )
                 )
                 .border(
-                    2.5.dp,
-                    Brush.verticalGradient(listOf(Color(0xFFFFB84D), Color(0xFFFF8A00), Color(0xFFFF5E00))),
+                    3.dp,
+                    Brush.verticalGradient(listOf(Color(0xFFFFE066), Color(0xFFFFB02E), Color(0xFFFF8A1A))),
                     capsule
                 )
                 .drawBehind {
-                    // тонкая внутренняя фаска: светлая сверху, исчезает книзу (объём рамки)
-                    val bevel = 2.5.dp.toPx()
+                    // тонкий светлый блик в верхней части (как на «Назад»)
                     drawRoundRect(
                         Brush.verticalGradient(
-                            listOf(Color(0xFFFFE2A8).copy(alpha = 0.60f), Color.Transparent),
-                            startY = 0f,
-                            endY = size.height * 0.55f
-                        ),
-                        topLeft = Offset(bevel, bevel),
-                        size = Size(size.width - bevel * 2f, size.height - bevel * 2f),
-                        cornerRadius = CornerRadius(size.height * 0.5f - bevel),
-                        style = Stroke(1.dp.toPx())
-                    )
-                    // блик в верхней части (как на «Назад»)
-                    drawRoundRect(
-                        Brush.verticalGradient(
-                            listOf(Color(0xFFFFF0C2).copy(alpha = 0.45f), Color.Transparent),
+                            listOf(Color(0xFFFFF0C2).copy(alpha = 0.55f), Color.Transparent),
                             startY = 0f,
                             endY = size.height * 0.40f
                         ),
-                        topLeft = Offset(size.width * 0.16f, size.height * 0.09f),
-                        size = Size(size.width * 0.68f, size.height * 0.24f),
-                        cornerRadius = CornerRadius(size.height * 0.12f)
+                        topLeft = Offset(size.width * 0.14f, size.height * 0.08f),
+                        size = Size(size.width * 0.72f, size.height * 0.26f),
+                        cornerRadius = CornerRadius(size.height * 0.13f)
                     )
                 },
             contentAlignment = Alignment.Center
@@ -757,8 +741,8 @@ private fun RoundTipButton(
                 text,
                 maxLines = 1,
                 softWrap = false,
-                style = clearStyle(10, FontWeight.Bold, Color(0xFFFFF4D6), LabelFont)
-                    .copy(fontWeight = FontWeight.Bold, letterSpacing = 0.3.sp)
+                style = clearStyle(12, FontWeight.Bold, Color(0xFFFFF4D6), LabelFont)
+                    .copy(fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
             )
         }
     }
@@ -778,7 +762,8 @@ private fun AdviceFrame(
 ) {
     val shape = RoundedCornerShape(26.dp)
     // Цвета фона, планки, точки и линии читают фазу только при рисовании: рекомпозиции нет.
-    // Подпись «СОВЕТ СИНОПТИКА» всегда холодного голубого цвета (WX_TIP_LABEL), без смены цветов.
+    // Цвет подписи меняется ступенями (24 на цикл), поэтому перекомпонуется лишь этот блок, а не весь экран.
+    val labelColor by remember(phase) { derivedStateOf { neonColor((phase.value * 24f).toInt() / 24f) } }
     Box(
         modifier = modifier
             .clip(shape)
@@ -830,7 +815,7 @@ private fun AdviceFrame(
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = "СОВЕТ СИНОПТИКА",
-                    style = clearStyle(12, FontWeight.Bold, WX_TIP_LABEL, LabelFont)
+                    style = clearStyle(12, FontWeight.Bold, labelColor, LabelFont)
                 )
                 Spacer(Modifier.weight(1f))
                 action()
