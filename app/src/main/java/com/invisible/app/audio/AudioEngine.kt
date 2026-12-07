@@ -18,13 +18,13 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Все звуки синтезируются программно (без аудиофайлов):
+ * Почти все звуки синтезируются программно:
  * мягкие синусоиды с ADSR, затухающие обертоны и реверберация.
+ * Исключение: звук приёма сигнала на экране SOTA — готовый ресурс R.raw.sota_ping (SoundPool на экране CellularScreen).
  *
  * Правила для всех новых звуков (микродинамик телефона):
  *  - ниже ~115 Гц ничего нет (highpass), самые низкие ноты начинаются от 160 Гц;
- *  - выше ~2.4 кГц ничего нет (lowpass), поэтому нет писка (единственное осознанное исключение: тихий обертон E7
- *    2637 Гц в коротком «Цинь…» SOTA, genSotaPing);
+ *  - выше ~2.4 кГц ничего нет (lowpass), поэтому нет писка;
  *  - у каждого звука плавные атака и затухание, на конце буфера косинусный fade-out (без щелчков).
  */
 object AudioEngine {
@@ -84,16 +84,6 @@ object AudioEngine {
     private val gpsTracks = ArrayList<AudioTrack>()
     @Volatile
     private var gpsGen = 0
-
-    /** Активные дорожки экрана SOTA: их глушит [fadeOutSota] при выходе. [sotaGen] отсекает звуки, которые ещё синтезировались. */
-    private val sotaTracks = ArrayList<AudioTrack>()
-    @Volatile
-    private var sotaGen = 0
-
-    /** Троттлинг «Цинь…»: не чаще одного раза за цикл прихода волны (цикл SOTA = 6 с). */
-    private const val SOTA_PING_MIN_GAP_MS = 4500L
-    private val sotaPingLock = Any()
-    private var lastSotaPingMs = 0L
 
     private val cache = java.util.concurrent.ConcurrentHashMap<String, ShortArray>()
     private val keyLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
@@ -184,8 +174,6 @@ object AudioEngine {
     private fun pcmGps10() = cachedStereo("gpsx10", 0.58 * WIDGET_GAIN) { genGpsScan10() }
     private fun pcmGps26() = cachedStereo("gpsx26", 0.58 * WIDGET_GAIN) { genGpsScan26() }
     private fun pcmGpsCall() = cachedStereo("gpscall1", 0.62 * WIDGET_GAIN) { genGpsStationCall() }
-    private fun pcmSotaRx() = cached("sotarx", 0.42 * WIDGET_GAIN) { genSotaReceive() }
-    private fun pcmSotaPing() = cached("sotaping", 0.30 * WIDGET_GAIN) { genSotaPing() }
     private fun pcmWeather(kind: String) = cached("weather_$kind", 0.24 * WEATHER_GAIN) { genWeather(kind) }
     private fun pcmJoke() = cached("joke", 0.45 * WIDGET_GAIN) { genJokeButton() }
     private fun pcmHomeMusic() = cachedStereo("homeambient", HOME_MUSIC_LEVEL) { genHomeAmbient() }
@@ -215,7 +203,6 @@ object AudioEngine {
                 cached("wifisearch", 0.60 * WIDGET_GAIN) { genWifiSearch() }
                 cached("gpslink", 0.55 * WIDGET_GAIN) { genGpsLink() }
                 cached("share", 0.60 * WIDGET_GAIN) { genShareChime() }
-                cached("sota", 0.45 * WIDGET_GAIN) { genSotaPulse() }
                 for (k in TILE_CHORDS.indices) cached("tile$k", 0.50) { genTile(k) }
                 pcmWifi1()
                 pcmWifi2()
@@ -226,8 +213,6 @@ object AudioEngine {
                 pcmGps10()
                 pcmGps26()
                 pcmGpsCall()
-                pcmSotaRx()
-                pcmSotaPing()
                 pcmJoke()
             } catch (_: Exception) {
             }
@@ -285,11 +270,6 @@ object AudioEngine {
     fun tile(kind: Int) {
         val k = kind.coerceIn(0, TILE_CHORDS.size - 1)
         playLazy { cached("tile$k", 0.50) { genTile(k) } }
-    }
-
-    /** Передача сигнала SOTA: плавный радиоимпульс от вышки и мягкий «приём» на телефоне. */
-    fun dataTransfer() {
-        playLazy(sota = true) { cached("sota", 0.45 * WIDGET_GAIN) { genSotaPulse() } }
     }
 
     /**
@@ -413,51 +393,6 @@ object AudioEngine {
     /** GPS, сценарий 2: вызов станции — глубокий гиперпространственный импульс и маяк с реверберацией (~6 с), в момент луча вызова. */
     fun playGpsStationCall() {
         playLazy(stereo = true, gps = true) { pcmGpsCall() }
-    }
-
-    /** Получение сигнала SOTA: мягкий округлый радиоимпульс. */
-    fun playSotaReceive() {
-        playLazy(sota = true) { pcmSotaRx() }
-    }
-
-    /**
-     * SOTA: мягкий кристальный колокольчик «Цинь…» (E6 + тихий обертон E7, ~0.4 с) в момент, когда
-     * радиоволна доходит до смартфона. Буфер создаётся один раз и кэшируется: повторные вызовы не синтезируют звук.
-     * Троттлинг: не чаще одного раза за цикл волны, чтобы звуки не наслаивались.
-     */
-    fun playSotaPing() {
-        val now = android.os.SystemClock.elapsedRealtime()
-        synchronized(sotaPingLock) {
-            if (lastSotaPingMs != 0L && now - lastSotaPingMs < SOTA_PING_MIN_GAP_MS) return
-            lastSotaPingMs = now
-        }
-        playLazy(sota = true) { pcmSotaPing() }
-    }
-
-    /**
-     * Сразу (за [durationMs] мс, косинусная кривая без щелчка) гасит все звуки экрана SOTA и останавливает их.
-     * Звуки, которые ещё синтезировались или стартуют позже, не запускаются. Безопасно вызывать сколько угодно раз.
-     */
-    fun fadeOutSota(durationMs: Long = 90L) {
-        sotaGen++
-        synchronized(sotaPingLock) { lastSotaPingMs = 0L }
-        val first = synchronized(sotaTracks) { ArrayList(sotaTracks) }
-        if (first.isEmpty()) return
-        Thread {
-            try {
-                val stepMs = 5L
-                val steps = (durationMs / stepMs).toInt().coerceAtLeast(1)
-                for (st in 1..steps) {
-                    val g = (0.5 * (1.0 + cos(PI * st.toDouble() / steps))).toFloat()
-                    val snap = synchronized(sotaTracks) { ArrayList(sotaTracks) }
-                    for (tr in snap) runCatching { tr.setVolume(g) }
-                    Thread.sleep(stepMs)
-                }
-                val snap = synchronized(sotaTracks) { ArrayList(sotaTracks) }
-                for (tr in snap) runCatching { tr.setVolume(0f); tr.pause(); tr.stop() }
-            } catch (_: Exception) {
-            }
-        }.start()
     }
 
     /** Кнопка «нажми» (шутки на экране «Погода»): мягкий мелодичный перелив вверх, без резких звуков. */
@@ -1395,46 +1330,6 @@ object AudioEngine {
         return Pair(lr, rr)
     }
 
-    /**
-     * Плавный радиоимпульс SOTA (цикл ~3 с, как анимация вышки): две мягкие глиссандо-волны
-     * уходят вверх от вышки, в момент «долёта» звучит тихий двойной тон приёма. Без писка.
-     */
-    private fun genSotaPulse(): DoubleArray {
-        val buf = DoubleArray((3.0 * SR).toInt())
-        // медленные низкие волны с долгой атакой и долгим спадом: без резких фронтов
-        addGlide(buf, 0.00, 196.0, 349.23, 2.20, 0.26, 1.00, 0.95)
-        addGlide(buf, 0.20, 246.94, 440.0, 2.10, 0.10, 1.05, 0.95)
-        addVelvet(buf, 1.58, 392.00, 1.3, 0.14, 0.18, 0.25, 0.55, 0.90, 0.0)   // G4
-        addVelvet(buf, 1.64, 493.88, 1.2, 0.08, 0.18, 0.25, 0.55, 0.90, 0.0)   // B4
-        val r = reverb(buf, 0.45, 0.9, 0.78)
-        highpass(r, 120.0, 2)
-        softLowpass(r, 1300.0, 3)
-        fadeEnd(r, 0.35)
-        return r
-    }
-
-    /**
-     * «Цинь…» SOTA: чистый колокольчик. Основной тон E6 (1318.51 Гц) и тихий обертон E7 (2637.02 Гц, быстрее затухает),
-     * атака 8 мс (sin², без щелчка), экспоненциальное «бархатное» затухание (хвост ~260 мс), косинусный fade-out в конце буфера.
-     * Без реверберации и фильтров: один дешёвый проход, результат кэшируется.
-     */
-    private fun genSotaPing(): DoubleArray {
-        val n = (0.40 * SR).toInt()
-        val buf = DoubleArray(n)
-        val f0 = 1318.51
-        val f1 = 2637.02
-        val attack = 0.008
-        for (i in 0 until n) {
-            val t = i.toDouble() / SR
-            val a = if (t < attack) sin(0.5 * PI * t / attack).let { it * it } else 1.0
-            val e0 = a * exp(-t / 0.075)
-            val e1 = a * exp(-t / 0.042)
-            buf[i] = e0 * sin(TWO_PI * f0 * t) + 0.22 * e1 * sin(TWO_PI * f1 * t)
-        }
-        fadeEnd(buf, 0.06)
-        return buf
-    }
-
     // ------------------------------------------------- бархатные тона (Wi-Fi, GPS)
 
     private fun triangleWave(phase: Double): Double = (2.0 / PI) * asin(sin(phase))
@@ -2324,22 +2219,6 @@ object AudioEngine {
         finishSoft(lr, 95.0, 2600.0, 2, 0.90)
         finishSoft(rr, 95.0, 2600.0, 2, 0.90)
         return Pair(lr, rr)
-    }
-
-    /**
-     * Получение сигнала SOTA (~2 с): короткий мягкий «эфир», округлая волна-глиссандо
-     * и тёплый двойной тон приёма с долгим мягким хвостом. Без острых атак.
-     */
-    private fun genSotaReceive(): DoubleArray {
-        val buf = DoubleArray((2.0 * SR).toInt())
-        addAirSweep(buf, 0.00, 0.70, 600.0, 850.0, 0.05, 71L)
-        addGlide(buf, 0.00, 261.63, 349.23, 1.10, 0.20, 0.35, 0.50)
-        addVelvet(buf, 0.38, 349.23, 1.5, 0.16, 0.14, 0.25, 0.55, 0.95)   // F4
-        addVelvet(buf, 0.42, 523.25, 1.4, 0.07, 0.14, 0.25, 0.55, 0.95)   // C5
-        addVelvet(buf, 0.38, 174.61, 1.5, 0.09, 0.16, 0.25, 0.55, 0.95, 0.0)   // F3
-        val r = reverb(buf, 0.48, 0.9, 0.78)
-        finishSoft(r, 115.0, 1300.0, 3, 0.40)
-        return r
     }
 
     /**
@@ -3238,29 +3117,18 @@ object AudioEngine {
         stereo: Boolean = false,
         splash: Boolean = false,
         gps: Boolean = false,
-        sota: Boolean = false,
         source: () -> ShortArray
     ) {
         val gen = gpsGen
-        val sGen = sotaGen
         Thread {
             var track: AudioTrack? = null
             var inGps = false
-            var inSota = false
             try {
                 val samples = source()
                 // пользователь уже вышел с экрана GPS, пока звук синтезировался: не запускаем
                 if (gps && gen != gpsGen) return@Thread
-                // то же для экрана SOTA
-                if (sota && sGen != sotaGen) return@Thread
                 track = buildTrack(samples, stereo)
                 track.write(samples, 0, samples.size)
-                if (sota) {
-                    synchronized(sotaTracks) { sotaTracks.add(track) }
-                    inSota = true
-                    // выход мог произойти прямо сейчас: не запускаем (дорожка освободится в finally)
-                    if (sGen != sotaGen) return@Thread
-                }
                 if (splash) synchronized(splashTracks) { splashTracks.add(track) }
                 if (gps) {
                     synchronized(gpsTracks) { gpsTracks.add(track) }
@@ -3278,7 +3146,6 @@ object AudioEngine {
                 if (tr != null) {
                     if (splash) synchronized(splashTracks) { splashTracks.remove(tr) }
                     if (inGps) synchronized(gpsTracks) { gpsTracks.remove(tr) }
-                    if (inSota) synchronized(sotaTracks) { sotaTracks.remove(tr) }
                     runCatching { tr.release() }
                 }
             }
