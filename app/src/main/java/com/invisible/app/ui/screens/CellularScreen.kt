@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.location.Location
 import android.location.LocationManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -78,6 +81,7 @@ import com.invisible.app.ui.theme.NeonGreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
@@ -109,11 +113,22 @@ private const val SOTA_RECV_MS = 1600f
 private const val SOTA_REPLY_MS = 2000f
 private const val SOTA_REPLY_DUR = 2400f
 
+/**
+ * «Цинь…» звучит в момент касания волной телефона: вспышка экрана на дисплее (rs = 0) = SOTA_RECV_MS.
+ * Небольшое опережение компенсирует задержку старта AudioTrack, чтобы звук и вспышка совпали на слух.
+ */
+private const val SOTA_PING_LEAD_MS = 30f
+
 @Composable
 fun CellularScreen(onBack: () -> Unit) {
+    // выход (кнопка «< Назад» или жест «Назад»): звуки SOTA гаснут сразу, до начала перехода между экранами
+    val leave = remember(onBack) { { AudioEngine.fadeOutSota(); onBack() } }
+    BackHandler(onBack = leave)
+    DisposableEffect(Unit) { onDispose { AudioEngine.fadeOutSota() } }
+
     ScreenScaffold(
         title = "",
-        onBack = onBack,
+        onBack = leave,
         accent = CellAccent,
         titleSize = 20.sp,
         titleGap = 48.dp
@@ -164,7 +179,8 @@ private fun CellularContent() {
         color = CellAccent,
         modifier = Modifier.fillMaxWidth(),
         onPulse = { AudioEngine.dataTransfer() },
-        onReply = { AudioEngine.playSotaReceive() }
+        onReply = { AudioEngine.playSotaReceive() },
+        onArrive = { AudioEngine.playSotaPing() }
     )
 
     if (s == null) {
@@ -286,7 +302,8 @@ private fun lastKnown(context: Context): Location? =
 
 /**
  * Цикл 6 с: импульс 3 с + пауза 3 с. Излучатель на вышке вращается непрерывно.
- * Импульс: звук dataTransfer() запускается вместе с волной, ~1.6 с — волна касается телефона:
+ * Импульс: звук dataTransfer() запускается вместе с волной, ~1.6 с — волна касается телефона
+ * (в этот же кадр звучит «Цинь…» — playSotaPing()):
  * телефон дрожит, на экране появляется название оператора (~2 с), затем экран плавно гаснет
  * и остаётся тёмным до следующего приёма.
  */
@@ -297,7 +314,8 @@ private fun SotaScene(
     color: Color,
     modifier: Modifier = Modifier,
     onPulse: () -> Unit,
-    onReply: () -> Unit
+    onReply: () -> Unit,
+    onArrive: () -> Unit
 ) {
     val clock = remember { Animatable(0f) }
     val inf = rememberInfiniteTransition(label = "sota")
@@ -306,6 +324,7 @@ private fun SotaScene(
     )
     val pulse by rememberUpdatedState(onPulse)
     val reply by rememberUpdatedState(onReply)
+    val arrive by rememberUpdatedState(onArrive)
     val measurer = rememberTextMeasurer()
 
     LaunchedEffect(Unit) {
@@ -317,6 +336,11 @@ private fun SotaScene(
                 launch {
                     delay(SOTA_REPLY_MS.toLong())
                     reply()
+                }
+                // «Цинь…» привязан к тем же часам, что рисуют волну: звук стартует в кадре вспышки на телефоне
+                launch {
+                    snapshotFlow { clock.value }.first { it >= SOTA_RECV_MS - SOTA_PING_LEAD_MS }
+                    arrive()
                 }
                 clock.animateTo(SOTA_PERIOD_MS.toFloat(), tween(SOTA_PERIOD_MS, easing = LinearEasing))
             }
