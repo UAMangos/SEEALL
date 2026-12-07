@@ -14,9 +14,6 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.CancellationSignal
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -37,13 +34,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.drawBehind
-import com.invisible.app.ui.components.frameSeconds
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.State
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Box
@@ -95,8 +85,6 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -180,7 +168,7 @@ fun WeatherScreen(onBack: () -> Unit) {
         onDispose { AudioEngine.leaveWeatherMode() }
     }
     // заголовок внутри экрана убран: название «Погода» остаётся только на плитке главного экрана
-    ScreenScaffold(title = "", onBack = onBack, accent = NeonAmber, sidePadding = 8.dp) {
+    ScreenScaffold(title = "", onBack = onBack, accent = NeonAmber) {
         PermissionGate(
             permissions = listOf(Manifest.permission.ACCESS_COARSE_LOCATION),
             rationale = "Чтобы показать погоду там, где вы находитесь, нужен доступ к геолокации. " +
@@ -421,7 +409,7 @@ private fun WeatherContent() {
     }
 
     val cycle = rememberInfiniteTransition(label = "weatherCycle")
-    val phase = cycle.animateFloat(
+    val phase by cycle.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
@@ -520,13 +508,13 @@ private fun WeatherContent() {
                     // дата и время: отдельный прозрачный виджет под погодой
                     DateTimeWidget()
 
-                    // локация без рамки: флаг, страна, город, район (порядок: страна, город, район)
+                    // локация без рамки: флаг, страна, город, район
                     val p = place
                     if (p != null && p.isUsable()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 32.dp),
+                                .padding(horizontal = 24.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -538,17 +526,17 @@ private fun WeatherContent() {
                             )
                             Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
+                                if (p.city.isNotBlank()) {
+                                    FitText(
+                                        text = p.city,
+                                        style = clearStyle(26, FontWeight.Medium, Color.White, LabelFont),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                                 if (p.country.isNotBlank()) {
                                     FitText(
                                         text = p.country,
                                         style = clearStyle(20, FontWeight.Normal, Color.White.copy(alpha = 0.92f), SerifFont),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                if (p.city.isNotBlank()) {
-                                    FitText(
-                                        text = p.city,
-                                        style = clearStyle(22, FontWeight.Medium, Color.White, LabelFont),
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
@@ -564,7 +552,7 @@ private fun WeatherContent() {
                     }
                 }
 
-                // окно совета на всю ширину; маленькая кнопка стоит в шапке окна, справа
+                // окно совета на всю ширину; маленькая кнопка стоит внутри окна, справа внизу
                 AdviceFrame(
                     text = joke,
                     phase = phase,
@@ -627,54 +615,8 @@ private fun FitText(
 }
 
 /**
- * Строка ровно в одну линию с точным автоподбором размера: текст один раз измеряется базовым шрифтом
- * ([TextMeasurer], без рекомпозиций по шагам), и если он шире доступной ширины, шрифт уменьшается
- * ровно во столько раз, чтобы строка поместилась. maxLines = 1, softWrap = false, без переноса.
- */
-@Composable
-private fun AutoFitLine(
-    text: String,
-    style: TextStyle,
-    modifier: Modifier = Modifier,
-    minScale: Float = 0.35f
-) {
-    val measurer = rememberTextMeasurer()
-    BoxWithConstraints(modifier) {
-        val maxPx = constraints.maxWidth
-        val scale = remember(text, style, maxPx) {
-            if (maxPx <= 0 || maxPx == Constraints.Infinity) {
-                1f
-            } else {
-                val natural = measurer.measure(
-                    text = text,
-                    style = style,
-                    overflow = TextOverflow.Clip,
-                    softWrap = false,
-                    maxLines = 1,
-                    constraints = Constraints()
-                ).size.width
-                if (natural <= maxPx || natural <= 0) 1f
-                else (maxPx * 0.99f / natural).coerceIn(minScale, 1f)
-            }
-        }
-        Text(
-            text = text,
-            style = style.copy(
-                fontSize = style.fontSize * scale,
-                lineHeight = style.lineHeight * scale
-            ),
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Clip,
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-}
-
-/**
- * Капсула «нажми» в стиле кнопки «Назад»: тёмная внутренняя подложка, яркая жёлто-оранжевая объёмная рамка,
- * тёмно-оранжевая нижняя ступенька (толщина кнопки), тонкий блик сверху и чёткий светлый текст.
- * При нажатии верхняя грань пружинно уходит вниз на толщину ступеньки.
+ * Маленькая объёмная кнопка: приглушённый оранжевый, тёмно-синий текст.
+ * Видна «толщина» (нижний слой и тень), сверху блик; при нажатии верх вдавливается вниз.
  */
 @Composable
 private fun RoundTipButton(
@@ -684,55 +626,61 @@ private fun RoundTipButton(
 ) {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    val depth = 4.dp
-    val pressShift by animateDpAsState(
-        targetValue = if (pressed) depth else 0.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "tipPress"
-    )
-    val faceW = 80.dp
-    val faceH = 38.dp + 6.dp   // +6.dp высоты по общему правилу для кнопок (ButtonExtraHeight)
-    val capsule = RoundedCornerShape(percent = 50)
+    val lift = if (pressed) 1.dp else 5.dp          // высота «подъёма» верхней грани
+    val face = 52.dp
     Box(
         modifier = modifier
-            .size(width = faceW, height = faceH + depth)
+            .size(width = face, height = face + 6.dp)
             .clickable(interactionSource = src, indication = null, onClick = onClick)
     ) {
-        // нижняя ступенька (толщина кнопки): тёмно-оранжевая, с яркой кромкой снизу
+        // мягкая тень на «земле»
         Box(
             Modifier
-                .offset(y = depth)
-                .size(width = faceW, height = faceH)
-                .clip(capsule)
-                .background(Brush.verticalGradient(listOf(Color(0xFFB85D00), Color(0xFF8A4300))))
+                .align(Alignment.BottomCenter)
+                .size(width = face - 4.dp, height = 8.dp)
+                .drawBehind {
+                    drawOval(
+                        Brush.radialGradient(
+                            listOf(Color.Black.copy(alpha = if (pressed) 0.30f else 0.45f), Color.Transparent),
+                            radius = size.width * 0.55f
+                        )
+                    )
+                }
         )
-        // верхняя грань: тёмная подложка и яркая объёмная жёлто-оранжевая рамка
+        // боковая стенка (толщина кнопки)
+        Box(
+            Modifier
+                .offset(y = 6.dp)
+                .size(face)
+                .clip(CircleShape)
+                .background(Color(0xFF8F5520))
+        )
+        // верхняя грань
         Box(
             modifier = Modifier
-                .offset(y = pressShift)
-                .size(width = faceW, height = faceH)
-                .clip(capsule)
+                .offset(y = 6.dp - lift)
+                .size(face)
+                .clip(CircleShape)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0xFF4B3209), Color(0xFF2C1D07), Color(0xFF1B1204))
+                        listOf(Color(0xFFF0B574), Color(0xFFE39A4A), Color(0xFFC9803A))
                     )
                 )
                 .border(
-                    3.dp,
-                    Brush.verticalGradient(listOf(Color(0xFFFFE066), Color(0xFFFFB02E), Color(0xFFFF8A1A))),
-                    capsule
+                    1.dp,
+                    Brush.verticalGradient(listOf(Color(0xFFFFD9AA), Color(0xFFA8662A))),
+                    CircleShape
                 )
                 .drawBehind {
-                    // тонкий светлый блик в верхней части (как на «Назад»)
-                    drawRoundRect(
+                    // блик в верхней части
+                    drawOval(
                         Brush.verticalGradient(
-                            listOf(Color(0xFFFFF0C2).copy(alpha = 0.55f), Color.Transparent),
+                            listOf(Color(0xFFFFE6C4).copy(alpha = 0.55f), Color.Transparent),
                             startY = 0f,
-                            endY = size.height * 0.40f
+                            endY = size.height * 0.5f
                         ),
-                        topLeft = Offset(size.width * 0.14f, size.height * 0.08f),
-                        size = Size(size.width * 0.72f, size.height * 0.26f),
-                        cornerRadius = CornerRadius(size.height * 0.13f)
+                        topLeft = Offset(size.width * 0.14f, size.height * 0.06f),
+                        size = androidx.compose.ui.geometry.Size(size.width * 0.72f, size.height * 0.40f)
                     )
                 },
             contentAlignment = Alignment.Center
@@ -741,8 +689,7 @@ private fun RoundTipButton(
                 text,
                 maxLines = 1,
                 softWrap = false,
-                style = clearStyle(12, FontWeight.Bold, Color(0xFFFFF4D6), LabelFont)
-                    .copy(fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
+                style = clearStyle(11, FontWeight.SemiBold, Color(0xFF0D2A5C), LabelFont).copy(shadow = null)
             )
         }
     }
@@ -751,35 +698,32 @@ private fun RoundTipButton(
 /**
  * Окно «совет синоптика»: без рамки, только мягкая стеклянная подложка с градиентом цвета.
  * Слева цветная планка, сверху «значок» с пульсирующей точкой, огромная кавычка-водяной знак,
- * текст курсивом, снизу тонкая линия-акцент; кнопка стоит в шапке окна справа (не уезжает вниз при длинном тексте).
+ * текст курсивом, снизу тонкая линия-акцент; кнопка стоит внутри окна справа внизу.
  */
 @Composable
 private fun AdviceFrame(
     text: String,
-    phase: State<Float>,
+    phase: Float,
     modifier: Modifier = Modifier,
     action: @Composable () -> Unit = {}
 ) {
     val shape = RoundedCornerShape(26.dp)
-    // Цвета фона, планки, точки и линии читают фазу только при рисовании: рекомпозиции нет.
-    // Цвет подписи меняется ступенями (24 на цикл), поэтому перекомпонуется лишь этот блок, а не весь экран.
-    val labelColor by remember(phase) { derivedStateOf { neonColor((phase.value * 24f).toInt() / 24f) } }
+    val c1 = neonColor(phase)
+    val c2 = neonColor(phase + 0.45f)
+    val pulse = 0.55f + 0.45f * kotlin.math.sin(phase * 2f * Math.PI.toFloat() * 4f)
     Box(
         modifier = modifier
             .clip(shape)
-            .drawBehind {
-                val p = phase.value
-                val c1 = neonColor(p)
-                val c2 = neonColor(p + 0.45f)
-                drawRect(
-                    Brush.linearGradient(
-                        listOf(
-                            c1.copy(alpha = 0.26f),
-                            Color.Black.copy(alpha = 0.46f),
-                            c2.copy(alpha = 0.24f)
-                        )
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        c1.copy(alpha = 0.26f),
+                        Color.Black.copy(alpha = 0.46f),
+                        c2.copy(alpha = 0.24f)
                     )
                 )
+            )
+            .drawBehind {
                 // цветная планка слева
                 drawRoundRect(
                     brush = Brush.verticalGradient(listOf(c1, c2)),
@@ -800,14 +744,11 @@ private fun AdviceFrame(
         Column(
             modifier = Modifier.padding(start = 22.dp, end = 14.dp, top = 14.dp, bottom = 8.dp)
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
                         .size(9.dp)
                         .drawBehind {
-                            val p = phase.value
-                            val c1 = neonColor(p)
-                            val pulse = 0.55f + 0.45f * sin(p * 2f * PI.toFloat() * 4f)
                             drawCircle(c1.copy(alpha = 0.35f * pulse), radius = size.minDimension * 1.3f)
                             drawCircle(c1.copy(alpha = pulse))
                         }
@@ -815,10 +756,8 @@ private fun AdviceFrame(
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = "СОВЕТ СИНОПТИКА",
-                    style = clearStyle(12, FontWeight.Bold, labelColor, LabelFont)
+                    style = clearStyle(12, FontWeight.Bold, c1, LabelFont)
                 )
-                Spacer(Modifier.weight(1f))
-                action()
             }
             Spacer(Modifier.height(10.dp))
             Text(
@@ -837,16 +776,12 @@ private fun AdviceFrame(
                         .padding(bottom = 6.dp)
                         .width(72.dp)
                         .height(2.dp)
-                        .drawBehind {
-                            val p = phase.value
-                            drawRoundRect(
-                                brush = Brush.horizontalGradient(
-                                    listOf(neonColor(p), neonColor(p + 0.45f), Color.Transparent)
-                                ),
-                                cornerRadius = CornerRadius(1.dp.toPx())
-                            )
-                        }
+                        .background(
+                            Brush.horizontalGradient(listOf(c1, c2, Color.Transparent)),
+                            RoundedCornerShape(1.dp)
+                        )
                 )
+                action()
             }
         }
     }
@@ -869,7 +804,7 @@ private fun DateTimeWidget() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp)
+            .padding(horizontal = 16.dp)
             .clip(shape)
             .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
             .padding(horizontal = 20.dp, vertical = 10.dp),
@@ -988,7 +923,7 @@ private fun WeatherHero(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 32.dp, vertical = 14.dp)
+                .padding(horizontal = 24.dp, vertical = 14.dp)
         ) {
             Spacer(Modifier.weight(0.7f))   // данные выше середины блока
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
@@ -997,23 +932,19 @@ private fun WeatherHero(
                     horizontalAlignment = Alignment.End,
                     modifier = Modifier.weight(1f).padding(start = 12.dp, bottom = 6.dp)
                 ) {
-                    // ровно 3 строки, у всех один базовый размер; если строка шире доступного места,
-                    // уменьшается только её шрифт (точный подбор по ширине), переноса и многоточия нет
-                    val lineStyle = shadowed(20, FontWeight.Normal, font = CondFont)
-                        .copy(textAlign = TextAlign.End)
-                    AutoFitLine(
+                    FitText(
                         WeatherTools.describe(w.code).lowercase(RU),
-                        lineStyle,
+                        shadowed(24, FontWeight.Medium).copy(textAlign = TextAlign.End),
                         Modifier.fillMaxWidth()
                     )
-                    AutoFitLine(
+                    FitText(
                         "ощущается как ${tempText(w.feelsC)}",
-                        lineStyle,
+                        shadowed(18, FontWeight.Normal, font = CondFont).copy(textAlign = TextAlign.End),
                         Modifier.fillMaxWidth()
                     )
-                    AutoFitLine(
+                    FitText(
                         "ветер ${Math.round(w.windKmh)} км/ч",
-                        lineStyle,
+                        shadowed(18, FontWeight.Normal, font = CondFont).copy(textAlign = TextAlign.End),
                         Modifier.fillMaxWidth()
                     )
                 }
@@ -1025,20 +956,23 @@ private fun WeatherHero(
 
 // =====================================================================================
 //  Анимированная сцена
-//  Все кисти, пути, штрихи и «случайные» числа считаются один раз на размер и тип погоды
-//  (drawWithCache), в кадре остаются только вычисление позиций и вызовы рисования.
 // =====================================================================================
 
 @Composable
 private fun WeatherScene(kind: SceneKind, heavy: Boolean, isDay: Boolean, modifier: Modifier) {
-    val clock = frameSeconds()
-    Spacer(
-        modifier.drawWithCache {
-            val scene = SceneCache(this, size.width, size.height, kind, heavy, isDay)
-            // время читается только здесь, поэтому каждый кадр перерисовывается лишь слой, без рекомпозиции
-            onDrawBehind { scene.draw(this, clock.value) }
+    var time by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        var start = 0L
+        while (true) {
+            withFrameNanos { n ->
+                if (start == 0L) start = n
+                time = (n - start) / 1_000_000_000f
+            }
         }
-    )
+    }
+    Canvas(modifier) {
+        drawWeather(kind, heavy, isDay, time)
+    }
 }
 
 /** Псевдослучайное число 0..1 из двух целых, одно и то же при каждом кадре. */
@@ -1086,123 +1020,248 @@ private val CLOUD_PUFFS = floatArrayOf(
     1.24f, 0.22f, 0.46f
 )
 
-private const val RAIN_SLANT = 0.22f
-private val FLASH_LEVELS = floatArrayOf(0f, 0.5f, 0.9f)
-private val SPIKE_COLOR = Color(0xFFFFE680).copy(alpha = 0.92f)
+/**
+ * Объёмное облако: тёмное «подбрюшье», набор круглых шапок с радиальным освещением
+ * (свет сверху-слева, тень снизу). Всё рисуется непрозрачно в отдельном слое и затем
+ * целиком смешивается с общей прозрачностью, поэтому шапки не просвечивают друг через друга.
+ */
+private fun DrawScope.drawCloud(cx: Float, cy: Float, s: Float, base: Color) {
+    val a = base.alpha
+    val mid = base.copy(alpha = 1f)
+    val light = tint(mid, Color.White, 0.60f)
+    val shade = tint(mid, Color(0xFF16202F), 0.42f)
 
-private class CloudBrushes(
-    val body: Brush,
-    val puffs: Array<Brush>,
-    val belly: Brush,
-    val top: Brush
-)
+    val bounds = Rect(cx - s * 1.9f, cy - s * 1.3f, cx + s * 2.2f, cy + s * 1.0f)
+    val paint = Paint().apply { alpha = a }
+    drawContext.canvas.saveLayer(bounds, paint)
 
-private class SceneCache(
-    d: Density,
-    private val w: Float,
-    private val h: Float,
-    private val kind: SceneKind,
-    private val heavy: Boolean,
-    private val isDay: Boolean
-) {
-    private val dens = d.density
-    private fun dp(v: Float): Float = v * dens
-    private val m = min(w, h)
-    private val clearish = kind == SceneKind.Clear || kind == SceneKind.PartlyCloudy
-    private val sky = skyColors(kind, isDay)
+    // подбрюшье
+    val bodyTL = Offset(cx - s * 1.38f, cy + s * 0.08f)
+    val bodySz = Size(s * 3.06f, s * 0.64f)
+    drawRoundRect(
+        Brush.verticalGradient(
+            listOf(tint(mid, Color(0xFF16202F), 0.12f), shade),
+            startY = bodyTL.y,
+            endY = bodyTL.y + bodySz.height
+        ),
+        bodyTL, bodySz, CornerRadius(s * 0.32f)
+    )
+    // шапки
+    var k = 0
+    while (k < CLOUD_PUFFS.size) {
+        val px = cx + CLOUD_PUFFS[k] * s
+        val py = cy + CLOUD_PUFFS[k + 1] * s
+        val r = CLOUD_PUFFS[k + 2] * s
+        drawCircle(
+            Brush.radialGradient(
+                listOf(light, mid, shade),
+                center = Offset(px - r * 0.30f, py - r * 0.42f),
+                radius = r * 1.60f
+            ),
+            r, Offset(px, py)
+        )
+        // контровой свет по верхней кромке шапки: облако выглядит «пухлым»
+        drawArc(
+            Color.White.copy(alpha = 0.26f), 205f, 105f, false,
+            Offset(px - r * 0.96f, py - r * 0.96f), Size(r * 1.92f, r * 1.92f),
+            style = Stroke(r * 0.09f, cap = StrokeCap.Round)
+        )
+        k += 3
+    }
+    // отражённый свет снизу: подбрюшье чуть теплеет у кромки
+    drawRoundRect(
+        Brush.verticalGradient(
+            listOf(Color.Transparent, tint(mid, Color.White, 0.18f).copy(alpha = 0.35f)),
+            startY = bodyTL.y + bodySz.height * 0.4f,
+            endY = bodyTL.y + bodySz.height
+        ),
+        Offset(bodyTL.x + s * 0.2f, bodyTL.y + bodySz.height * 0.4f),
+        Size(bodySz.width - s * 0.4f, bodySz.height * 0.6f),
+        CornerRadius(s * 0.25f)
+    )
+    // мягкий светлый «верх» поверх всех шапок
+    drawCircle(
+        Brush.radialGradient(
+            listOf(Color.White.copy(alpha = 0.30f), Color.Transparent),
+            center = Offset(cx - s * 0.10f, cy - s * 0.50f),
+            radius = s * 0.80f
+        ),
+        s * 0.80f, Offset(cx - s * 0.10f, cy - s * 0.50f)
+    )
+    drawContext.canvas.restore()
+}
 
-    // ---------- небо и пелена ----------
-    private val skyBrush = Brush.verticalGradient(listOf(sky.first, sky.second))
-    private val hasVeil = kind == SceneKind.Rain || kind == SceneKind.Thunder || kind == SceneKind.Cloudy
-    private val veilBrush = Brush.verticalGradient(
-        listOf(Color.Black.copy(alpha = 0.28f), Color.Transparent),
-        startY = 0f,
-        endY = h * 0.55f
+private fun DrawScope.drawSun(w: Float, h: Float, m: Float, time: Float) {
+    val c = Offset(w * 0.74f, h * 0.27f)
+    val r = m * 0.11f
+    val pulse = 1f + 0.04f * sin(time * 1.3f)
+
+    // широкое тёплое свечение
+    drawCircle(
+        Brush.radialGradient(
+            0f to Color(0xFFFFF2B0).copy(alpha = 0.60f),
+            0.35f to Color(0xFFFFC940).copy(alpha = 0.26f),
+            1f to Color.Transparent,
+            center = c,
+            radius = r * 5.6f * pulse
+        ),
+        r * 5.6f * pulse, c
     )
 
-    // ---------- звёзды ----------
-    private val starCount = if (clearish && !isDay) 55 else 0
-    private val starPos = FloatArray(starCount * 2)
-    private val starR = FloatArray(starCount)
-    private val starSpeed = FloatArray(starCount)
-    private val starPhase = FloatArray(starCount)
-    private val starBig = BooleanArray(starCount)
-
-    // ---------- солнце ----------
-    private val sunC = Offset(w * 0.74f, h * 0.27f)
-    private val sunR = m * 0.11f
-    private val sunGlow = Brush.radialGradient(
-        0f to Color(0xFFFFF2B0).copy(alpha = 0.60f),
-        0.35f to Color(0xFFFFC940).copy(alpha = 0.26f),
-        1f to Color.Transparent,
-        center = sunC,
-        radius = sunR * 5.6f
-    )
-    private val beamBrush = Brush.radialGradient(
+    // длинные мягкие лучи-клинья, медленно вращаются
+    val beam = Brush.radialGradient(
         listOf(Color(0xFFFFF0A0).copy(alpha = 0.34f), Color.Transparent),
-        center = sunC,
-        radius = sunR * 6.5f
+        center = c,
+        radius = r * 6.5f
     )
-    private val beamPath = Path().apply {
-        val len = sunR * 6.5f
+    rotate(time * 5f, c) {
         for (i in 0 until 12) {
             val a1 = (i * 30.0 - 3.0) * PI / 180.0
             val a2 = (i * 30.0 + 3.0) * PI / 180.0
-            moveTo(sunC.x, sunC.y)
-            lineTo(sunC.x + cos(a1).toFloat() * len, sunC.y + sin(a1).toFloat() * len)
-            lineTo(sunC.x + cos(a2).toFloat() * len, sunC.y + sin(a2).toFloat() * len)
-            close()
+            val len = r * 6.5f
+            val p = Path().apply {
+                moveTo(c.x, c.y)
+                lineTo(c.x + cos(a1).toFloat() * len, c.y + sin(a1).toFloat() * len)
+                lineTo(c.x + cos(a2).toFloat() * len, c.y + sin(a2).toFloat() * len)
+                close()
+            }
+            drawPath(p, beam)
         }
     }
-    private val spikePath = Path()
-    private val spikeTrig = FloatArray(16 * 6).also { arr ->
+
+    // короткие заострённые лучи вращаются в обратную сторону
+    rotate(-time * 12f, c) {
         for (i in 0 until 16) {
-            val a = i * (2.0 * PI / 16.0)
+            val a = (i * (2.0 * PI / 16.0))
             val half = 0.085
-            arr[i * 6] = cos(a - half).toFloat()
-            arr[i * 6 + 1] = sin(a - half).toFloat()
-            arr[i * 6 + 2] = cos(a).toFloat()
-            arr[i * 6 + 3] = sin(a).toFloat()
-            arr[i * 6 + 4] = cos(a + half).toFloat()
-            arr[i * 6 + 5] = sin(a + half).toFloat()
+            val inner = r * 1.22f
+            val outer = inner + r * (if (i % 2 == 0) 0.95f else 0.55f) * (1f + 0.15f * sin(time * 2f + i))
+            val p = Path().apply {
+                moveTo(c.x + cos(a - half).toFloat() * inner, c.y + sin(a - half).toFloat() * inner)
+                lineTo(c.x + cos(a).toFloat() * outer, c.y + sin(a).toFloat() * outer)
+                lineTo(c.x + cos(a + half).toFloat() * inner, c.y + sin(a + half).toFloat() * inner)
+                close()
+            }
+            drawPath(p, Color(0xFFFFE680).copy(alpha = 0.92f))
         }
     }
-    private val sunDisc = Brush.radialGradient(
-        0f to Color.White,
-        0.45f to Color(0xFFFFF3A0),
-        0.85f to Color(0xFFFFC400),
-        1f to Color(0xFFFF9E00),
-        center = Offset(sunC.x - sunR * 0.18f, sunC.y - sunR * 0.22f),
-        radius = sunR * 1.25f
-    )
-    private val sunRim = Brush.radialGradient(
-        0.62f to Color.Transparent,
-        1f to Color(0xFFFF7A00).copy(alpha = 0.45f),
-        center = sunC,
-        radius = sunR
-    )
-    private val sunRimStroke = Stroke(dp(1.6f))
-    private val corona1Stroke = Stroke(sunR * 0.30f)
-    private val corona2Stroke = Stroke(sunR * 0.42f)
-    private val flareStroke = Stroke(dp(1f))
 
-    // ---------- луна ----------
-    private val moonC = Offset(w * 0.74f, h * 0.25f)
-    private val moonR = m * 0.09f
-    private val moonGlow = Brush.radialGradient(
-        listOf(Color(0xFFDCE6FF).copy(alpha = 0.55f), Color.Transparent),
-        center = moonC,
-        radius = moonR * 3.6f
+    // диск: яркое ядро и затемнение к краю, лёгкий ободок
+    drawCircle(
+        Brush.radialGradient(
+            0f to Color.White,
+            0.45f to Color(0xFFFFF3A0),
+            0.85f to Color(0xFFFFC400),
+            1f to Color(0xFFFF9E00),
+            center = Offset(c.x - r * 0.18f, c.y - r * 0.22f),
+            radius = r * 1.25f
+        ),
+        r, c
     )
-    private val moonDisc = Brush.radialGradient(
-        listOf(Color(0xFFFFFFF0), Color(0xFFF5F3CE), Color(0xFFD8D3A0)),
-        center = Offset(moonC.x - moonR * 0.25f, moonC.y - moonR * 0.25f),
-        radius = moonR * 1.3f
+    drawCircle(
+        Brush.radialGradient(
+            0.62f to Color.Transparent,
+            1f to Color(0xFFFF7A00).copy(alpha = 0.45f),
+            center = c,
+            radius = r
+        ),
+        r, c
     )
-    private val moonCover = lerp(sky.first, sky.second, (moonC.y / h).coerceIn(0f, 1f))
+    drawCircle(Color(0xFFFFE9A0).copy(alpha = 0.55f), r * 1.04f, c, style = Stroke(1.6.dp.toPx()))
+    // корона: два пульсирующих мягких кольца вокруг диска
+    drawCircle(Color(0xFFFFE9A0).copy(alpha = 0.16f), r * 1.55f * pulse, c, style = Stroke(r * 0.30f))
+    drawCircle(Color(0xFFFFD36B).copy(alpha = 0.10f), r * 2.05f * pulse, c, style = Stroke(r * 0.42f))
 
-    // ---------- облака ----------
-    private val cloudCount = when (kind) {
+    // блики объектива вдоль линии к центру кадра
+    val target = Offset(w * 0.35f, h * 0.78f)
+    for (k in 1..3) {
+        val f = k * 0.30f
+        val p = Offset(c.x + (target.x - c.x) * f, c.y + (target.y - c.y) * f)
+        val fr = m * (0.018f + 0.016f * k)
+        drawCircle(Color(0xFFFFF0B0).copy(alpha = 0.10f), fr, p)
+        drawCircle(Color(0xFFFFFFFF).copy(alpha = 0.16f), fr, p, style = Stroke(1.dp.toPx()))
+    }
+}
+
+private fun DrawScope.drawWeather(kind: SceneKind, heavy: Boolean, isDay: Boolean, time: Float) {
+    val w = size.width
+    val h = size.height
+    val m = min(w, h)
+
+    // вспышка молнии нужна заранее: она подсвечивает и небо, и облака
+    val thunderCycle = time % 6f
+    val thunderIdx = (time / 6f).toInt()
+    val flash = if (kind == SceneKind.Thunder) when {
+        thunderCycle < 0.10f -> 0.9f
+        thunderCycle in 0.22f..0.32f -> 0.5f
+        else -> 0f
+    } else 0f
+
+    // небо
+    val sky = skyColors(kind, isDay)
+    drawRect(Brush.verticalGradient(listOf(sky.first, sky.second)), size = size)
+
+    val clearish = kind == SceneKind.Clear || kind == SceneKind.PartlyCloudy
+
+    // звёзды: мерцание, у самых крупных лучики
+    if (clearish && !isDay) {
+        for (i in 0 until 55) {
+            val tw = 0.5f + 0.5f * sin(time * (1f + rnd(i, 3) * 2f) + rnd(i, 4) * 6.28f)
+            val p = Offset(rnd(i, 1) * w, rnd(i, 2) * h * 0.65f)
+            val r = (0.6f + rnd(i, 5) * 1.4f).dp.toPx()
+            drawCircle(Color.White.copy(alpha = 0.25f + 0.65f * tw), r, p)
+            if (rnd(i, 6) > 0.86f) {
+                val l = r * 3.2f * (0.6f + tw)
+                val col = Color.White.copy(alpha = 0.35f * tw)
+                drawLine(col, Offset(p.x - l, p.y), Offset(p.x + l, p.y), 0.8.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(col, Offset(p.x, p.y - l), Offset(p.x, p.y + l), 0.8.dp.toPx(), cap = StrokeCap.Round)
+            }
+        }
+    }
+
+    // солнце
+    if (clearish && isDay) drawSun(w, h, m, time)
+
+    // луна
+    if (clearish && !isDay) {
+        val c = Offset(w * 0.74f, h * 0.25f)
+        val r = m * 0.09f
+        val pulse = 1f + 0.03f * sin(time * 0.9f)
+        drawCircle(
+            Brush.radialGradient(
+                listOf(Color(0xFFDCE6FF).copy(alpha = 0.55f), Color.Transparent),
+                center = c,
+                radius = r * 3.6f * pulse
+            ),
+            radius = r * 3.6f * pulse,
+            center = c
+        )
+        drawCircle(
+            Brush.radialGradient(
+                listOf(Color(0xFFFFFFF0), Color(0xFFF5F3CE), Color(0xFFD8D3A0)),
+                center = Offset(c.x - r * 0.25f, c.y - r * 0.25f),
+                radius = r * 1.3f
+            ),
+            r, c
+        )
+        val cover = lerp(sky.first, sky.second, (c.y / h).coerceIn(0f, 1f))
+        drawCircle(cover, r * 0.86f, Offset(c.x + r * 0.50f, c.y - r * 0.12f))
+    }
+
+    // тёмная пелена под низкой облачностью
+    if (kind == SceneKind.Rain || kind == SceneKind.Thunder || kind == SceneKind.Cloudy) {
+        drawRect(
+            Brush.verticalGradient(
+                listOf(Color.Black.copy(alpha = 0.28f), Color.Transparent),
+                startY = 0f,
+                endY = h * 0.55f
+            ),
+            size = Size(w, h * 0.55f)
+        )
+    }
+
+    // облака: два прохода (дальние, затем ближние), разная скорость и размер создают глубину
+    val cloudCount = when (kind) {
         SceneKind.Clear -> 1
         SceneKind.PartlyCloudy -> 4
         SceneKind.Cloudy -> 8
@@ -1210,417 +1269,104 @@ private class SceneCache(
         SceneKind.Snow -> 6
         SceneKind.Fog -> 3
     }
-    private val cloudBase = cloudColor(kind, isDay)
-    private val cloudOrder: IntArray = run {
-        val l = ArrayList<Int>()
-        for (pass in 0..1) {
-            for (i in 0 until cloudCount) {
-                val depth = rnd(i, 13)
-                if ((depth >= 0.5f) == (pass == 1)) l.add(i)
-            }
-        }
-        l.toIntArray()
-    }
-    private val cloudS = FloatArray(cloudCount) { m * (0.10f + rnd(it, 13) * 0.13f) }
-    private val cloudSpeed = FloatArray(cloudCount) { 0.006f + rnd(it, 13) * 0.018f }
-    private val cloudX0 = FloatArray(cloudCount) { rnd(it, 10) }
-    private val cloudY0 = FloatArray(cloudCount) { h * (0.07f + rnd(it, 12) * 0.32f) }
-    private val cloudShade = FloatArray(cloudCount) { 0.82f + 0.18f * rnd(it, 13) }
-    private val cloudBounds = Array(cloudCount) {
-        val s = cloudS[it]
-        Rect(-s * 1.9f, -s * 1.3f, s * 2.2f, s * 1.0f)
-    }
-    private val cloudStrokes = Array(cloudCount) { i ->
-        Array(CLOUD_PUFFS.size / 3) { j ->
-            Stroke(cloudS[i] * CLOUD_PUFFS[j * 3 + 2] * 0.09f, cap = StrokeCap.Round)
-        }
-    }
-    private val cloudSets = arrayOfNulls<CloudBrushes>(cloudCount * 3)
-    private val layerPaint = Paint()
-
-    // ---------- туман ----------
-    private val fogBrush = Brush.horizontalGradient(
-        listOf(Color.Transparent, Color.White.copy(alpha = 0.26f), Color.Transparent),
-        startX = 0f,
-        endX = w * 1.5f
-    )
-
-    // ---------- дождь ----------
-    private val isRain = kind == SceneKind.Rain || kind == SceneKind.Thunder
-    private val rainPerLayer = when {
-        !isRain -> intArrayOf(0, 0, 0)
-        heavy -> intArrayOf(70, 55, 40)
-        else -> intArrayOf(36, 28, 20)
-    }
-    private val rainCount = rainPerLayer.sum()
-    private val rainX = FloatArray(rainCount)
-    private val rainP = FloatArray(rainCount)
-    private val rainSpeed = FloatArray(rainCount)
-    private val rainLen = FloatArray(rainCount)
-    private val rainA = FloatArray(rainCount)
-    private val rainStroke = FloatArray(rainCount)
-    private val rainHeadR = FloatArray(rainCount)
-    private val rainBrush = arrayOfNulls<Brush>(rainCount)
-    private val wetBrush = Brush.verticalGradient(
-        listOf(Color.Transparent, Color(0xFF9FD0FF).copy(alpha = 0.18f)),
-        startY = h * 0.84f,
-        endY = h
-    )
-    private val splashCount = if (!isRain) 0 else if (heavy) 22 else 14
-    private val splashQ0 = FloatArray(splashCount)
-    private val splashX = FloatArray(splashCount)
-    private val splashStroke = Stroke(dp(1.2f))
-
-    // ---------- снег ----------
-    private val snowPerLayer = if (kind == SceneKind.Snow) intArrayOf(34, 26, 16) else intArrayOf(0, 0, 0)
-    private val snowCount = snowPerLayer.sum()
-    private val snowLayer = IntArray(snowCount)
-    private val snowSp = FloatArray(snowCount)
-    private val snowY0 = FloatArray(snowCount)
-    private val snowX0 = FloatArray(snowCount)
-    private val snowSwayF = FloatArray(snowCount)
-    private val snowSwayP = FloatArray(snowCount)
-    private val snowSwayAmp = FloatArray(snowCount)
-    private val snowDrift = FloatArray(snowCount)
-    private val snowR = FloatArray(snowCount)
-    private val snowA = FloatArray(snowCount)
-    private val snowRot = FloatArray(snowCount)
-    private val snowArms = BooleanArray(snowCount)
-    private val armCos = FloatArray(3) { cos(it * PI.toFloat() / 3f) }
-    private val armSin = FloatArray(3) { sin(it * PI.toFloat() / 3f) }
-    private val sparkCount = if (kind == SceneKind.Snow) 8 else 0
-    private val sparkX = FloatArray(sparkCount)
-    private val sparkY = FloatArray(sparkCount)
-    private val sparkF = FloatArray(sparkCount)
-    private val sparkP = FloatArray(sparkCount)
-    private val snowFar = Brush.verticalGradient(
-        listOf(Color(0xFFD7E4F2).copy(alpha = 0.90f), Color(0xFFB4C8DC).copy(alpha = 0.90f)),
-        startY = h * 0.88f,
-        endY = h * 1.15f
-    )
-    private val snowNear = Brush.verticalGradient(
-        listOf(Color.White.copy(alpha = 0.96f), Color(0xFFDCE8F4).copy(alpha = 0.96f)),
-        startY = h * 0.93f,
-        endY = h * 1.20f
-    )
-    private val snowRimStroke = Stroke(dp(1.4f))
-    private val armStroke = dp(1f)
-
-    init {
-        for (i in 0 until starCount) {
-            starPos[i * 2] = rnd(i, 1) * w
-            starPos[i * 2 + 1] = rnd(i, 2) * h * 0.65f
-            starR[i] = dp(0.6f + rnd(i, 5) * 1.4f)
-            starSpeed[i] = 1f + rnd(i, 3) * 2f
-            starPhase[i] = rnd(i, 4) * 6.28f
-            starBig[i] = rnd(i, 6) > 0.86f
-        }
-
-        var idx = 0
-        for (layer in 0..2) {
-            val depth = (layer + 1) / 3f
-            for (i in 0 until rainPerLayer[layer]) {
-                val id = i + layer * 300
-                val len = h * (0.04f + 0.06f * depth) * (0.8f + rnd(id, 23) * 0.4f)
-                val a = 0.12f + 0.38f * depth * (0.7f + 0.3f * rnd(id, 24))
-                rainSpeed[idx] = (0.70f + depth * 0.90f) * (0.90f + rnd(id, 21) * 0.30f)
-                rainP[idx] = rnd(id, 22)
-                rainX[idx] = rnd(id, 20) * w * 1.4f
-                rainLen[idx] = len
-                rainA[idx] = a
-                rainStroke[idx] = dp(0.6f + depth * 1.3f)
-                rainHeadR[idx] = dp(0.5f + depth * 0.9f)
-                // кисть в локальных координатах: хвост в нуле, голова на (-len*slant, len); двигается через translate
-                rainBrush[idx] = Brush.linearGradient(
-                    listOf(Color.Transparent, Color(0xFFBFE2FF).copy(alpha = a)),
-                    start = Offset.Zero,
-                    end = Offset(-len * RAIN_SLANT, len)
-                )
-                idx++
-            }
-        }
-        for (j in 0 until splashCount) {
-            splashQ0[j] = rnd(j, 25)
-            splashX[j] = rnd(j, 26) * w
-        }
-
-        idx = 0
-        for (layer in 0..2) {
-            val depth = (layer + 1) / 3f
-            for (i in 0 until snowPerLayer[layer]) {
-                val id = i + layer * 300
-                val r = dp(0.7f + depth * 2.4f * (0.6f + 0.4f * rnd(id, 36)))
-                snowLayer[idx] = layer
-                snowSp[idx] = 0.035f + depth * 0.095f + rnd(id, 31) * 0.035f
-                snowY0[idx] = rnd(id, 32)
-                snowX0[idx] = rnd(id, 30) * w
-                snowSwayF[idx] = 0.5f + rnd(id, 33) * 0.8f
-                snowSwayP[idx] = rnd(id, 34) * 6.28f
-                snowSwayAmp[idx] = dp(8f + 20f * depth)
-                snowDrift[idx] = w * 0.010f * depth
-                snowR[idx] = r
-                snowA[idx] = 0.45f + 0.5f * rnd(id, 35)
-                snowRot[idx] = 30f * (rnd(id, 37) - 0.5f)
-                snowArms[idx] = layer >= 1 && r > dp(1.7f)
-                idx++
-            }
-        }
-        for (i in 0 until sparkCount) {
-            sparkX[i] = rnd(i, 40) * w
-            sparkY[i] = h * (0.95f + rnd(i, 41) * 0.04f)
-            sparkF[i] = 1.5f + rnd(i, 38)
-            sparkP[i] = rnd(i, 39) * 6.28f
+    val cc = tint(cloudColor(kind, isDay), Color.White, flash * 0.55f)
+    for (pass in 0..1) {
+        for (i in 0 until cloudCount) {
+            val depth = rnd(i, 13)
+            if ((depth >= 0.5f) != (pass == 1)) continue
+            val speed = 0.006f + depth * 0.018f
+            val x = ((rnd(i, 10) + time * speed) % 1.4f - 0.2f) * w
+            val bob = sin(time * 0.35f + i * 1.7f) * m * 0.012f
+            val y = h * (0.07f + rnd(i, 12) * 0.32f) + bob
+            val s = m * (0.10f + depth * 0.13f)
+            val shade = 0.82f + 0.18f * depth
+            drawCloud(x, y, s, cc.copy(alpha = cc.alpha * shade))
         }
     }
 
-    // =================================================================================
-    fun draw(s: DrawScope, time: Float) {
-        with(s) {
-            // вспышка молнии нужна заранее: она подсвечивает и небо, и облака
-            val thunderCycle = time % 6f
-            val thunderIdx = (time / 6f).toInt()
-            val flash = if (kind == SceneKind.Thunder) when {
-                thunderCycle < 0.10f -> 0.9f
-                thunderCycle in 0.22f..0.32f -> 0.5f
-                else -> 0f
-            } else 0f
-
-            drawRect(skyBrush, size = size)
-            if (clearish && !isDay) drawStars(time)
-            if (clearish && isDay) drawSun(time)
-            if (clearish && !isDay) drawMoon(time)
-            if (hasVeil) drawRect(veilBrush, size = Size(w, h * 0.55f))
-            drawClouds(time, flash)
-            if (kind == SceneKind.Fog) drawFog(time)
-            if (isRain) drawRain(time)
-            if (kind == SceneKind.Snow) drawSnow(time)
-            if (kind == SceneKind.Thunder && flash > 0f) drawLightning(flash, thunderIdx)
-        }
-    }
-
-    private fun DrawScope.drawStars(time: Float) {
-        for (i in 0 until starCount) {
-            val tw = 0.5f + 0.5f * sin(time * starSpeed[i] + starPhase[i])
-            val p = Offset(starPos[i * 2], starPos[i * 2 + 1])
-            val r = starR[i]
-            drawCircle(Color.White.copy(alpha = 0.25f + 0.65f * tw), r, p)
-            if (starBig[i]) {
-                val l = r * 3.2f * (0.6f + tw)
-                val col = Color.White.copy(alpha = 0.35f * tw)
-                drawLine(col, Offset(p.x - l, p.y), Offset(p.x + l, p.y), dp(0.8f), cap = StrokeCap.Round)
-                drawLine(col, Offset(p.x, p.y - l), Offset(p.x, p.y + l), dp(0.8f), cap = StrokeCap.Round)
-            }
-        }
-    }
-
-    private fun DrawScope.drawSun(time: Float) {
-        val c = sunC
-        val r = sunR
-        val pulse = 1f + 0.04f * sin(time * 1.3f)
-
-        // широкое тёплое свечение (пульсация масштабом, кисть не пересоздаётся)
-        scale(pulse, c) { drawCircle(sunGlow, r * 5.6f, c) }
-
-        // длинные мягкие лучи-клинья, медленно вращаются: один готовый путь
-        rotate(time * 5f, c) { drawPath(beamPath, beamBrush) }
-
-        // короткие заострённые лучи в обратную сторону: один путь, перестраивается без новых объектов
-        rotate(-time * 12f, c) {
-            spikePath.rewind()
-            val inner = r * 1.22f
-            for (i in 0 until 16) {
-                val outer = inner + r * (if (i % 2 == 0) 0.95f else 0.55f) * (1f + 0.15f * sin(time * 2f + i))
-                val t = i * 6
-                spikePath.moveTo(c.x + spikeTrig[t] * inner, c.y + spikeTrig[t + 1] * inner)
-                spikePath.lineTo(c.x + spikeTrig[t + 2] * outer, c.y + spikeTrig[t + 3] * outer)
-                spikePath.lineTo(c.x + spikeTrig[t + 4] * inner, c.y + spikeTrig[t + 5] * inner)
-                spikePath.close()
-            }
-            drawPath(spikePath, SPIKE_COLOR)
-        }
-
-        // диск: яркое ядро и затемнение к краю, лёгкий ободок
-        drawCircle(sunDisc, r, c)
-        drawCircle(sunRim, r, c)
-        drawCircle(Color(0xFFFFE9A0).copy(alpha = 0.55f), r * 1.04f, c, style = sunRimStroke)
-        // корона: два пульсирующих мягких кольца вокруг диска
-        drawCircle(Color(0xFFFFE9A0).copy(alpha = 0.16f), r * 1.55f * pulse, c, style = corona1Stroke)
-        drawCircle(Color(0xFFFFD36B).copy(alpha = 0.10f), r * 2.05f * pulse, c, style = corona2Stroke)
-
-        // блики объектива вдоль линии к центру кадра
-        val tx = w * 0.35f
-        val ty = h * 0.78f
-        for (k in 1..3) {
-            val f = k * 0.30f
-            val p = Offset(c.x + (tx - c.x) * f, c.y + (ty - c.y) * f)
-            val fr = m * (0.018f + 0.016f * k)
-            drawCircle(Color(0xFFFFF0B0).copy(alpha = 0.10f), fr, p)
-            drawCircle(Color(0xFFFFFFFF).copy(alpha = 0.16f), fr, p, style = flareStroke)
-        }
-    }
-
-    private fun DrawScope.drawMoon(time: Float) {
-        val pulse = 1f + 0.03f * sin(time * 0.9f)
-        scale(pulse, moonC) { drawCircle(moonGlow, moonR * 3.6f, moonC) }
-        drawCircle(moonDisc, moonR, moonC)
-        drawCircle(moonCover, moonR * 0.86f, Offset(moonC.x + moonR * 0.50f, moonC.y - moonR * 0.12f))
-    }
-
-    // ---------- облака ----------
-    private fun buildCloudBrushes(s: Float, mid: Color): CloudBrushes {
-        val dark = Color(0xFF16202F)
-        val light = tint(mid, Color.White, 0.60f)
-        val shade = tint(mid, dark, 0.42f)
-        val bodyTop = s * 0.08f
-        val bodyH = s * 0.64f
-        val body = Brush.verticalGradient(
-            listOf(tint(mid, dark, 0.12f), shade),
-            startY = bodyTop,
-            endY = bodyTop + bodyH
-        )
-        val puffs = Array<Brush>(CLOUD_PUFFS.size / 3) { j ->
-            val k = j * 3
-            val px = CLOUD_PUFFS[k] * s
-            val py = CLOUD_PUFFS[k + 1] * s
-            val r = CLOUD_PUFFS[k + 2] * s
-            Brush.radialGradient(
-                listOf(light, mid, shade),
-                center = Offset(px - r * 0.30f, py - r * 0.42f),
-                radius = r * 1.60f
-            )
-        }
-        val belly = Brush.verticalGradient(
-            listOf(Color.Transparent, tint(mid, Color.White, 0.18f).copy(alpha = 0.35f)),
-            startY = bodyTop + bodyH * 0.4f,
-            endY = bodyTop + bodyH
-        )
-        val top = Brush.radialGradient(
-            listOf(Color.White.copy(alpha = 0.30f), Color.Transparent),
-            center = Offset(-s * 0.10f, -s * 0.50f),
-            radius = s * 0.80f
-        )
-        return CloudBrushes(body, puffs, belly, top)
-    }
-
-    private fun cloudSet(i: Int, level: Int): CloudBrushes {
-        val key = i * 3 + level
-        val cur = cloudSets[key]
-        if (cur != null) return cur
-        val mid = tint(cloudBase, Color.White, FLASH_LEVELS[level] * 0.55f).copy(alpha = 1f)
-        val nb = buildCloudBrushes(cloudS[i], mid)
-        cloudSets[key] = nb
-        return nb
-    }
-
-    private fun DrawScope.drawClouds(time: Float, flash: Float) {
-        // вспышка молнии принимает всего три значения, для каждого кисти кэшируются отдельно
-        val level = if (flash >= 0.8f) 2 else if (flash > 0f) 1 else 0
-        for (n in cloudOrder.indices) {
-            val i = cloudOrder[n]
-            val x = ((cloudX0[i] + time * cloudSpeed[i]) % 1.4f - 0.2f) * w
-            val y = cloudY0[i] + sin(time * 0.35f + i * 1.7f) * m * 0.012f
-            drawCloudAt(i, x, y, cloudSet(i, level), cloudBase.alpha * cloudShade[i])
-        }
-    }
-
-    /**
-     * Объёмное облако: непрозрачно рисуется в отдельном слое и целиком смешивается с общей
-     * прозрачностью, поэтому шапки не просвечивают друг через друга. Кисти заданы в локальных
-     * координатах облака, само облако переносится через translate.
-     */
-    private fun DrawScope.drawCloudAt(i: Int, cx: Float, cy: Float, b: CloudBrushes, alpha: Float) {
-        val s = cloudS[i]
-        layerPaint.alpha = alpha
-        translate(cx, cy) {
-            drawContext.canvas.saveLayer(cloudBounds[i], layerPaint)
-
-            val bodyTop = s * 0.08f
-            val bodyH = s * 0.64f
-            // подбрюшье
-            drawRoundRect(b.body, Offset(-s * 1.38f, bodyTop), Size(s * 3.06f, bodyH), CornerRadius(s * 0.32f))
-            // шапки
-            var k = 0
-            var j = 0
-            while (k < CLOUD_PUFFS.size) {
-                val px = CLOUD_PUFFS[k] * s
-                val py = CLOUD_PUFFS[k + 1] * s
-                val r = CLOUD_PUFFS[k + 2] * s
-                drawCircle(b.puffs[j], r, Offset(px, py))
-                // контровой свет по верхней кромке шапки
-                drawArc(
-                    Color.White.copy(alpha = 0.26f), 205f, 105f, false,
-                    Offset(px - r * 0.96f, py - r * 0.96f), Size(r * 1.92f, r * 1.92f),
-                    style = cloudStrokes[i][j]
-                )
-                k += 3
-                j++
-            }
-            // отражённый свет снизу
-            drawRoundRect(
-                b.belly,
-                Offset(-s * 1.38f + s * 0.2f, bodyTop + bodyH * 0.4f),
-                Size(s * 3.06f - s * 0.4f, bodyH * 0.6f),
-                CornerRadius(s * 0.25f)
-            )
-            // мягкий светлый «верх»
-            drawCircle(b.top, s * 0.80f, Offset(-s * 0.10f, -s * 0.50f))
-
-            drawContext.canvas.restore()
-        }
-    }
-
-    // ---------- туман ----------
-    private fun DrawScope.drawFog(time: Float) {
+    // туман: слои полос с мягкими краями
+    if (kind == SceneKind.Fog) {
         for (i in 0 until 6) {
             val off = sin(time * (0.15f + i * 0.03f) + i) * w * 0.12f
-            translate(-w * 0.25f + off, 0f) {
-                drawRoundRect(
-                    fogBrush,
-                    Offset(0f, h * (0.22f + i * 0.12f)),
-                    Size(w * 1.5f, h * 0.11f),
-                    CornerRadius(h * 0.055f)
-                )
-            }
+            val x = -w * 0.25f + off
+            val bw = w * 1.5f
+            drawRoundRect(
+                Brush.horizontalGradient(
+                    listOf(Color.Transparent, Color.White.copy(alpha = 0.26f), Color.Transparent),
+                    startX = x,
+                    endX = x + bw
+                ),
+                Offset(x, h * (0.22f + i * 0.12f)),
+                Size(bw, h * 0.11f),
+                CornerRadius(h * 0.055f)
+            )
         }
     }
 
-    // ---------- дождь и гроза ----------
-    private fun DrawScope.drawRain(time: Float) {
+    // дождь и гроза: три слоя глубины, косой ветер, брызги и круги на земле
+    if (kind == SceneKind.Rain || kind == SceneKind.Thunder) {
         val groundY = h * 0.95f
-        for (idx in 0 until rainCount) {
-            val yy = ((rainP[idx] + time * rainSpeed[idx]) % 1f) * (h * 1.1f) - h * 0.05f
-            val x = rainX[idx] - yy * RAIN_SLANT
-            val len = rainLen[idx]
-            val hx = -len * RAIN_SLANT
-            // капля: полупрозрачный хвост (готовая кисть) и яркая «головка»
-            translate(x, yy) {
-                drawLine(rainBrush[idx]!!, Offset.Zero, Offset(hx, len), rainStroke[idx], cap = StrokeCap.Round)
+        val slant = 0.22f
+        val perLayer = if (heavy) intArrayOf(70, 55, 40) else intArrayOf(36, 28, 20)
+        for (layer in 0..2) {
+            val depth = (layer + 1) / 3f
+            for (i in 0 until perLayer[layer]) {
+                val id = i + layer * 300
+                val speed = (0.70f + depth * 0.90f) * (0.90f + rnd(id, 21) * 0.30f)
+                val p = (rnd(id, 22) + time * speed) % 1f
+                val yy = p * (h * 1.1f) - h * 0.05f
+                val x = rnd(id, 20) * w * 1.4f - yy * slant
+                val len = h * (0.04f + 0.06f * depth) * (0.8f + rnd(id, 23) * 0.4f)
+                val dropA = 0.12f + 0.38f * depth * (0.7f + 0.3f * rnd(id, 24))
+                val tail = Offset(x, yy)
+                val head = Offset(x - len * slant, yy + len)
+                // капля: полупрозрачный хвост, яркая «головка» с бликом
+                drawLine(
+                    Brush.linearGradient(
+                        listOf(Color.Transparent, Color(0xFFBFE2FF).copy(alpha = dropA)),
+                        start = tail,
+                        end = head
+                    ),
+                    tail,
+                    head,
+                    (0.6f + depth * 1.3f).dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                drawCircle(
+                    Color(0xFFEAF6FF).copy(alpha = (dropA * 1.4f).coerceAtMost(0.9f)),
+                    (0.5f + depth * 0.9f).dp.toPx(),
+                    head
+                )
             }
-            drawCircle(
-                Color(0xFFEAF6FF).copy(alpha = (rainA[idx] * 1.4f).coerceAtMost(0.9f)),
-                rainHeadR[idx],
-                Offset(x + hx, yy + len)
-            )
         }
         // влажная земля
-        drawRect(wetBrush, Offset(0f, h * 0.84f), Size(w, h * 0.16f))
+        drawRect(
+            Brush.verticalGradient(
+                listOf(Color.Transparent, Color(0xFF9FD0FF).copy(alpha = 0.18f)),
+                startY = h * 0.84f,
+                endY = h
+            ),
+            Offset(0f, h * 0.84f),
+            Size(w, h * 0.16f)
+        )
         // круги от капель и разлетающиеся брызги
-        for (j in 0 until splashCount) {
-            val q = (time * 1.1f + splashQ0[j]) % 1f
-            val sx = splashX[j]
-            val rw = q * dp(22f)
+        val splashes = if (heavy) 22 else 14
+        for (j in 0 until splashes) {
+            val q = (time * 1.1f + rnd(j, 25)) % 1f
+            val sx = rnd(j, 26) * w
+            val rw = q * 22.dp.toPx()
             drawOval(
                 Color(0xFFBFE2FF).copy(alpha = (1f - q) * 0.50f),
                 Offset(sx - rw, groundY - rw * 0.3f),
                 Size(rw * 2f, rw * 0.6f),
-                style = splashStroke
+                style = Stroke(1.2.dp.toPx())
             )
             if (q < 0.4f) {
                 val u = q / 0.4f
                 for (k in -1..1) {
-                    val px = sx + k * u * dp(14f)
-                    val py = groundY - sin(u * PI.toFloat()) * dp(9f) * (1f - 0.2f * (k * k))
-                    drawCircle(Color(0xFFDFF1FF).copy(alpha = (1f - u) * 0.65f), dp(1.1f), Offset(px, py))
+                    val px = sx + k * u * 14.dp.toPx()
+                    val py = groundY - sin(u * PI.toFloat()) * 9.dp.toPx() * (1f - 0.2f * (k * k))
+                    drawCircle(Color(0xFFDFF1FF).copy(alpha = (1f - u) * 0.65f), 1.1.dp.toPx(), Offset(px, py))
                 }
             }
         }
@@ -1635,50 +1381,79 @@ private class SceneCache(
         }
     }
 
-    // ---------- снег ----------
-    private fun DrawScope.drawSnow(time: Float) {
-        for (i in 0 until snowCount) {
-            val yy = ((snowY0[i] + time * snowSp[i]) % 1f) * (h * 1.05f) - h * 0.025f
-            val sway = sin(time * snowSwayF[i] + snowSwayP[i]) * snowSwayAmp[i]
-            val x = ((snowX0[i] + time * snowDrift[i]) % w) + sway
-            val r = snowR[i]
-            val a = snowA[i]
-            val pos = Offset(x, yy)
-            drawCircle(Color.White.copy(alpha = 0.10f * a), r * 2.4f, pos)
-            drawCircle(Color.White.copy(alpha = a), r, pos)
-            drawCircle(Color.White.copy(alpha = 0.55f * a), r * 0.45f, Offset(pos.x - r * 0.25f, pos.y - r * 0.25f))
-            if (snowArms[i]) {
-                rotate(time * snowRot[i], pos) {
-                    val l = r * 2.1f
-                    for (k in 0 until 3) {
-                        drawLine(
-                            Color.White.copy(alpha = 0.75f),
-                            Offset(pos.x - armCos[k] * l, pos.y - armSin[k] * l),
-                            Offset(pos.x + armCos[k] * l, pos.y + armSin[k] * l),
-                            armStroke,
-                            cap = StrokeCap.Round
-                        )
+    // снег: три слоя глубины, ветер, мягкое свечение и узорчатые крупные снежинки, сугробы
+    if (kind == SceneKind.Snow) {
+        val perLayer = intArrayOf(34, 26, 16)
+        for (layer in 0..2) {
+            val depth = (layer + 1) / 3f
+            for (i in 0 until perLayer[layer]) {
+                val id = i + layer * 300
+                val sp = 0.035f + depth * 0.095f + rnd(id, 31) * 0.035f
+                val yy = ((rnd(id, 32) + time * sp) % 1f) * (h * 1.05f) - h * 0.025f
+                val sway = sin(time * (0.5f + rnd(id, 33) * 0.8f) + rnd(id, 34) * 6.28f) * (8f + 20f * depth).dp.toPx()
+                val drift = time * w * 0.010f * depth
+                val x = ((rnd(id, 30) * w + drift) % w) + sway
+                val r = (0.7f + depth * 2.4f * (0.6f + 0.4f * rnd(id, 36))).dp.toPx()
+                val a = 0.45f + 0.5f * rnd(id, 35)
+                val pos = Offset(x, yy)
+                drawCircle(Color.White.copy(alpha = 0.10f * a), r * 2.4f, pos)
+                drawCircle(Color.White.copy(alpha = a), r, pos)
+                drawCircle(Color.White.copy(alpha = 0.55f * a), r * 0.45f, Offset(pos.x - r * 0.25f, pos.y - r * 0.25f))
+                if (layer >= 1 && r > 1.7.dp.toPx()) {
+                    val rot = time * 30f * (rnd(id, 37) - 0.5f)
+                    rotate(rot, pos) {
+                        val l = r * 2.1f
+                        for (k in 0 until 3) {
+                            val ang = k * PI.toFloat() / 3f
+                            drawLine(
+                                Color.White.copy(alpha = 0.75f),
+                                Offset(pos.x - cos(ang) * l, pos.y - sin(ang) * l),
+                                Offset(pos.x + cos(ang) * l, pos.y + sin(ang) * l),
+                                1.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
                     }
                 }
             }
         }
         // сугробы: дальний голубоватый и ближний белый
-        drawOval(snowFar, Offset(-w * 0.2f, h * 0.88f), Size(w * 0.9f, h * 0.34f))
-        drawOval(snowNear, Offset(w * 0.15f, h * 0.93f), Size(w * 1.1f, h * 0.30f))
+        drawOval(
+            Brush.verticalGradient(
+                listOf(Color(0xFFD7E4F2).copy(alpha = 0.90f), Color(0xFFB4C8DC).copy(alpha = 0.90f)),
+                startY = h * 0.88f,
+                endY = h * 1.15f
+            ),
+            Offset(-w * 0.2f, h * 0.88f),
+            Size(w * 0.9f, h * 0.34f)
+        )
+        drawOval(
+            Brush.verticalGradient(
+                listOf(Color.White.copy(alpha = 0.96f), Color(0xFFDCE8F4).copy(alpha = 0.96f)),
+                startY = h * 0.93f,
+                endY = h * 1.20f
+            ),
+            Offset(w * 0.15f, h * 0.93f),
+            Size(w * 1.1f, h * 0.30f)
+        )
         drawOval(
             Color.White.copy(alpha = 0.55f),
             Offset(w * 0.15f, h * 0.93f),
             Size(w * 1.1f, h * 0.30f),
-            style = snowRimStroke
+            style = Stroke(1.4.dp.toPx())
         )
-        for (i in 0 until sparkCount) {
-            val tw = 0.5f + 0.5f * sin(time * sparkF[i] + sparkP[i])
-            drawCircle(Color.White.copy(alpha = 0.7f * tw), dp(1.1f), Offset(sparkX[i], sparkY[i]))
+        for (i in 0 until 8) {
+            val tw = 0.5f + 0.5f * sin(time * (1.5f + rnd(i, 38)) + rnd(i, 39) * 6.28f)
+            drawCircle(
+                Color.White.copy(alpha = 0.7f * tw),
+                1.1.dp.toPx(),
+                Offset(rnd(i, 40) * w, h * (0.95f + rnd(i, 41) * 0.04f))
+            )
         }
     }
 
-    // ---------- молния (кадры со вспышкой редкие, объекты здесь не кэшируются) ----------
-    private fun DrawScope.drawLightning(flash: Float, thunderIdx: Int) {
+    // молния: свечение, основной разряд и боковая ветка
+    if (kind == SceneKind.Thunder && flash > 0f) {
         drawRect(Color.White.copy(alpha = flash * 0.35f), size = size)
         val pts = ArrayList<Offset>()
         var bx = w * (0.2f + 0.6f * rnd(thunderIdx, 40))
@@ -1704,10 +1479,10 @@ private class SceneCache(
             }
         }
         val round = { sw: Float -> Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round) }
-        drawPath(bolt, Color(0xFFB9A8FF).copy(alpha = 0.35f), style = round(dp(16f)))
-        drawPath(bolt, Color(0xFFFFF3B0).copy(alpha = 0.60f), style = round(dp(8f)))
-        drawPath(bolt, Color.White, style = round(dp(3f)))
-        drawPath(branch, Color(0xFFFFF3B0).copy(alpha = 0.55f), style = round(dp(5f)))
-        drawPath(branch, Color.White, style = round(dp(1.8f)))
+        drawPath(bolt, Color(0xFFB9A8FF).copy(alpha = 0.35f), style = round(16.dp.toPx()))
+        drawPath(bolt, Color(0xFFFFF3B0).copy(alpha = 0.60f), style = round(8.dp.toPx()))
+        drawPath(bolt, Color.White, style = round(3.dp.toPx()))
+        drawPath(branch, Color(0xFFFFF3B0).copy(alpha = 0.55f), style = round(5.dp.toPx()))
+        drawPath(branch, Color.White, style = round(1.8.dp.toPx()))
     }
 }
