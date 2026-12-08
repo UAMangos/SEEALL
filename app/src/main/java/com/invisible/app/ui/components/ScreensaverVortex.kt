@@ -384,8 +384,25 @@ fun NeonVortexLayer(
     time: () -> Float,
     modifier: Modifier = Modifier.fillMaxSize()
 ) {
-    val state = remember { VortexState() }
-    Canvas(modifier = modifier) {
-        drawVortex(time(), MusicPulse.pulse.floatValue, state)
-    }
+    val st = remember { VortexState() }
+    val ydpi = LocalDensity.current.density * 160f
+    Box(
+        modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val rad = min(w, h) * V_SIZE
+            val ys = 1f + (V_EXTRA_CM * 0.5f * ydpi / 2.54f) / rad
+            val fog = Brush.radialGradient(
+                listOf(Color(0x28103CFF), Color(0x0C081C80), Color.Transparent),
+                center = Offset(cx, cy),
+                radius = rad * 1.9f
+            )
+            st.ensureShader()
+            onDrawBehind {
+                drawVortex(st, time(), cx, cy, rad, ys, fog)
+            }
+        }
+    )
 }
