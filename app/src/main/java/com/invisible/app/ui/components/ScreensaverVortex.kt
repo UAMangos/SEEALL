@@ -385,7 +385,7 @@ fun NeonVortexLayer(
     modifier: Modifier = Modifier.fillMaxSize()
 ) {
     val st = remember { VortexState() }
-    val ydpi = LocalDensity.current.density * 160f
+    val ydpi = 420f
     Box(
         modifier.drawWithCache {
             val w = size.width
