@@ -242,6 +242,7 @@ private fun CellularContent(onArrive: () -> Unit) {
         dbm = s?.dbm,
         known = s != null,
         operator = s?.operator.orEmpty(),
+        tech = s?.tech.orEmpty(),
         color = CellAccent,
         modifier = Modifier.fillMaxWidth(),
         onArrive = onArrive
@@ -376,6 +377,7 @@ private fun SotaScene(
     dbm: Int?,
     known: Boolean,
     operator: String,
+    tech: String,
     color: Color,
     modifier: Modifier = Modifier,
     onArrive: () -> Unit
@@ -385,6 +387,13 @@ private fun SotaScene(
     val blink by inf.animateFloat(
         0f, 1f, infiniteRepeatable(tween(1600, easing = LinearEasing)), label = "blink"
     )
+    // непрерывные часы потока пакетов (около часа за круг, дальше цикл): независимы от 6-секундного цикла волны
+    val flowT by inf.animateFloat(
+        0f, 3600f, infiniteRepeatable(tween(3_600_000, easing = LinearEasing)), label = "flow"
+    )
+    val rateAnim by animateFloatAsState(netRate(tech), tween(900, easing = LinearEasing), label = "sotaRate")
+    val flowAmt by animateFloatAsState(if (known) 1f else 0f, tween(600, easing = LinearEasing), label = "sotaFlow")
+    val fs = remember { FlowState() }
     val arrive by rememberUpdatedState(onArrive)
     val measurer = rememberTextMeasurer()
     // реальный уровень сигнала (dBm) плавно ведёт цвет и плотность волн и число делений на экране телефона
@@ -417,9 +426,28 @@ private fun SotaScene(
                 val pc = buildPhoneCache(size.width, size.height, operator, measurer)
                 val tc = buildTowerCache(size.width, size.height, color)
                 val gc = SceneCache(size.width, size.height, tc)
-                onDrawBehind { drawSota(clock.value, blink, barsAnim, qAnim, color, pc, tc, gc) }
+                onDrawBehind { drawSota(clock.value, blink, barsAnim, qAnim, color, pc, tc, gc, fs, flowT, rateAnim, flowAmt) }
             }
     )
+}
+
+/** Фазы потоков пакетов данных (копятся по времени кадра, поэтому смена скорости идёт без скачков). Ничего не создаётся в кадре. */
+private class FlowState {
+    var last = -1f
+    var down = 0f    // вышка → телефон, 0..1
+    var up = 0f      // телефон → вышка, 0..1
+}
+
+/** Скорость потока пакетов по типу сети: 5G быстрее всего, 2G медленнее всего. */
+private fun netRate(tech: String): Float {
+    val t = tech.uppercase()
+    return when {
+        t.startsWith("5G") || t.contains("NR") -> 1.00f
+        t.startsWith("LTE") || t.contains("4G") -> 0.72f
+        t.contains("WCDMA") || t.contains("UMTS") || t.contains("HSPA") || t.contains("3G") || t.contains("SCDMA") -> 0.45f
+        t.contains("GSM") || t.contains("EDGE") || t.contains("GPRS") || t.contains("2G") -> 0.30f
+        else -> 0.60f
+    }
 }
 
 private fun smooth01(x: Float): Float {
@@ -941,6 +969,13 @@ private class TowerCache(
             center = Offset.Zero, radius = bw * 2.5f
         )
     }
+    // мятная подсветка конусов при хорошем сигнале (кисть в кэше, в кадре не создаётся)
+    val coneMint: Brush = Brush.radialGradient(
+        0f to Color(0xFF00E8A8).copy(alpha = 0.40f),
+        0.55f to Color(0xFF00E8A8).copy(alpha = 0.14f),
+        1f to Color.Transparent,
+        center = Offset.Zero, radius = bw * 2.5f
+    )
     // армиллярная сфера: проекции точек колец
     val arX = FloatArray(3 * (AR_SEG + 1))
     val arY = FloatArray(3 * (AR_SEG + 1))
@@ -1417,7 +1452,7 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
     drawShelter(gc, tc, blink)
 
     // ---- задние конусы секторных антенн (за фермой) ----
-    drawSectorAntennas(tc, blink, send, base + twist, false)
+    drawSectorAntennas(tc, blink, send, base + twist, false, q)
 
     // ---- задняя половина: дальние грани и опоры, затем площадки ----
     for (i in 0 until TW_N - 1) for (k in 0..3) drawFaceSeg(tc, k, i, false, color)
@@ -1437,7 +1472,7 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
     for (d in TW_DECKS) drawDeck(tc, gc, d, base, twist, 2, blink)
 
     // ---- передние конусы секторных антенн (перед фермой) ----
-    drawSectorAntennas(tc, blink, send, base + twist, true)
+    drawSectorAntennas(tc, blink, send, base + twist, true, q)
 
     // ---- цветные микро-диоды на узлах граней ----
     drawMicroLeds(tc, blink)
@@ -1588,12 +1623,15 @@ private val AR_COL = arrayOf(Color(0xFF4FE8F5), Color(0xFFFFC857), Color(0xFFFF5
  * наружу; по конусу к основанию бегут волны. Антенны вращаются вместе с вышкой. [front] — только ближняя половина
  * (после фермы), иначе дальняя (до фермы).
  */
-private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Float, headAng: Float, front: Boolean) {
+private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Float, headAng: Float, front: Boolean, q: Float) {
     val u = tc.u
     val span = tc.ground - tc.topY
     val pulse = 0.5f + 0.5f * sin(blink * 2f * TW_PI)
     val rp = tc.tw * TW_SQRT2 + 3f * u
-    val rf = tc.tw * 1.4f + tc.bw * 1.7f
+    // реальный сигнал ведёт конусы: слабый — короче, уже и тусклее; хороший — длиннее, шире и с мятным свечением
+    val qs = 0.62f + 0.38f * q
+    val spread = CONE_SPREAD * (0.70f + 0.30f * q)
+    val rf = (tc.tw * 1.4f + tc.bw * 1.7f) * qs
     val mr = rf * 1.14f
     val side = if (front) 1f else 0.62f
     for (k in 0..2) {
@@ -1604,9 +1642,9 @@ private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Flo
         val px = tc.tx + rp * sn * (1f + tc.pk * rp * c)
         val py = tc.topY + 8f * u + rp * c * TW_TILT
         val ay = py + 3f * u
-        val yFar = py + span * 0.27f
-        val aL = ang - CONE_SPREAD
-        val aR = ang + CONE_SPREAD
+        val yFar = py + span * 0.27f * qs
+        val aL = ang - spread
+        val aR = ang + spread
         val lx = tc.tx + rf * sin(aL) * (1f + tc.pk * rf * cos(aL))
         val ly = yFar + rf * cos(aL) * TW_TILT
         val rx = tc.tx + rf * sin(aR) * (1f + tc.pk * rf * cos(aR))
@@ -1630,8 +1668,12 @@ private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Flo
             q2x, q2y
         )
         path.close()
-        val a = ((0.42f + 0.30f * pulse + 0.35f * send) * side).coerceIn(0f, 1f)
-        translate(px, ay) { drawPath(path, tc.coneBrush[k], alpha = a) }
+        val a = ((0.42f + 0.30f * pulse + 0.35f * send) * (0.60f + 0.40f * q) * side).coerceIn(0f, 1f)
+        val mintA = (((q - 0.55f) / 0.45f).coerceIn(0f, 1f) * (0.50f + 0.30f * pulse + 0.25f * send) * side).coerceIn(0f, 1f)
+        translate(px, ay) {
+            drawPath(path, tc.coneBrush[k], alpha = a)
+            if (mintA > 0.01f) drawPath(path, tc.coneMint, alpha = mintA)
+        }
         // волны бегут от антенны к краю конуса
         for (j in 0..2) {
             val f = (blink + j / 3f) % 1f
@@ -2313,7 +2355,11 @@ private fun DrawScope.drawSota(
     color: Color,
     pc: PhoneCache,
     tc: TowerCache,
-    gc: SceneCache
+    gc: SceneCache,
+    fs: FlowState,
+    flowT: Float,
+    rate: Float,
+    flowAmt: Float
 ) {
     // t: 0..1 — импульс передачи, дальше (до 2) — пауза; волна и вспышка в паузе уже погасли
     val t = ms / SOTA_PULSE_MS
@@ -2348,6 +2394,13 @@ private fun DrawScope.drawSota(
         t < 0.58f -> (t - 0.50f) / 0.08f
         else -> exp(-(t - 0.58f) * 5.5f)
     }.coerceIn(0f, 1f)
+
+    // ---- потоки пакетов данных: скорость по типу сети и силе сигнала, фазы копятся по времени кадра ----
+    val dtF = if (fs.last < 0f) 0f else (flowT - fs.last).coerceIn(0f, 0.05f)
+    fs.last = flowT
+    val flowSpeed = 0.75f * rate * (0.45f + 0.55f * q)      // проходов луча в секунду
+    fs.down = (fs.down + dtF * flowSpeed) % 1f
+    fs.up = (fs.up + dtF * flowSpeed * 0.85f) % 1f
 
     // ---- перспективная радарная сетка земли под фундаментом (слабый сигнал — тусклее) ----
     drawPath(gc.gridPath, gc.gridBrush, alpha = 0.55f + 0.45f * q, style = gc.stGrid)
@@ -2395,6 +2448,36 @@ private fun DrawScope.drawSota(
     val dy = target.y - emitter.y
     val dist = sqrt(dx * dx + dy * dy)
     val angleDeg = atan2(dy, dx) * 180f / pi
+
+
+    // ---- ПОТОК ПАКЕТОВ ВНИЗ (вышка → телефон): светящиеся «бусины» бегут по лучу непрерывно; слабый сигнал — их мало и они тусклые ----
+    if (flowAmt > 0.01f) {
+        val nD = (1.5f + 5.5f * q * (0.6f + 0.4f * rate)) * flowAmt
+        val ux = dx / dist
+        val uy = dy / dist
+        for (i in 0 until 8) {
+            val wk = (nD - i).coerceIn(0f, 1f)
+            if (wk <= 0f) break
+            val pos = (fs.down + i / 8f) % 1f
+            val env = sin(pos * pi)
+            val wob = sin(pos * 2f * pi + i * 1.7f) * 1.6f * u
+            for (tl in 0..2) {
+                val pp = (pos - tl * 0.022f).coerceAtLeast(0f)
+                val e2 = sin(pp * pi) * wk * (1f - tl * 0.32f)
+                val cx0 = emitter.x + dx * pp - uy * wob
+                val cy0 = emitter.y + dy * pp + ux * wob
+                if (tl == 0) {
+                    drawCircle(glowC.copy(alpha = 0.30f * e2), 4.6f * u, Offset(cx0, cy0))
+                    drawCircle(coreC.copy(alpha = (0.55f + 0.40f * q) * e2), 1.7f * u, Offset(cx0, cy0))
+                } else {
+                    drawCircle(glowC.copy(alpha = 0.34f * e2), (1.5f - 0.3f * tl) * u, Offset(cx0, cy0))
+                }
+            }
+            if (env > 0.85f) {
+                drawCircle(Color.White.copy(alpha = 0.55f * wk), 0.8f * u, Offset(emitter.x + dx * pos - uy * wob, emitter.y + dy * pos + ux * wob))
+            }
+        }
+    }
 
     // круговое кольцо в момент отправки
     if (t < 0.30f) {
@@ -2494,6 +2577,34 @@ private fun DrawScope.drawSota(
     }
     // передние дуги волн приёма (поверх корпуса)
     translate(px, py) { drawRecvRings(pc, t, true, glowC, coreC, q) }
+
+
+    // ---- ПОТОК ПАКЕТОВ ВВЕРХ (телефон → вышка): мятные «бусины» идут по линии ответа, их меньше, чем вниз ----
+    if (flowAmt > 0.01f) {
+        val uc = Color(0xFF00FF9D)
+        val uro = Offset(px - pw * 0.18f, py - ph * 0.30f)
+        val uaim = Offset(tx + bw * 1.1f, topY + (ground - topY) * 0.32f)
+        val udx = uaim.x - uro.x
+        val udy = uaim.y - uro.y
+        val nU = (1f + 3.5f * q * (0.6f + 0.4f * rate)) * flowAmt
+        for (i in 0 until 5) {
+            val wk = (nU - i).coerceIn(0f, 1f)
+            if (wk <= 0f) break
+            val pos = (fs.up + i / 5f) % 1f
+            for (tl in 0..2) {
+                val pp = (pos - tl * 0.025f).coerceAtLeast(0f)
+                val e2 = sin(pp * pi) * wk * (1f - tl * 0.32f)
+                val cx0 = uro.x + udx * pp
+                val cy0 = uro.y + udy * pp
+                if (tl == 0) {
+                    drawCircle(uc.copy(alpha = 0.28f * e2), 4.2f * u, Offset(cx0, cy0))
+                    drawCircle(Color.White.copy(alpha = (0.50f + 0.40f * q) * e2), 1.5f * u, Offset(cx0, cy0))
+                } else {
+                    drawCircle(uc.copy(alpha = 0.34f * e2), (1.4f - 0.3f * tl) * u, Offset(cx0, cy0))
+                }
+            }
+        }
+    }
 
     // ================= ОТВЕТНЫЙ ИМПУЛЬС ТЕЛЕФОНА → ЭФИР =================
     if (rm in 0f..1f) {
