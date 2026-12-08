@@ -882,12 +882,6 @@ private const val TW_PI = 3.1415927f
 private const val TW_SQRT2 = 1.4142135f
 private const val TW_2PI_3 = 2.0943952f
 
-private const val HZ_RINGS = 3            // кольца неоновой дымки
-private val HZ_CENTER = floatArrayOf(0.72f, 0.46f, 0.20f)   // 3 уровня колец: низ, середина, верх
-private const val HZ_AMP = 0.16f
-private const val HZ_RAMP = 13              // ступени цвета дымки по высоте
-private const val HZ_N = 88               // облачков в кольце
-private const val HZ_RISE_MS = 3000f      // полный цикл вверх-вниз; 6000 / 3000 — целое число, цикл без шва
 
 /** Индексы отметок, на которых стоят технологические площадки (балконы). */
 private val TW_DECKS = intArrayOf(3, 5)
@@ -1407,9 +1401,6 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
     // ---- контейнер базовой станции и кабель-мост, входящий в основание вышки ----
     drawShelter(gc, tc, blink)
 
-    // ---- задние дуги колец неоновой дымки (за фермой) ----
-    drawHazeRings(tc, gc, ms, q, false)
-
     // ---- задняя половина: дальние грани и опоры, затем площадки ----
     for (i in 0 until TW_N - 1) for (k in 0..3) drawFaceSeg(tc, k, i, false, color)
     for (i in 0 until TW_N - 1) for (k in 0..3) drawLegSeg(tc, k, i, false)
@@ -1426,9 +1417,6 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
     for (i in 0 until TW_N - 1) for (k in 0..3) drawFaceSeg(tc, k, i, true, color)
     for (i in 0 until TW_N - 1) for (k in 0..3) drawLegSeg(tc, k, i, true)
     for (d in TW_DECKS) drawDeck(tc, gc, d, base, twist, 2, blink)
-
-    // ---- передние дуги колец неоновой дымки (перед фермой) ----
-    drawHazeRings(tc, gc, ms, q, true)
 
     // ---- цветные микро-диоды на узлах граней ----
     drawMicroLeds(tc, blink)
@@ -1549,73 +1537,6 @@ private fun DrawScope.drawMicroLeds(tc: TowerCache, blink: Float) {
             val y = tc.py[idx]
             drawCircle(col.copy(alpha = 0.22f * b * vis), 1.7f * u, Offset(x, y))
             drawCircle(col.copy(alpha = (0.55f + 0.45f * b) * vis), 0.6f * u, Offset(x, y))
-        }
-    }
-}
-
-/**
- * Три мягких кольца неоновой дымки вокруг вышки. Каждое — венок из размытых радиальных «облачков»
- * (без чёткой линии): вращается вокруг оси и по синусоиде плавно поднимается по конусу к вершине
- * (сужаясь), достигнув верхней точки — так же плавно опускается к основанию. Цвет по высоте: золото →
- * бирюза → маджента. Периоды кратны циклу 6 с — без шва при перезапуске. [front] — только ближняя
- * половина (перед фермой), иначе только дальняя (за фермой). Яркость ведёт реальный уровень сигнала [q].
- */
-private fun DrawScope.drawHazeRings(tc: TowerCache, gc: SceneCache, ms: Float, q: Float, front: Boolean) {
-    val u = tc.u
-    val span = tc.ground - tc.topY
-    // передача сигнала — полная яркость (альфа ~0.40), в паузе ~0.16: кольца не замирают
-    val k = 0.40f + 0.60f * smooth01(ms / 400f) * (1f - smooth01((ms - 2800f) / 500f))
-    val gain = k * (0.78f + 0.22f * q)
-    val cyc = ms / SOTA_PERIOD_MS * (2f * TW_PI)
-    val rot = cyc * 2f                       // два оборота за цикл
-    val rise = ms / HZ_RISE_MS * (2f * TW_PI)
-    val sideMul = if (front) 1.9f else 0.70f   // передняя дуга ярче, но без выгорания в белый
-    val step = 2f * TW_PI / HZ_N
-    // высоты колец и цвет: верх — розовый, середина — синий, низ — зелёный; при сближении соседей цвета сдвигаются
-    for (r in 0 until HZ_RINGS) gc.hzF[r] = HZ_CENTER[r] - HZ_AMP * sin(rise + r * 2.1f)
-    for (r in 0 until HZ_RINGS) {
-        val base = 1f - r / (HZ_RINGS - 1f)      // r = 0 — нижнее кольцо (1), верхнее — 0
-        var pos = base
-        for (o in 0 until HZ_RINGS) {
-            if (o == r || abs(o - r) != 1) continue
-            val d = abs(gc.hzF[r] - gc.hzF[o])
-            val closeness = 1f - smooth01(d / 0.13f)
-            pos += ((1f - o / (HZ_RINGS - 1f)) - base) * 0.5f * closeness
-        }
-        gc.hzPos[r] = pos.coerceIn(0f, 1f)
-    }
-    for (r in 0 until HZ_RINGS) {
-        // у каждого кольца свой ярус (золото снизу, бирюза в середине, маджента сверху) и плавный
-        // синусоидальный ход вверх по конусу и обратно вниз — без обрыва, периоды кратны циклу 6 с
-        val f = gc.hzF[r]   // 1 — основание, 0 — вершина
-        val y = tc.topY + span * f
-        val rr0 = size.width * (0.070f + 0.098f * f)           // сужение к вершине
-        val pr = rr0 * 0.19f
-        val brush = gc.hazeBrush[(gc.hzPos[r] * (HZ_RAMP - 1) + 0.5f).toInt().coerceIn(0, HZ_RAMP - 1)]
-        val sc = pr / (10f * u)
-        val sc2 = sc * 1.9f
-        for (j in 0 until HZ_N) {
-            val th = rot + r * 2.1f + j * step
-            val c = cos(th)
-            if ((c >= 0f) != front) continue
-            val jit = gc.hzJ[r * HZ_N + j]
-            val wob = sin(cyc * 3f + jit * 6.2831855f)
-            val rr = rr0 * (1f + 0.12f * (jit - 0.5f) + 0.05f * wob)
-            val z = rr * c
-            val x = tc.tx + rr * sin(th) * (1f + tc.pk * z)
-            val yy = y + z * TW_TILT
-            val depth = if (front) 0.80f + 0.20f * c else 0.75f
-            val a = (0.40f * gain * sideMul * depth * (0.65f + 0.7f * jit + 0.12f * wob)).coerceIn(0f, 1f)
-            translate(x, yy) {
-                scale(sc, Offset.Zero) {
-                    drawCircle(brush, 10f * u, Offset.Zero, alpha = a, blendMode = BlendMode.Plus)
-                }
-                if (front || (j and 1) == 0) {
-                    scale(sc2, Offset.Zero) {
-                        drawCircle(brush, 10f * u, Offset.Zero, alpha = a * 0.30f, blendMode = BlendMode.Plus)
-                    }
-                }
-            }
         }
     }
 }
@@ -1954,10 +1875,6 @@ private class SceneCache(w: Float, h: Float, tc: TowerCache) {
 
     // кисти и штрихи, которые раньше создавались в кадре
     val rubyGlow: Brush
-    val hazeBrush: Array<Brush>
-    val hzJ = FloatArray(HZ_RINGS * HZ_N)
-    val hzF = FloatArray(HZ_RINGS)      // текущая высота кольца 0..1 (1 — основание)
-    val hzPos = FloatArray(HZ_RINGS)    // положение цвета кольца на шкале розовый → синий → зелёный
     val tipGlow: Brush
     val packetWhite: Brush
     val replyHead: Brush
@@ -2128,26 +2045,6 @@ private class SceneCache(w: Float, h: Float, tc: TowerCache) {
         // ---- кисти и штрихи, вынесенные из кадра ----
         val rc = Color(0xFF00FF9D)
         rubyGlow = Brush.radialGradient(listOf(RubyLamp, Color.Transparent), center = Offset.Zero, radius = 7f * u)
-        // палитра дымки по высоте: золотисто-янтарный → бирюзово-циановый → неоново-розовый; края мягко тают в ноль
-        // шкала дымки: розовый (0) → синий (0.5) → салатово-зелёный (1); при встрече колец цвет смещается по ней
-        val hzPink = Color(0xFFFF4FB8)
-        val hzBlue = Color(0xFF2F7BFF)
-        val hzLime = Color(0xFF5CFF6A)
-        hazeBrush = Array(HZ_RAMP) { n ->
-            val fr = n / (HZ_RAMP - 1f)
-            val c = if (fr < 0.5f) lerp(hzPink, hzBlue, fr * 2f) else lerp(hzBlue, hzLime, (fr - 0.5f) * 2f)
-            Brush.radialGradient(
-                0f to c.copy(alpha = 0.85f),
-                0.38f to c.copy(alpha = 0.42f),
-                0.72f to c.copy(alpha = 0.13f),
-                1f to Color.Transparent,
-                center = Offset.Zero, radius = 10f * u
-            )
-        }
-        for (n in hzJ.indices) {
-            val v = sin(n * 12.9898f + 78.233f) * 43758.547f
-            hzJ[n] = abs(v - v.toInt())
-        }
         tipGlow = Brush.radialGradient(listOf(Color(0xFFBFF6FF), Color.Transparent), center = Offset.Zero, radius = 6f * u)
         packetWhite = Brush.radialGradient(
             listOf(Color.White.copy(alpha = 0.95f), Color.Transparent), center = Offset.Zero, radius = 12f * u
