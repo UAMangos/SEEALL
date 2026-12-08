@@ -883,9 +883,9 @@ private const val TW_SQRT2 = 1.4142135f
 private const val TW_2PI_3 = 2.0943952f
 
 private const val HZ_RINGS = 3            // кольца неоновой дымки
-private val HZ_CENTER = floatArrayOf(0.70f, 0.45f, 0.20f)   // 3 уровня колец: низ, середина, верх
-private const val HZ_AMP = 0.10f
-private const val HZ_RAMP = 3              // ступени цвета дымки по высоте
+private val HZ_CENTER = floatArrayOf(0.72f, 0.46f, 0.20f)   // 3 уровня колец: низ, середина, верх
+private const val HZ_AMP = 0.16f
+private const val HZ_RAMP = 13              // ступени цвета дымки по высоте
 private const val HZ_N = 88               // облачков в кольце
 private const val HZ_RISE_MS = 3000f      // полный цикл вверх-вниз; 6000 / 3000 — целое число, цикл без шва
 
@@ -1571,14 +1571,27 @@ private fun DrawScope.drawHazeRings(tc: TowerCache, gc: SceneCache, ms: Float, q
     val rise = ms / HZ_RISE_MS * (2f * TW_PI)
     val sideMul = if (front) 1.9f else 0.70f   // передняя дуга ярче, но без выгорания в белый
     val step = 2f * TW_PI / HZ_N
+    // высоты колец и цвет: верх — розовый, середина — синий, низ — зелёный; при сближении соседей цвета сдвигаются
+    for (r in 0 until HZ_RINGS) gc.hzF[r] = HZ_CENTER[r] - HZ_AMP * sin(rise + r * 2.1f)
+    for (r in 0 until HZ_RINGS) {
+        val base = 1f - r / (HZ_RINGS - 1f)      // r = 0 — нижнее кольцо (1), верхнее — 0
+        var pos = base
+        for (o in 0 until HZ_RINGS) {
+            if (o == r || abs(o - r) != 1) continue
+            val d = abs(gc.hzF[r] - gc.hzF[o])
+            val closeness = 1f - smooth01(d / 0.13f)
+            pos += ((1f - o / (HZ_RINGS - 1f)) - base) * 0.5f * closeness
+        }
+        gc.hzPos[r] = pos.coerceIn(0f, 1f)
+    }
     for (r in 0 until HZ_RINGS) {
         // у каждого кольца свой ярус (золото снизу, бирюза в середине, маджента сверху) и плавный
         // синусоидальный ход вверх по конусу и обратно вниз — без обрыва, периоды кратны циклу 6 с
-        val f = HZ_CENTER[r] - HZ_AMP * sin(rise + r * 2.1f)   // 1 — основание, 0 — вершина
+        val f = gc.hzF[r]   // 1 — основание, 0 — вершина
         val y = tc.topY + span * f
         val rr0 = size.width * (0.070f + 0.098f * f)           // сужение к вершине
-        val pr = rr0 * 0.17f
-        val brush = gc.hazeBrush[r]   // цвет яруса: золото → лайм → циан → электрик → маджента
+        val pr = rr0 * 0.19f
+        val brush = gc.hazeBrush[(gc.hzPos[r] * (HZ_RAMP - 1) + 0.5f).toInt().coerceIn(0, HZ_RAMP - 1)]
         val sc = pr / (10f * u)
         val sc2 = sc * 1.9f
         for (j in 0 until HZ_N) {
@@ -1943,6 +1956,8 @@ private class SceneCache(w: Float, h: Float, tc: TowerCache) {
     val rubyGlow: Brush
     val hazeBrush: Array<Brush>
     val hzJ = FloatArray(HZ_RINGS * HZ_N)
+    val hzF = FloatArray(HZ_RINGS)      // текущая высота кольца 0..1 (1 — основание)
+    val hzPos = FloatArray(HZ_RINGS)    // положение цвета кольца на шкале розовый → синий → зелёный
     val tipGlow: Brush
     val packetWhite: Brush
     val replyHead: Brush
@@ -2114,15 +2129,17 @@ private class SceneCache(w: Float, h: Float, tc: TowerCache) {
         val rc = Color(0xFF00FF9D)
         rubyGlow = Brush.radialGradient(listOf(RubyLamp, Color.Transparent), center = Offset.Zero, radius = 7f * u)
         // палитра дымки по высоте: золотисто-янтарный → бирюзово-циановый → неоново-розовый; края мягко тают в ноль
-        val hzCols = arrayOf(
-            Color(0xFF16E6F0), Color(0xFF2F6BFF), Color(0xFFFF2FB8)
-        )
+        // шкала дымки: розовый (0) → синий (0.5) → салатово-зелёный (1); при встрече колец цвет смещается по ней
+        val hzPink = Color(0xFFFF4FB8)
+        val hzBlue = Color(0xFF2F7BFF)
+        val hzLime = Color(0xFF5CFF6A)
         hazeBrush = Array(HZ_RAMP) { n ->
-            val c = hzCols[n]
+            val fr = n / (HZ_RAMP - 1f)
+            val c = if (fr < 0.5f) lerp(hzPink, hzBlue, fr * 2f) else lerp(hzBlue, hzLime, (fr - 0.5f) * 2f)
             Brush.radialGradient(
-                0f to c.copy(alpha = 0.90f),
-                0.40f to c.copy(alpha = 0.42f),
-                0.75f to c.copy(alpha = 0.10f),
+                0f to c.copy(alpha = 0.85f),
+                0.38f to c.copy(alpha = 0.42f),
+                0.72f to c.copy(alpha = 0.13f),
                 1f to Color.Transparent,
                 center = Offset.Zero, radius = 10f * u
             )
