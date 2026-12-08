@@ -175,6 +175,13 @@ float silk(float3 n, float sc, float seed) {
     return 0.5 + 0.25 * sin(q.x * 1.3 + q.y * 0.9 + sin(q.z * 1.7)) + 0.25 * sin(q.y * 1.9 - q.z * 1.1 + sin(q.x * 2.3));
 }
 
+// поворот 2D-вектора на угол a (нужен ribbonField: объявлен до него, AGSL не допускает вызов функции раньше её объявления)
+float2 rot2(float2 v, float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return float2(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+
 // Три поля «листов»: domain warping из двух октав. qo — искажённые координаты потока (в них живут зёрна).
 float3 ribbonField(float3 n, float t, out float3 qo) {
     float3 q = n * 1.45;
@@ -185,9 +192,12 @@ float3 ribbonField(float3 n, float t, out float3 qo) {
     float3 qa = q;
     float3 qb = q;
     float3 qc = q;
-    qa.xy = rot2(q.xy, t * 0.10);
-    qb.yz = rot2(q.yz, -t * 0.075);
-    qc.zx = rot2(q.zx, t * 0.055);
+    float2 ra2 = rot2(q.xy, t * 0.10);
+    float2 rb2 = rot2(q.yz, -t * 0.075);
+    float2 rc2 = rot2(q.zx, t * 0.055);
+    qa = float3(ra2.x, ra2.y, q.z);
+    qb = float3(q.x, rb2.x, rb2.y);
+    qc = float3(rc2.y, q.y, rc2.x);
     return float3(
         sin(qa.x * 1.6 + qa.y * 1.0 + qa.z * 0.7 + t * 0.14),
         sin(qb.y * 1.8 - qb.z * 1.2 + qb.x * 1.0 - t * 0.11 + 1.0),
@@ -243,11 +253,6 @@ float gField(float3 x, float t, float off) {
     float b = sin(dot(x, float3(-1.0, 1.2, 0.7)) + 0.9 * sin(dot(x, float3(1.2, -0.6, 1.3)) - t * 0.17 - off) - t * 0.09 + off * 0.9);
     return smoothstep(0.18, 0.82, 0.5 + 0.5 * (0.6 * a + 0.4 * b));
 }
-float2 rot2(float2 v, float a) {
-    float c = cos(a);
-    float s = sin(a);
-    return float2(c * v.x - s * v.y, s * v.x + c * v.y);
-}
 
 float3 rotY(float3 v) {
     return float3(v.x * iRot.x + v.z * iRot.y, v.y, -v.x * iRot.y + v.z * iRot.x);
@@ -264,7 +269,7 @@ float3 shades(float3 x, float t) {
 // Один слой объёма (передняя или задняя половина шара): 7 шагов луча вглубь.
 // Возвращает свет (цвет * плотность * длина шага); dens — накопленная плотность, qc — центр облака в координатах потока.
 float3 layerMarch(float2 xy, float z0, float z1, float sgn, float jit, float t, float3 shd, float nmk,
-                  out float dens, out float3 qc, out float3 hot, out float aura, out float white) {
+                  out float dens, out float3 qc, out float3 hot, out float aura, out float whiteOut) {
     float3 acc = float3(0.0);
     float3 hotS = float3(0.0);
     float auraS = 0.0;
@@ -328,7 +333,7 @@ float3 layerMarch(float2 xy, float z0, float z1, float sgn, float jit, float t, 
     dens = dsum;
     hot = hotS;
     aura = auraS;
-    white = whS;
+    whiteOut = whS;
     qc = qs / max(dsum, 0.0001);
     return acc;
 }
