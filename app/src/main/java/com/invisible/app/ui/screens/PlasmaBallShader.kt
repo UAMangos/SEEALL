@@ -55,6 +55,9 @@ import kotlin.math.sin
  * течения дрейфуют в 3D-объёме (flows), окутывают шар дымкой с той же звёздной пылью, вспыхивают тёплым пересветом на складках и у края
  * и растворяются в синей плазме. Ободок слабее (RIM_K = 0.55), пушистый и неровный: светится там, где подходят складки и течения.
  * Верхний правый парус сильнее и выходит дальше (SAIL_K).
+ *
+ * v8: цветные течения стали уже и реже (синяя плазма снова главная), цвета смягчены до «пыльного неона»; пыль снаружи (парус, корона, искры)
+ * считается функцией glitO без ровной решётки: ячейки повёрнуты, поле искажено, зёрна разбросаны.
  * Ручки: HOT_K, AURA_K, RIM_K, WARM_K, SAIL_K в начале шейдера.
  *
  * Все вычисления во float (время растёт без предела, хэши зёрен требуют точности). Без текстур; на uniform уходит 4 вызова за кадр.
@@ -82,8 +85,8 @@ const float SAIL_K = 1.0;   // сила верхнего правого пару
 
 const float3 cHot = float3(0.30, 0.94, 1.0);    // ледяной циан #00F0FF с лёгким белым, только на гребнях
 const float3 cAura = float3(0.0, 0.28, 1.0);    // глубокая синяя аура складок
-const float3 cMg = float3(1.0, 0.0, 0.667);     // малиново-пурпурное течение #FF00AA
-const float3 cRb = float3(1.0, 0.165, 0.294);   // рубиново-красное течение #FF2A4B
+const float3 cMg = float3(0.92, 0.17, 0.76);    // пыльный неон: малиново-пурпурное течение (от #FF00AA, смягчено)
+const float3 cRb = float3(0.95, 0.22, 0.36);    // пыльный неон: рубиново-красное течение (от #FF2A4B, смягчено)
 const float3 cWarm = float3(1.0, 0.62, 0.50);   // тёплый пересвет
 const float3 cB = float3(0.0, 0.267, 1.0);      // синий шлейф #0044FF
 const float3 cC = float3(0.0, 0.898, 1.0);      // ледяной циан #00E5FF
@@ -117,6 +120,20 @@ float glit(float3 n, float sc, float dens, float t, float seed) {
     return on * (1.0 - smoothstep(0.10, 0.44, length(f - j))) * (0.45 + 0.55 * tw);
 }
 
+// Пыль снаружи шара (парус, корона, искры): 2D-ячейки с поворотом и плавным искажением решётки и сильным разбросом зёрен,
+// поэтому ровных рядов («пиксельной решётки») нет даже там, где пыль плотная.
+float glitO(float2 p2, float sc, float dens, float t, float seed) {
+    float2 q = float2(p2.x * 0.866 - p2.y * 0.5, p2.x * 0.5 + p2.y * 0.866) * sc;
+    q += 0.75 * sin(q.yx * 0.31 + seed) + seed * 7.31;
+    float2 c = floor(q);
+    float2 f = fract(q) - 0.5;
+    float on = step(hash13(float3(c, seed)), dens);
+    float2 j = (float2(hash13(float3(c, seed + 3.7)), hash13(float3(c, seed + 8.3))) - 0.5) * 0.85;
+    float h2 = hash13(float3(c, seed + 21.9));
+    float tw = 0.50 + 0.50 * sin(t * (1.2 + 3.2 * h2) + h2 * 60.0);
+    return on * (1.0 - smoothstep(0.10, 0.40, length(f - j))) * (0.45 + 0.55 * tw);
+}
+
 // Три поля «листов»: domain warping из двух октав. qo — искажённые координаты потока (в них живут зёрна).
 float3 ribbonField(float3 n, float t, out float3 qo) {
     float3 q = n * 1.45;
@@ -144,8 +161,8 @@ float2 flows(float3 x, float t) {
     float3 w = x * 1.15 + 0.55 * sin(x.yzx * 1.4 + float3(t * 0.07, -t * 0.06, t * 0.05));
     float a = 0.5 + 0.5 * sin(w.x * 1.9 + w.y * 1.2 - w.z * 0.8 + t * 0.08);
     float b = 0.5 + 0.5 * sin(w.y * 1.7 - w.x * 1.1 + w.z * 1.3 - t * 0.065 + 2.0);
-    float fM = smoothstep(0.50, 0.92, a);
-    float fR = smoothstep(0.55, 0.94, b) * (1.0 - 0.6 * fM);
+    float fM = smoothstep(0.78, 0.99, a);
+    float fR = smoothstep(0.84, 0.99, b) * (1.0 - 0.6 * fM);
     return float2(fM, fR) * WARM_K;
 }
 
@@ -202,12 +219,12 @@ float3 layerMarch(float2 xy, float z0, float z1, float sgn, float jit, float t, 
         float ep = (rho - 0.985) / 0.07;
         float edgeP = exp(-ep * ep);
 
-        float d = env * (eS * 1.6 + tS * 0.70 + 0.035 + fW * 0.45) + skin * (1.0 + fW * 0.8);
+        float d = env * (eS * 1.6 + tS * 0.70 + 0.035 + fW * 0.25) + skin * (1.0 + fW * 0.5);
         // тело шлейфов: глубокий электрик-синий #0044FF, циан только в коже у края
         float3 col = env * ((e.x + e.y + e.z) * mix(cB * 1.5, cE, 0.10) * 2.6 + tS * 0.70 * cB + 0.035 * cB)
                    + skin * mix(cB * 1.4, cC, 0.30);
-        col += env * warmC * (1.0 + 3.2 * eS + 2.0 * edgeP) * 0.9
-             + skin * warmC * 2.2
+        col += env * warmC * (0.8 + 3.0 * eS + 2.0 * edgeP) * 0.55
+             + skin * warmC * 1.3
              + env * cWarm * (fW * (e3S * 4.0 + edgeP * 0.4));
 
         acc += col * dz;
@@ -357,10 +374,10 @@ half4 main(float2 fc) {
         float reach = 0.12 + 0.50 * wa * SAIL_K + 0.05 * sin(th * 6.0 + t * 0.35);
         float pd = wa * min(SAIL_K, 1.3) * (1.0 - smoothstep(reach * 0.30, reach, ro)) * smoothstep(0.0, 0.05, ro) * (0.75 + 0.25 * sin(ro * 11.0 + th * 4.0 - t * 0.50));
         float dd = clamp(max(pd, coronaD), 0.0, 1.0);
-        float gp = glit(float3(p + float2(0.03 * sin(t * 0.23), 0.03 * cos(t * 0.19)), 0.37), 190.0, dd * 0.92, t, 5.0);
+        float gp = glitO(p + float2(0.03 * sin(t * 0.23), 0.03 * cos(t * 0.19)), 170.0, dd * 0.70, t, 5.0);
         float3 plumeCol = mix(cB, cC, 0.30 + 0.40 * pd);
         plumeCol = mix(plumeCol, warmCol, warmE * 0.5 * (1.0 - wa) * exp(-ro * 8.0));
-        float3 plume = plumeCol * (dd * 0.22 * gain) + mix(plumeCol, cWB, 0.25) * (gp * 1.25 * gain);
+        float3 plume = plumeCol * (dd * 0.26 * gain) + mix(plumeCol, cWB, 0.25) * (gp * 1.35 * gain);
 
         // ровное голубое гало (размытое) и ледяная корона на 11–12 часах
         float3 halo = mix(cB, cC, 0.35) * (exp(-ro * 12.0) * 0.12 * gain) + cE * (exp(-ro * 14.0) * wtop * 0.50 * gain);
@@ -368,7 +385,7 @@ half4 main(float2 fc) {
         // цветные течения снаружи: дымка и тёплый пересвет у края там, где течение выходит к поверхности, плюс искры
         float3 hdrOut = (warmCol * (exp(-ro * 9.0) * 0.45 + exp(-ro * 18.0) * 0.35) * warmE * (0.5 + 0.8 * foldE)
                 + cWarm * (exp(-ro * 30.0) * warmE * foldE * 0.60)) * fk;
-        float fo = glit(float3(p + float2(0.02 * sin(t * 0.3), 0.02 * cos(t * 0.27)), 0.91), 170.0, clamp(warmE * exp(-ro * 5.0) * 1.2, 0.0, 1.0), t * 1.5, 7.0);
+        float fo = glitO(p + float2(0.02 * sin(t * 0.3), 0.02 * cos(t * 0.27)), 150.0, clamp(warmE * exp(-ro * 5.0) * 0.9, 0.0, 0.8), t * 1.5, 7.0);
         hdrOut += mix(cRb, cWarm, 0.35) * (fo * 1.1 * fk);
 
         float dnO = ro * 464.0;
