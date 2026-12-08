@@ -49,6 +49,7 @@ private const val VHIDE_MS = 3000L             // через сколько кн
 private const val WAVE_SPEED = 2.3f            // скорость бега складок (рад/с)
 private const val V_SIZE = 0.45f               // радиус сферы в долях ширины экрана (было 0.36; 0.45 -> диаметр ~90% ширины)
 private const val V_EXTRA_CM = 1.0f              // на сколько сантиметров вихрь выше круга (всего; по половине сверху и снизу)
+private const val SPLASH_DIM = 0.16f               // лёгкое затемнение фона под вихрем на экране загрузки (0 — выключить)
 private const val V_REACH = 1.6f               // шейдер рисуется только в квадрате ±1,6 радиуса вокруг сферы (дальше он прозрачен)
 
 /**
@@ -125,6 +126,7 @@ half4 main(float2 fc) {
     float mask = smoothstep(0.0, 0.32, zr);
 
     half3 col = half3(0.0);
+    half bodyA = half(0.0);   // непрозрачность тела сферы (для прозрачного фона под вихрем)
     if (r < 1.0) {
         float3 v = float3(p1.x, p1.y, zr);
         float3 o = normalize(iM0 * v.x + iM1 * v.y + iM2 * v.z);
@@ -184,6 +186,7 @@ half4 main(float2 fc) {
         half fres = half((1.0 - zr) * (1.0 - zr) * (1.0 - zr));
         c = mix(c, c * half(0.55) + half3(0.05, 0.13, 0.50) * fres, half(1.0 - smoothstep(0.0, 0.55, zr)) * half(0.6));
         col = c * half(mask);
+        bodyA = half(mask);
     }
 
     // расфокусированное боке-свечение за краем: цвет по экрану, быстро затухает
@@ -201,7 +204,11 @@ half4 main(float2 fc) {
     // дизеринг ±0.5/255: убирает ступеньки 8-бит градиента, как зерно не виден (поставь 0.0 чтобы отключить)
     float dn = fract(52.9829189 * fract(dot(fc, float2(0.06711056, 0.00583715)))) - 0.5;
     rgb = clamp(rgb + half3(half(dn * (1.0 / 255.0))) * fade, half3(0.0), half3(1.0));
-    return half4(rgb, 1.0);
+    // альфа: тело сферы непрозрачно, свечение и боке «аддитивны» (альфа = max канала, цвет премультиплицирован);
+    // раньше возвращалась альфа 1.0, и вне сферы рисовался сплошной чёрный овал (на чёрном фоне заставки не виден)
+    half al = clamp(max(bodyA * fade, max(rgb.r, max(rgb.g, rgb.b))), half(0.0), half(1.0));
+    rgb = min(rgb, half3(al));
+    return half4(rgb, al);
 }
 """
 
@@ -339,8 +346,8 @@ fun NeonVortexSplashLayer(time: () -> Float, modifier: Modifier = Modifier) {
                 val rad = min(w * V_SIZE, h * 0.36f / ys)
                 val dimR = rad * 2.1f
                 val dim = Brush.radialGradient(
-                    0f to Color.Black.copy(alpha = 0.50f),
-                    0.55f to Color.Black.copy(alpha = 0.32f),
+                    0f to Color.Black.copy(alpha = SPLASH_DIM),
+                    0.55f to Color.Black.copy(alpha = SPLASH_DIM * 0.55f),
                     1f to Color.Transparent,
                     center = Offset(cx, cy),
                     radius = dimR
