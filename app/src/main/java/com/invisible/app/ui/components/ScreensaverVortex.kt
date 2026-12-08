@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -313,7 +314,49 @@ fun NeonVortexScreensaver(onExit: () -> Unit) {
     }
 }
 
-private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float, rad: Float, ys: Float, fog: Brush) {
+/**
+ * Неоновый 3D-вихрь как центральный элемент экрана загрузки: без кнопки «Выход», без BackHandler, без касаний и музыки.
+ * Масштаб и вытягивание считаются от пропорций экрана: в портрете вихрь шире и слегка вытянут по высоте, в альбоме —
+ * круглый и вписан по высоте. Под ним лежит мягкое затемнение (кэшированная кисть), приглушающее свечение фона,
+ * чтобы ленты читались контрастно. [time] читается только на этапе рисования: рекомпозиций нет.
+ */
+@Composable
+fun NeonVortexSplashLayer(time: () -> Float, modifier: Modifier = Modifier) {
+    val st = remember { VortexState() }
+    Box(
+        modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val portrait = h >= w
+                val aspect = h / w
+                // вытягивание по высоте растёт с «длиной» экрана и затухает к квадрату/альбому
+                val ys = 1f + ((aspect - 1f) * 0.22f).coerceIn(0f, 0.32f)
+                val cx = w * 0.5f
+                val cy = h * (if (portrait) 0.42f else 0.46f)
+                // радиус: по ширине, но так, чтобы вытянутая сфера целиком помещалась по высоте
+                val rad = min(w * V_SIZE, h * 0.36f / ys)
+                val dimR = rad * 2.1f
+                val dim = Brush.radialGradient(
+                    0f to Color.Black.copy(alpha = 0.50f),
+                    0.55f to Color.Black.copy(alpha = 0.32f),
+                    1f to Color.Transparent,
+                    center = Offset(cx, cy),
+                    radius = dimR
+                )
+                st.ensureShader()
+                onDrawBehind {
+                    scale(1f, ys, Offset(cx, cy)) {
+                        drawCircle(dim, dimR, Offset(cx, cy))
+                    }
+                    drawVortex(st, time(), cx, cy, rad, ys, null)
+                }
+            }
+    )
+}
+
+private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float, rad: Float, ys: Float, fog: Brush?) {
     // ---- время кадра
     val dt = if (st.lastT < 0f) 0.008f else (t - st.lastT).coerceIn(0f, 0.05f)
     st.lastT = t
@@ -344,7 +387,7 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     val cr = cos(roll); val sr = sin(roll)
 
     // ---- фон: едва заметный тёмно-синий туман за сферой, дышит в такт музыке
-    drawCircle(fog, radius = rad * 1.9f, center = Offset(cx, cy), alpha = 0.35f + 0.25f * pulse)
+    if (fog != null) drawCircle(fog, radius = rad * 1.9f, center = Offset(cx, cy), alpha = 0.35f + 0.25f * pulse)
 
     val sh = st.shader
     val br = st.brush

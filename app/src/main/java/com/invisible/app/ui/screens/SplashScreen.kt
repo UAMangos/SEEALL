@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.invisible.app.AppLifecycle
 import com.invisible.app.audio.AudioEngine
 import com.invisible.app.ui.components.NeonBackground
+import com.invisible.app.ui.components.NeonVortexSplashLayer
 import com.invisible.app.ui.components.NeonCanvas
 import com.invisible.app.ui.theme.neonColor
 import kotlin.math.PI
@@ -310,6 +312,50 @@ private fun mixWhite(rgb: Int, f: Float): Int {
     return android.graphics.Color.HSVToColor(neonHsv) and 0xFFFFFF
 }
 
+/** Тонкая неоновая полоса загрузки (2.5 dp) у низа экрана: изумруд → розовый → кобальт, как палитра вихря. */
+@Composable
+private fun SplashLoadBar(time: () -> Float) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val barW = size.width * 0.56f
+                val barH = 2.5.dp.toPx()
+                val bx = (size.width - barW) / 2f
+                val by = size.height * 0.93f
+                val brush = Brush.horizontalGradient(
+                    colors = listOf(Color(0xFF00E08C), Color(0xFFFF44DD), Color(0xFF2F6BFF)),
+                    startX = bx,
+                    endX = bx + barW
+                )
+                val track = Color(0xFF7AA8FF).copy(alpha = 0.14f)
+                val trackR = CornerRadius(barH / 2f, barH / 2f)
+                val extra = barH * 4.5f
+                val glowR = CornerRadius(extra / 2f, extra / 2f)
+                onDrawBehind {
+                    val t = time()
+                    val progress = (t / SKIP_AFTER_S).coerceIn(0f, 1f)   // линейно: ровно SKIP_AFTER_S секунд
+                    val full = t >= SKIP_AFTER_S
+                    // после заполнения — плавная пульсация (период 1.6 с, старт с нуля без скачка)
+                    val pr = if (full) 0.5f - 0.5f * cos((t - SKIP_AFTER_S) / 1.6f * TWO_PI) else 0f
+                    val pulse = pr * pr * (3f - 2f * pr)
+                    val fillAlpha = if (full) 0.55f + 0.45f * pulse else 1f
+                    val glowA = if (full) 0.15f + 0.25f * pulse else 0.22f
+                    val bh = if (full) barH * (1f + 0.5f * pulse) else barH
+                    drawRoundRect(track, Offset(bx, by), Size(barW, barH), trackR)
+                    val fw = barW * progress
+                    if (fw > 1f) {
+                        drawRoundRect(brush, Offset(bx, by + barH / 2f - extra / 2f), Size(fw, extra), glowR, alpha = glowA)
+                        drawRoundRect(
+                            brush, Offset(bx, by + barH / 2f - bh / 2f), Size(fw, bh),
+                            CornerRadius(bh / 2f, bh / 2f), alpha = fillAlpha
+                        )
+                    }
+                }
+            }
+    )
+}
+
 /**
  * Заставка до 60 секунд. Вращающийся объёмный шар-атом: стеклянная оболочка с эффектом Френеля,
  * терминатор (светотень), блик, каркас из точек и линий, светящееся ядро и три орбиты с электронами.
@@ -367,7 +413,7 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
     }
 
     // Шейдерный шар (Android 13+); на старых телефонах или при ошибке шейдера работает Canvas-вариант ниже
-    val ball = remember { PlasmaBallHandle.createOrNull() }
+    val ball = remember(idle) { if (idle) PlasmaBallHandle.createOrNull() else null }
 
     // Графика создаётся один раз: связи между ближайшими точками считаются заранее
     val gfx = remember {
@@ -419,7 +465,11 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
 
         // withGlow = false: без полноэкранного размытия (оно перерисовывалось каждый кадр и давало фризы);
         // свечение рисуют готовые маски-спрайты
-        if (ball != null && !ball.failed) {
+        if (!idle) {
+            // стартовая загрузка: неоновый 3D-вихрь вместо плазменного шара (шар остаётся для заставки ожидания)
+            NeonVortexSplashLayer({ time }, Modifier.fillMaxSize())
+            SplashLoadBar { time }
+        } else if (ball != null && !ball.failed) {
             // Android 13+: шар рисует AGSL-шейдер (яркая плазма, непрозрачное стекло, мягкий пульс 3,6 с)
             PlasmaBallLayer(ball, { time }, idle, SKIP_AFTER_S, touch)
         } else NeonCanvas(Modifier.fillMaxSize(), 20.dp, withGlow = false) { glow ->
