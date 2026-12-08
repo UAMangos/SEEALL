@@ -51,25 +51,6 @@ object AudioEngine {
             }
         }
 
-    /**
-     * Музыка заставки разрешена только в самом начале (экран запуска приложения) и только если пользователь
-     * сам включил её в «Настройки». По бездействию заставки играют музыку главного экрана.
-     */
-    @Volatile
-    var startupPhase: Boolean = true
-
-    private const val AUDIO_PREFS = "audio_settings"
-    private const val KEY_SPLASH_MUSIC = "splash_music"
-
-    fun isSplashMusicEnabled(): Boolean =
-        appCtx?.getSharedPreferences(AUDIO_PREFS, android.content.Context.MODE_PRIVATE)
-            ?.getBoolean(KEY_SPLASH_MUSIC, false) ?: false
-
-    fun setSplashMusicEnabled(value: Boolean) {
-        appCtx?.getSharedPreferences(AUDIO_PREFS, android.content.Context.MODE_PRIVATE)
-            ?.edit()?.putBoolean(KEY_SPLASH_MUSIC, value)?.apply()
-    }
-
     /** Пиковая громкость сердцебиения: ещё тише прежних 0.63, чтобы микродинамик не хрипел. */
     private const val HEART_LEVEL = 0.42
 
@@ -177,21 +158,14 @@ object AudioEngine {
     private fun pcmWeather(kind: String) = cached("weather_$kind", 0.24 * WEATHER_GAIN) { genWeather(kind) }
     private fun pcmJoke() = cached("joke", 0.45 * WIDGET_GAIN) { genJokeButton() }
     private fun pcmHomeMusic() = cachedStereo("homeambient", HOME_MUSIC_LEVEL) { genHomeAmbient() }
-    private fun // pcmSplashMusic() disabled = cachedStereo("splashsax6", SPLASH_MUSIC_LEVEL) { genSplashGroove() }
 
     /** Заранее создаёт звуки в фоне, чтобы первое нажатие не тормозило. */
     fun warmUp() {
         Thread {
             try {
-                // 1) музыка заставки нужна первой: считаем с обычным приоритетом, чтобы она стартовала без опоздания
-                try {
-                    // pcmSplashMusic() disabled
-                } catch (e: Throwable) {
-                    android.util.Log.e("AudioEngine", "splash music synth failed", e)
-                }
                 // остальное — в фоне с минимальным приоритетом, чтобы не мешать анимации заставки
                 Thread.currentThread().priority = Thread.MIN_PRIORITY
-                // 2) короткие звуки кнопок
+                // короткие звуки кнопок
                 cached("click") { genClick() }
                 cachedStereo("exit2", 0.50) { genExitGentle() }
                 cachedStereo("exitcrack1", 0.55) { genExitCrack() }
@@ -408,7 +382,6 @@ object AudioEngine {
     private const val HOME_LOOP_SEC = HOME_BEAT_SEC * 4.0 * HOME_BARS   // ≈ 26.7 с
     private const val HOME_TAIL_SEC = 3.0                 // хвост последних нот сворачивается в начало петли
 
-    private const val SPLASH_MUSIC_LEVEL = 0.55
     /** Темп заставки: 100 уд/мин. Шар на заставке пульсирует ровно в этот такт (SplashScreen.BEAT_S). */
     private const val SPLASH_BEAT_SEC = 0.6
     private const val SPLASH_LOOP_SEC = SPLASH_BEAT_SEC * 32.0          // 8 тактов по 4 доли = 19.2 с
@@ -577,63 +550,6 @@ object AudioEngine {
     private var splashTrack: AudioTrack? = null
     private var splashActive = false
     private var splashGen = 0
-
-    /**
-     * Музыка заставки: ритмичный groove, тёплое электропиано, объёмный пэд и саксофон с мелодией, 100 уд/мин.
-     * Петля 19.2 с (8 тактов). Повторный вызов, пока
-     * музыка играет, ничего не делает. Громкость нарастает за ~1 с.
-     */
-    fun playSplashMusic() {
-        if (!enabled || !startupPhase || !isSplashMusicEnabled()) return
-        val gen = synchronized(splashLock) {
-            if (splashActive) -1 else {
-                splashGen++
-                splashActive = true
-                splashGen
-            }
-        }
-        if (gen < 0) return
-        Thread {
-            var track: AudioTrack? = null
-            try {
-                Thread.currentThread().priority = Thread.MAX_PRIORITY
-                val samples = // pcmSplashMusic() disabled
-                val tr = buildTrack(samples, true)
-                track = tr
-                tr.write(samples, 0, samples.size)
-                tr.setLoopPoints(0, samples.size / 2, -1)
-                tr.setVolume(0f)
-                val ok = synchronized(splashLock) {
-                    if (gen == splashGen) {
-                        splashTrack = tr
-                        true
-                    } else false
-                }
-                if (!ok) {
-                    runCatching { tr.release() }
-                    return@Thread
-                }
-                tr.play()
-                val steps = 8
-                for (s in 1..steps) {
-                    val alive = synchronized(splashLock) { gen == splashGen }
-                    if (!alive) break
-                    val g = (0.5 * (1.0 - cos(PI * s.toDouble() / steps))).toFloat()
-                    runCatching { tr.setVolume(g) }
-                    Thread.sleep(40L)
-                }
-            } catch (e: Throwable) {
-                android.util.Log.e("AudioEngine", "splash music play failed", e)
-                runCatching { track?.release() }
-                synchronized(splashLock) {
-                    if (gen == splashGen) {
-                        splashActive = false
-                        if (splashTrack === track) splashTrack = null
-                    }
-                }
-            }
-        }.start()
-    }
 
     /** Плавно гасит и освобождает музыку заставки. Безопасно вызывать сколько угодно раз. */
     fun stopSplashMusic(durationMs: Long = 1800L) {

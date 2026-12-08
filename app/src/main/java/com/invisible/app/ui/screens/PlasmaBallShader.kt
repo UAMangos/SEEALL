@@ -21,7 +21,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
-import com.invisible.app.audio.AudioEngine
 import com.invisible.app.audio.MusicPulse
 import com.invisible.app.ui.components.HGradientCache
 import com.invisible.app.ui.components.drawSplashLoadingBar
@@ -388,11 +387,6 @@ private class FlameState {
     var ta = 0f
 }
 
-private fun kick(phase: Float, center: Float, width: Float): Float {
-    val d = (phase - center) / width
-    return exp(-d * d)
-}
-
 /**
  * Экран шара на шейдере: сам шар + тонкая полоса загрузки внизу (в режиме заставки по бездействию полосы нет).
  * [time] читается только на этапе рисования, поэтому рекомпозиций каждый кадр нет.
@@ -420,15 +414,13 @@ fun PlasmaBallLayer(ball: PlasmaBallHandle, time: () -> Float, idle: Boolean, sk
     Canvas(Modifier.fillMaxSize()) {
         val t = time()
 
-        // ритм для огня: из музыки главного экрана (idle) или из долей музыки запуска (доля 0,6 с)
+        // ритм для огня: из музыки главного экрана (idle) или собственное дыхание шара (экран загрузки)
         val dtF = if (fs.lastT < 0f) 0f else (t - fs.lastT).coerceIn(0f, 0.1f)
         fs.lastT = t
         val drive = if (idle) {
             MusicPulse.pulse.floatValue
-        } else if (AudioEngine.isMusicPlaying()) {
-            val ph = (t / 0.6f) % 1f
-            0.30f + 0.55f * kick(ph, 0.20f, 0.10f) + 0.20f * kick(ph, 0.70f, 0.08f)
         } else {
+            // экран загрузки бесшумный: шар дышит сам, без привязки к звуку
             0.25f + 0.15f * (0.5f - 0.5f * cos(t / PULSE_PERIOD_S * TWO_PI))
         }
         fs.v += (drive - fs.v) * (1f - exp(-dtF / 0.14f))
