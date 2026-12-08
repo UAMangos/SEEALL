@@ -45,44 +45,36 @@ private const val WG_HIDE_MS = 3000L          // через сколько кн�
 private const val WG_WAVE_SPEED = 1.5f        // скорость бега круговых волн (рад/с)
 
 /**
- * Шейдер «Волновая сетка» (по видео iStock): наклонная плоскость из светящихся точек, в центре воронка с кольцевыми волнами.
- * Вся картинка считается попиксельно на GPU, точек-объектов нет (никаких drawPoints и аллокаций в кадре).
+ * Шейдер «Волновая сетка» = сплошная «пластилиновая» 3D-масса (мягкий неоновый пластилин / глянцевый шёлк).
+ * Ни точек, ни проволочной сетки: каждый пиксель поверхности считается на GPU, поэтому масса гладкая и цельная.
  *
- * 1. Луч из камеры (высота 2,4, наклон вниз 42°) пересекается с поверхностью-рельефом: 3 итерации «плоскость → высота → плоскость».
- * 2. Рельеф: воронка с валом и ямой в центре + расходящиеся кольцевые волны (с лёгкой спиральной асимметрией) + медленная зыбь.
- * 3. Сетка точек задана в плоскости (шаг по x плотнее, чем по z): вблизи видны отдельные точки, вдаль они сливаются в линии.
- *    Для этого размер точки сравнивается с размером пикселя на поверхности (LOD), без муара и мерцания.
- * 4. Цвет: слева маджента #FF29D9, в середине фиолет, справа синий #243DFF; яркость от наклона поверхности, на склонах бело-сиреневый блик.
- * 5. Вдали точки темнеют (туман) и растворяются в фиолетовой дымке у горизонта.
+ * 1. Луч из камеры (высота 2,6, наклон вниз 42°) ищет поверхность: шаги по запасу высоты (быстро вдали от поверхности),
+ *    затем 5 шагов бисекции уточняют точку (края складок без ступенек).
+ * 2. Рельеф: воронка с валом и ямой в центре + расходящиеся кольцевые волны + крупные перекатывающиеся валы;
+ *    координаты перед этим «скручены» медленным сдвигом (domain warp), поэтому складки змеятся и заворачиваются в пространстве.
+ * 3. Нормаль считается конечными разностями высоты; свет честно скользит по складкам.
+ * 4. Материал: тёмное неоновое тело (маджента → фиолет → синий, оттенок слегка плывёт по наклону), френель-кайма с отражением
+ *    «неба», широкий и острый блики на гребнях, глубокие впадины темнее, но не чёрные. Вдали туман в фиолетовую дымку.
  *
- * Геометрия (лучи, фазы) считается во float; цвет и яркость в half (fp16).
+ * Геометрия (лучи, фазы) считается во float; итоговый цвет отдаётся в half.
  */
 private const val WAVEGRID_AGSL = """
 uniform float2 iR;    // размер экрана в пикселях
-uniform float4 iA;    // x = фаза кольцевых волн (0..2π), y = пульс музыки 0..1.2, z = дрейф палитры, w = не используется
-uniform float2 iB;    // фазы медленной зыби (0..2π)
+uniform float4 iA;    // x = фаза кольцевых волн (0..2π), y = пульс музыки 0..1.2, z = дрейф палитры, w = фаза крупных валов (0..2π)
+uniform float2 iB;    // фазы скрутки/зыби (0..2π)
 
-// рельеф: воронка в точке (0, 2.9) + кольцевые волны + зыбь
+// высота массы в точке (x, z): воронка в (0, 2.9) + кольца + перекатывающиеся валы, координаты скручены
 float hf(float x, float z) {
-    float dx = x;
-    float dz = z - 2.9;
+    float xw = x + 0.45 * sin(z * 0.85 + iB.x);
+    float zw = z + 0.40 * sin(x * 0.95 - iB.y + 1.3);
+    float dx = xw;
+    float dz = zw - 2.9;
     float r = sqrt(dx * dx + dz * dz) + 0.0001;
-    float R = 1.5 + 0.15 * iA.y;
-    float rim = 0.50 * exp(-(r - R) * (r - R) / 0.65) - 0.70 * exp(-r * r / 0.9);
-    float rip = 0.26 * sin(2.7 * r - iA.x + 1.3 * dz / (r + 0.35)) * exp(-r * 0.20) * smoothstep(0.8, 2.0, r);
-    float sw = 0.12 * sin(x * 0.7 + iB.x) * sin(z * 0.55 - iB.y);
-    return rim + rip + sw;
-}
-
-// одномерный профиль «точки» с учётом размера пикселя fp: далеко от камеры плавно переходит в среднюю яркость (без муара)
-float prof(float c, float sp, float rad, float fp) {
-    float q = fract(c / sp) - 0.5;
-    float sig = max(rad, 0.6 * fp);
-    float a = rad / sig;
-    float rw = sig / sp;
-    float bump = a * exp(-(q / rw) * (q / rw) * 2.0);
-    float mean = min(rad * 2.5066 / sp, 1.0);
-    return mix(bump, mean, smoothstep(0.18, 0.50, 0.6 * fp / sp));
+    float R = 1.6 + 0.18 * iA.y;
+    float rim = 0.55 * exp(-(r - R) * (r - R) / 0.8) - 0.85 * exp(-r * r / 1.1);
+    float rip = 0.30 * sin(2.4 * r - iA.x + 1.3 * dz / (r + 0.35)) * exp(-r * 0.16) * smoothstep(0.6, 1.8, r);
+    float roll = (0.34 + 0.10 * iA.y) * sin(1.05 * xw + 0.7 * zw - iA.w) + 0.22 * sin(0.6 * xw - 1.0 * zw + iA.w * 0.7 + 1.0);
+    return rim + rip + roll;
 }
 
 half4 main(float2 fc) {
@@ -90,60 +82,98 @@ half4 main(float2 fc) {
     float u = (fc.x - 0.5 * iR.x) / f;
     float v = (0.5 * iR.y - fc.y) / f;
     float3 d = normalize(float3(u, v * 0.7431448 - 0.6691306, v * 0.6691306 + 0.7431448));   // наклон камеры 42° вниз
-    float dy = d.y;
-    half3 hazeC = half3(0.17, 0.035, 0.30);
-    float hzv = exp(-max(-dy, 0.0) * 7.0);
-    half3 sky = hazeC * half(hzv * hzv) + half3(0.02, 0.008, 0.05) * half(0.4 + 0.6 * clamp(1.0 - fc.y / iR.y * 2.5, 0.0, 1.0));
-    if (dy > -0.03) {
-        return half4(sky, 1.0);
+    float3 hazeC = float3(0.17, 0.035, 0.30);
+    float hzv = exp(-max(-d.y, 0.0) * 7.0);
+    float3 sky = hazeC * (hzv * hzv) + float3(0.02, 0.008, 0.05) * (0.4 + 0.6 * clamp(1.0 - fc.y / iR.y * 2.5, 0.0, 1.0));
+    if (d.y > -0.03) {
+        return half4(half3(sky), 1.0);
     }
-    float sy = max(-dy, 0.03);
+    float sy = -d.y;
+    float camY = 2.6;
 
-    // пересечение луча с рельефом: 3 итерации
-    float hh = 0.0;
-    for (int i = 0; i < 3; i++) {
-        float tt0 = (2.4 - hh) / sy;
-        hh = mix(hh, hf(d.x * tt0, d.z * tt0), 0.8);
+    // поиск поверхности: шаги по запасу высоты
+    float t = 0.6;
+    float tp = t;
+    float hitT = -1.0;
+    for (int i = 0; i < 44; i++) {
+        float py = camY + d.y * t;
+        float g = py - hf(d.x * t, d.z * t);
+        if (g < 0.004 * t) {
+            hitT = t;
+            break;
+        }
+        tp = t;
+        t += max(0.03 * t, 0.55 * g / (sy + 0.35));
+        if (t > 26.0) {
+            break;
+        }
     }
-    float tt = (2.4 - hh) / sy;
+    if (hitT < 0.0) {
+        return half4(half3(sky), 1.0);
+    }
+    // бисекция между последним «над» и первым «под»
+    float lo = tp;
+    float hi = hitT;
+    for (int k = 0; k < 5; k++) {
+        float tm = 0.5 * (lo + hi);
+        float g = camY + d.y * tm - hf(d.x * tm, d.z * tm);
+        if (g > 0.0) {
+            lo = tm;
+        } else {
+            hi = tm;
+        }
+    }
+    float tt = 0.5 * (lo + hi);
     float x = d.x * tt;
     float z = d.z * tt;
     float h = hf(x, z);
 
-    // нормаль по двум конечным разностям, свет сверху-слева-спереди
-    float e = 0.06;
+    // нормаль по двум конечным разностям
+    float e = 0.05;
     float gx = (hf(x + e, z) - h) / e;
     float gz = (hf(x, z + e) - h) / e;
     float3 n = normalize(float3(-gx, 1.0, -gz));
     float3 L = normalize(float3(-0.4, 0.75, -0.5));
-    float lit = clamp(dot(n, L), 0.0, 1.0);
     float3 Hv = normalize(L - d);
-    float spec = pow(clamp(dot(n, Hv), 0.0, 1.0), 24.0);
+    float ndl = dot(n, L);
+    float diff = clamp(0.5 + 0.5 * ndl, 0.0, 1.0);
+    diff = diff * diff;
+    float ndv = clamp(dot(n, -d), 0.0, 1.0);
 
-    // сетка точек: шаг по x плотнее, чем по z; размер пикселя на поверхности для LOD
-    float fpx = tt / f;
-    float fpz = fpx / sy;
-    float dotv = prof(x, 0.095, 0.032, fpx) * prof(z, 0.16, 0.032, fpz);
-    float glow = prof(x, 0.095, 0.083, fpx) * prof(z, 0.16, 0.083, fpz) * 0.20;
+    // палитра по экрану: маджента → фиолет → синий, медленно плывёт, чуть сдвигается наклоном
+    float hp = clamp(0.5 + 0.9 * (fc.x - 0.5 * iR.x) / iR.x + 0.10 * sin(iA.z) + 0.06 * h + 0.16 * n.x, 0.0, 1.0);
+    float3 cM = float3(1.0, 0.16, 0.85);
+    float3 cV = float3(0.62, 0.18, 1.0);
+    float3 cB = float3(0.14, 0.28, 1.0);
+    float3 cC = float3(0.10, 0.80, 1.0);
+    float3 base = mix(mix(cM, cV, smoothstep(0.0, 0.5, hp)), cB, smoothstep(0.45, 1.0, hp));
+    float crest = smoothstep(-0.2, 1.0, h);
+    base = mix(base, cC, 0.30 * crest * smoothstep(0.4, 1.0, hp));
 
-    // палитра по экрану: маджента → фиолет → синий, медленно плывёт
-    float hp = clamp(0.5 + 0.55 * (fc.x - 0.5 * iR.x) / iR.x * 2.0 + 0.10 * sin(iA.z) + 0.05 * h, 0.0, 1.0);
-    half3 cM = half3(1.0, 0.16, 0.85);
-    half3 cV = half3(0.62, 0.18, 1.0);
-    half3 cBl = half3(0.14, 0.24, 1.0);
-    half3 base = mix(mix(cM, cV, half(smoothstep(0.0, 0.5, hp))), cBl, half(smoothstep(0.5, 1.0, hp)));
+    // тело: впадины темнее, но не чёрные
+    float ao = smoothstep(-1.0, 0.6, h);
+    float3 col = base * (0.10 + 0.80 * diff) * (0.45 + 0.55 * ao);
+    col += cV * 0.10 * (1.0 - ao);
 
-    float fog = exp(-tt * 0.07);
-    half br = half((0.40 + 0.95 * lit) * fog);
-    half3 col = base * (half(dotv) * br * 1.25) + base * (half(glow) * br)
-        + half3(0.9, 0.85, 1.0) * half(spec * dotv * fog * 0.9);
-    col += hazeC * half(1.0 - fog);
-    col = clamp(col, half3(0.0), half3(1.0));
+    // френель-кайма с отражением «неба»
+    float3 rf = reflect(d, n);
+    float3 env = mix(float3(0.10, 0.02, 0.22), float3(1.0, 0.35, 0.90), smoothstep(-0.2, 0.8, rf.y));
+    float fres = pow(1.0 - ndv, 3.0);
+    col += env * fres * (0.55 + 0.25 * iA.y);
+
+    // блики: широкий мягкий и острый на гребнях
+    float nh = clamp(dot(n, Hv), 0.0, 1.0);
+    float spec = pow(nh, 40.0) * 0.55 + pow(nh, 260.0) * 1.3;
+    col += float3(1.0, 0.86, 1.0) * spec * (0.55 + 0.45 * crest) * (0.65 + 0.35 * iA.y);
+
+    float fog = exp(-tt * 0.06);
+    col = mix(hazeC, col, fog);
+    col = 1.0 - exp(-col * 1.3);
 
     // дизеринг ±0.5/255: убирает ступеньки градиента, зерном не выглядит
     float dn = fract(52.9829189 * fract(dot(fc, float2(0.06711056, 0.00583715)))) - 0.5;
-    col = clamp(col + half3(half(dn * (1.0 / 255.0))), half3(0.0), half3(1.0));
-    return half4(col, 1.0);
+    col = clamp(col + float3(dn * (1.0 / 255.0)), float3(0.0), float3(1.0));
+    return half4(half3(col), 1.0);
 }
 """
 
@@ -154,6 +184,7 @@ private class WaveGridState {
     var ph1 = 0f
     var phA = 0f
     var phB = 0f
+    var phC = 0f
     var hueT = 0f
 
     // музыка
@@ -181,8 +212,8 @@ private class WaveGridState {
 }
 
 /**
- * Заставка «Волновая сетка»: светящиеся точки на наклонной плоскости, в центре воронка с расходящимися кольцевыми волнами,
- * цвет от маджента слева к синему справа. Идёт бесконечно, пока пользователь сам не выйдет: кнопкой «Выход» или жестом «Назад».
+ * Заставка «Волновая сетка»: сплошная текучая «пластилиновая» 3D-масса (без точек и сетки): в центре воронка с расходящимися кольцевыми волнами,
+ * крупные валы перекатываются, складки заворачиваются в пространстве; цвет от маджента слева к синему справа. Идёт бесконечно, пока пользователь сам не выйдет: кнопкой «Выход» или жестом «Назад».
  * Кнопка через 3 с плавно гаснет и возвращается на 3 с от любого касания; невидимая кнопка не нажимается
  * (первое касание её только показывает). Касания волны не вызывают. Волны чуть ускоряются и воронка «дышит» в такт музыке.
  */
@@ -268,6 +299,7 @@ private fun DrawScope.drawWaveGrid(st: WaveGridState, t: Float, w: Float, h: Flo
     st.ph1 = (st.ph1 + dt * WG_WAVE_SPEED * speed) % WG_TAU
     st.phA = (st.phA + dt * 0.50f) % WG_TAU
     st.phB = (st.phB + dt * 0.40f) % WG_TAU
+    st.phC = (st.phC + dt * 0.55f * speed) % WG_TAU   // крупные перекатывающиеся валы, ускоряются с музыкой
     st.hueT += dt * 0.035f
     val hd = st.hueT * 8f                           // медленный дрейф цвета (в шейдере sin)
 
@@ -276,7 +308,7 @@ private fun DrawScope.drawWaveGrid(st: WaveGridState, t: Float, w: Float, h: Flo
     if (sh != null && br != null && !st.failed) {
         try {
             sh.setFloatUniform("iR", w, h)
-            sh.setFloatUniform("iA", st.ph1, pulse, hd, 0f)
+            sh.setFloatUniform("iA", st.ph1, pulse, hd, st.phC)
             sh.setFloatUniform("iB", st.phA, st.phB)
             drawRect(brush = br)
             return
