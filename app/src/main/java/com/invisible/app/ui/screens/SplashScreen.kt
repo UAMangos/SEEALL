@@ -392,6 +392,18 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        val c = ev.changes.firstOrNull()
+                        if (false && c != null && c.pressed) {
+                            touch[0] = c.position.x
+                            touch[1] = c.position.y
+                            touch[2] = 1f
+                        } else touch[2] = 0f
+                    }
+                }
             }
             .pointerInput(canSkip) {
                 if (canSkip) detectTapGestures { finish() }
