@@ -147,9 +147,7 @@ object AudioEngine {
     // Единые точки доступа к кэшу (warmUp и воспроизведение используют один и тот же уровень).
     private fun pcmSleep() = cached("sleep", 0.38 * WIDGET_GAIN) { genSleepAmbient() }
     private fun pcmWifi1() = cached("wifiwake1", 0.34 * WIDGET_GAIN) { genWifiWake() }
-    private fun pcmWifi2() = cached("wifipower1", 0.38 * WIDGET_GAIN) { genWifiPower() }
     private fun pcmLan1() = cachedStereo("lanwake1", 0.34 * WIDGET_GAIN) { genLanWake() }
-    private fun pcmLan2() = cachedStereo("lanpower1", 0.38 * WIDGET_GAIN) { genLanPower() }
     private fun pcmGps1() = cachedStereo("gpsx1", 0.55 * WIDGET_GAIN) { genGpsExchange1() }
     private fun pcmGps2() = cachedStereo("gpsx7", 0.58 * WIDGET_GAIN) { genGpsExchange2() }
     private fun pcmGps10() = cachedStereo("gpsx10", 0.58 * WIDGET_GAIN) { genGpsScan10() }
@@ -179,9 +177,7 @@ object AudioEngine {
                 cached("share", 0.60 * WIDGET_GAIN) { genShareChime() }
                 for (k in TILE_CHORDS.indices) cached("tile$k", 0.50) { genTile(k) }
                 pcmWifi1()
-                pcmWifi2()
                 pcmLan1()
-                pcmLan2()
                 pcmGps1()
                 pcmGps2()
                 pcmGps10()
@@ -329,19 +325,9 @@ object AudioEngine {
         playLazy { pcmWifi1() }
     }
 
-    /** Повторное усиленное сканирование Wi-Fi: глубокий тёплый гармонический перелив. */
-    fun playWifiScan2() {
-        playLazy { pcmWifi2() }
-    }
-
     /** «Кто в моей сети», первый поиск: мягкие цифровые переливы-«капельки» в стерео. */
     fun playLanScan1() {
         playLazy(stereo = true) { pcmLan1() }
-    }
-
-    /** «Кто в моей сети», дополнительный поиск: быстрый зигзаг в другой тональности + тёплая подложка. */
-    fun playLanScan2() {
-        playLazy(stereo = true) { pcmLan2() }
     }
 
     /** GPS: «получить Ваши координаты», ровно 7 секунд (космический стерео-перелив с эхом). */
@@ -1553,34 +1539,6 @@ object AudioEngine {
     }
 
     /**
-     * Wi-Fi, «Боевая радар-станция» (5 с): глубже и насыщеннее, но всё равно мягко: тёплая подложка,
-     * плавное восходящее глиссандо, тихие ровные «пульсы» зарядки (без ударов) и мягкий цветок аккорда.
-     */
-    private fun genWifiPower(): DoubleArray {
-        val buf = DoubleArray((5.0 * SR).toInt())
-        addSwell(buf, 0.00, 5.0, 196.00, 0.12)    // G3
-        addSwell(buf, 0.00, 5.0, 293.66, 0.09)    // D4
-        addSwell(buf, 0.10, 4.8, 369.99, 0.06)    // F#4
-        addGlide(buf, 0.20, 196.00, 392.00, 2.4, 0.10, 0.60, 0.80)
-        addAirSweep(buf, 0.20, 2.6, 400.0, 1000.0, 0.10, 61L)
-        addAirSweep(buf, 2.80, 1.8, 1000.0, 520.0, 0.08, 63L)
-        val pulses = doubleArrayOf(0.60, 1.60, 2.50, 3.25, 3.85)
-        for (k in pulses.indices) {
-            addPluck(buf, pulses[k], 196.00, 0.9, 0.12, 3.2, 0.0)
-        }
-        val up = doubleArrayOf(293.66, 369.99, 440.00, 587.33, 739.99)
-        for (k in up.indices) {
-            addVelvet(buf, 1.00 + 0.38 * k, up[k], 1.1, 0.06, 0.06, 0.16, 0.40, 0.70)
-        }
-        addVelvet(buf, 3.60, 293.66, 1.3, 0.07, 0.10, 0.22, 0.40, 0.90)
-        addVelvet(buf, 3.62, 440.00, 1.3, 0.06, 0.10, 0.22, 0.40, 0.90)
-        addVelvet(buf, 3.64, 587.33, 1.3, 0.05, 0.10, 0.22, 0.40, 0.90)
-        val r = reverb(buf, 0.55, 1.2, 0.80)
-        finishSoft(r, 130.0, 1900.0, 2, 0.60)
-        return r
-    }
-
-    /**
      * «Кто в моей сети», «Дрон-сфера» (5 с): тихие «капельки» кружат по панораме, пока сфера находит
      * устройства, мягкий пэд A moll и спокойный аккорд в конце.
      */
@@ -1606,36 +1564,6 @@ object AudioEngine {
         return Pair(lr, rr)
     }
 
-    /**
-     * «Кто в моей сети», «Сканер-паук» (5 с): другая тональность (E moll), мягкий «пинг-понг» между каналами
-     * в ритме шагов лап, тёплая подложка и нисходящий хвост. Заметнее первого, но тихий и без резкости.
-     */
-    private fun genLanPower(): Pair<DoubleArray, DoubleArray> {
-        val n = (5.0 * SR).toInt()
-        val l = DoubleArray(n)
-        val r = DoubleArray(n)
-        val e = doubleArrayOf(329.63, 392.00, 440.00, 493.88, 587.33, 659.25)
-        placedVelvet(l, r, 0.00, 0.50, 164.81, 4.8, 0.09, 0.8, 1.6)
-        placedVelvet(l, r, 0.10, 0.50, 246.94, 4.6, 0.06, 0.8, 1.6)
-        val zig = intArrayOf(0, 2, 1, 3, 2, 4, 3, 5, 4, 3, 2, 1, 2, 0, 1, 3, 2, 4)
-        for (k in zig.indices) {
-            val pan = if (k % 2 == 0) 0.18 else 0.82
-            placedPluck(l, r, 0.50 + 0.17 * k, pan, e[zig[k]], 0.9, 0.12, 4.5, 0.10)
-        }
-        placedVelvet(l, r, 3.80, 0.35, 329.63, 1.2, 0.08)
-        placedVelvet(l, r, 3.82, 0.50, 493.88, 1.2, 0.07)
-        placedVelvet(l, r, 3.84, 0.65, 659.25, 1.2, 0.05)
-        val tail = doubleArrayOf(659.25, 493.88, 392.00, 329.63)
-        for (k in tail.indices) {
-            placedPluck(l, r, 4.00 + 0.18 * k, if (k % 2 == 0) 0.25 else 0.75, tail[k], 0.7, 0.07, 4.0, 0.08)
-        }
-        val lr = reverb(l, 0.50, 1.1, 0.80)
-        val rr = reverb(r, 0.50, 1.3, 0.80)
-        finishSoft(lr, 130.0, 2200.0, 2, 0.60)
-        finishSoft(rr, 130.0, 2200.0, 2, 0.60)
-        return Pair(lr, rr)
-    }
-
     private fun genWifiScan1(): DoubleArray {
         val buf = DoubleArray((2.8 * SR).toInt())
         addAirSweep(buf, 0.00, 0.65, 520.0, 780.0, 0.30, 11L)
@@ -1647,32 +1575,6 @@ object AudioEngine {
         addVelvet(buf, 1.55, 587.33, 1.2, 0.07, 0.08, 0.20, 0.40, 0.80)   // D5, лёгкий отклик
         val r = reverb(buf, 0.50, 1.0, 0.78)
         finishSoft(r, 115.0, 1900.0)
-        return r
-    }
-
-    /**
-     * Усиленное сканирование Wi-Fi (~3.6 с): глубокая тёплая подложка, два плавных глиссандо,
-     * широкий эфир ниже ~900 Гц, восходящий и нисходящий перелив пентатоники D.
-     */
-    private fun genWifiScan2(): DoubleArray {
-        val buf = DoubleArray((3.6 * SR).toInt())
-        addSwell(buf, 0.00, 3.6, 196.00, 0.14)    // G3
-        addSwell(buf, 0.00, 3.6, 293.66, 0.12)    // D4
-        addSwell(buf, 0.05, 3.5, 369.99, 0.08)    // F#4
-        addGlide(buf, 0.00, 196.00, 293.66, 1.6, 0.22, 0.50, 0.60)
-        addGlide(buf, 0.60, 293.66, 440.00, 1.6, 0.12, 0.45, 0.60)
-        addAirSweep(buf, 0.00, 1.4, 400.0, 900.0, 0.24, 41L)
-        addAirSweep(buf, 1.40, 1.5, 900.0, 500.0, 0.16, 43L)
-        val up = doubleArrayOf(293.66, 369.99, 440.00, 587.33, 739.99)
-        for (k in up.indices) {
-            addVelvet(buf, 0.50 + 0.17 * k, up[k], 1.0, 0.11, 0.04, 0.14, 0.40, 0.60)
-        }
-        val down = doubleArrayOf(587.33, 440.00, 369.99, 293.66)
-        for (k in down.indices) {
-            addVelvet(buf, 1.90 + 0.20 * k, down[k], 1.1, 0.10, 0.04, 0.14, 0.40, 0.65)
-        }
-        val r = reverb(buf, 0.55, 1.2, 0.82)
-        finishSoft(r, 115.0, 1900.0, 2, 0.35)
         return r
     }
 
@@ -1699,39 +1601,6 @@ object AudioEngine {
         val rr = reverb(r, 0.45, 1.2, 0.78)
         finishSoft(lr, 115.0, 2300.0)
         finishSoft(rr, 115.0, 2300.0)
-        return Pair(lr, rr)
-    }
-
-    /**
-     * «Кто в моей сети», дополнительный поиск (~3.4 с): другая тональность (E moll), быстрый
-     * зигзаг «пинг-понг» между каналами, тёплая низкая подложка и нисходящий хвост.
-     * Заметно отличается от Wi-Fi и от первого поиска.
-     */
-    private fun genLanScan2(): Pair<DoubleArray, DoubleArray> {
-        val n = (3.4 * SR).toInt()
-        val l = DoubleArray(n)
-        val r = DoubleArray(n)
-        val e = doubleArrayOf(164.81, 329.63, 392.00, 440.00, 493.88, 587.33, 659.25)
-        val zig = intArrayOf(1, 3, 2, 4, 3, 5, 4, 6, 5, 4, 3, 2, 3, 1)
-        placedVelvet(l, r, 0.00, 0.50, 164.81, 2.8, 0.16, 0.30, 1.20)   // E3
-        placedVelvet(l, r, 0.10, 0.50, 246.94, 2.6, 0.10, 0.30, 1.20)   // B3
-        for (k in zig.indices) {
-            val pan = if (k % 2 == 0) 0.15 else 0.85
-            val vol = 0.18 + 0.05 * sin(PI * k / zig.size)
-            placedPluck(l, r, 0.105 * k, pan, e[zig[k]], 0.9, vol, 5.5, 0.16)
-        }
-        placedVelvet(l, r, 1.70, 0.35, 329.63, 1.6, 0.14)
-        placedVelvet(l, r, 1.70, 0.50, 493.88, 1.6, 0.13)
-        placedVelvet(l, r, 1.72, 0.65, 659.25, 1.6, 0.09)
-        val tail = doubleArrayOf(659.25, 493.88, 392.00, 329.63)
-        for (k in tail.indices) {
-            val pan = if (k % 2 == 0) 0.25 else 0.75
-            placedPluck(l, r, 2.20 + 0.20 * k, pan, tail[k], 0.6, 0.09, 4.0, 0.10)
-        }
-        val lr = reverb(l, 0.50, 1.1, 0.80)
-        val rr = reverb(r, 0.50, 1.3, 0.80)
-        finishSoft(lr, 115.0, 2400.0)
-        finishSoft(rr, 115.0, 2400.0)
         return Pair(lr, rr)
     }
 
