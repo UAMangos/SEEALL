@@ -882,11 +882,11 @@ private const val TW_PI = 3.1415927f
 private const val TW_SQRT2 = 1.4142135f
 private const val TW_2PI_3 = 2.0943952f
 
-private const val HZ_RINGS = 3            // кольца неоновой дымки
-private val HZ_CENTER = floatArrayOf(0.80f, 0.50f, 0.20f)   // уровни колец: низ, середина, верх
-private const val HZ_AMP = 0.14f
-private const val HZ_RAMP = 9              // ступени цвета дымки по высоте
-private const val HZ_N = 56               // облачков в кольце
+private const val HZ_RINGS = 5            // кольца неоновой дымки
+private val HZ_CENTER = floatArrayOf(0.84f, 0.66f, 0.48f, 0.30f, 0.14f)   // 5 уровней колец: от основания к вершине
+private const val HZ_AMP = 0.07f
+private const val HZ_RAMP = 5              // ступени цвета дымки по высоте
+private const val HZ_N = 88               // облачков в кольце
 private const val HZ_RISE_MS = 3000f      // полный цикл вверх-вниз; 6000 / 3000 — целое число, цикл без шва
 
 /** Индексы отметок, на которых стоят технологические площадки (балконы). */
@@ -1569,17 +1569,16 @@ private fun DrawScope.drawHazeRings(tc: TowerCache, gc: SceneCache, ms: Float, q
     val cyc = ms / SOTA_PERIOD_MS * (2f * TW_PI)
     val rot = cyc * 2f                       // два оборота за цикл
     val rise = ms / HZ_RISE_MS * (2f * TW_PI)
-    val sideMul = if (front) 1f else 0.62f
+    val sideMul = if (front) 2.5f else 0.70f   // передняя дуга в 2.5 раза ярче
     val step = 2f * TW_PI / HZ_N
     for (r in 0 until HZ_RINGS) {
         // у каждого кольца свой ярус (золото снизу, бирюза в середине, маджента сверху) и плавный
         // синусоидальный ход вверх по конусу и обратно вниз — без обрыва, периоды кратны циклу 6 с
-        val f = HZ_CENTER[r] - HZ_AMP * sin(rise + r * 1.2f)   // 1 — основание, 0 — вершина
+        val f = HZ_CENTER[r] - HZ_AMP * sin(rise + r * 1.26f)   // 1 — основание, 0 — вершина
         val y = tc.topY + span * f
         val rr0 = size.width * (0.070f + 0.098f * f)           // сужение к вершине
         val pr = rr0 * 0.20f
-        val ci = ((1f - f) * (HZ_RAMP - 1) + 0.5f).toInt().coerceIn(0, HZ_RAMP - 1)
-        val brush = gc.hazeBrush[ci]
+        val brush = gc.hazeBrush[r]   // цвет яруса: золото → лайм → циан → электрик → маджента
         val sc = pr / (10f * u)
         val sc2 = sc * 1.9f
         for (j in 0 until HZ_N) {
@@ -1598,7 +1597,7 @@ private fun DrawScope.drawHazeRings(tc: TowerCache, gc: SceneCache, ms: Float, q
                 scale(sc, Offset.Zero) {
                     drawCircle(brush, 10f * u, Offset.Zero, alpha = a, blendMode = BlendMode.Plus)
                 }
-                if ((j and 1) == 0) {
+                if (front || (j and 1) == 0) {
                     scale(sc2, Offset.Zero) {
                         drawCircle(brush, 10f * u, Offset.Zero, alpha = a * 0.30f, blendMode = BlendMode.Plus)
                     }
@@ -1999,8 +1998,8 @@ private class SceneCache(w: Float, h: Float, tc: TowerCache) {
         val hw = 17f * u
         val hd = 10f * u
         val hh = 25f * u
-        val cx = tc.pedHalf * 1.10f + hw * 0.60f
-        val cz = tc.pedHalf * 0.78f
+        val cx = tc.pedHalf * 1.10f + hw * 1.45f + 6f * u
+        val cz = tc.pedHalf * 0.95f
         val ang = -0.50f
         val ca = cos(ang)
         val sa = sin(ang)
@@ -2115,12 +2114,11 @@ private class SceneCache(w: Float, h: Float, tc: TowerCache) {
         val rc = Color(0xFF00FF9D)
         rubyGlow = Brush.radialGradient(listOf(RubyLamp, Color.Transparent), center = Offset.Zero, radius = 7f * u)
         // палитра дымки по высоте: золотисто-янтарный → бирюзово-циановый → неоново-розовый; края мягко тают в ноль
-        val hzGold = Color(0xFFFFB13B)
-        val hzCyan = Color(0xFF2FF0E0)
-        val hzPink = Color(0xFFFF3FC4)
+        val hzCols = arrayOf(
+            Color(0xFFFFB13B), Color(0xFF8CFF3A), Color(0xFF3AF0F4), Color(0xFF2F6BFF), Color(0xFFFF3FC4)
+        )
         hazeBrush = Array(HZ_RAMP) { n ->
-            val fr = n / (HZ_RAMP - 1f)
-            val c = if (fr < 0.5f) lerp(hzGold, hzCyan, fr * 2f) else lerp(hzCyan, hzPink, (fr - 0.5f) * 2f)
+            val c = hzCols[n]
             Brush.radialGradient(
                 0f to c.copy(alpha = 0.90f),
                 0.40f to c.copy(alpha = 0.42f),
