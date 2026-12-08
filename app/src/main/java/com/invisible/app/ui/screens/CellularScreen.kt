@@ -685,7 +685,7 @@ private fun DrawScope.drawRecvRings(pc: PhoneCache, t: Float, front: Boolean, gl
  * диагональными отражениями и бегущей полосой. При касании волной ([flash]) на экране вспыхивает индикатор приёма.
  * Начало координат — центр телефона.
  */
-private fun DrawScope.drawPhone3D(pc: PhoneCache, bars: Float, color: Color, ms: Float, scr: Float, rs: Float, flash: Float) {
+private fun DrawScope.drawPhone3D(pc: PhoneCache, ms: Float, scr: Float, rs: Float, flash: Float) {
     val u = pc.u
     val pw = pc.pw
     val ph = pc.ph
@@ -763,25 +763,6 @@ private fun DrawScope.drawPhone3D(pc: PhoneCache, bars: Float, color: Color, ms:
     drawCircle(Color(0xFF123A5C), 1.2f * u, Offset(pw * 0.07f, st + 6.5f * u))
 
     if (scr > 0.01f) {
-        // индикатор уровня сигнала (4 полоски) в строке состояния: горят столько делений, сколько даёт реальный dBm
-        val barW = 3.2f * u
-        for (i in 0..3) {
-            val bh = (4f + 3.2f * i) * u
-            val bxx = sl + sw - 6f * u - (3 - i) * (barW + 2f * u) - barW
-            val lit = (bars - i).coerceIn(0f, 1f)
-            drawRect(
-                Color.White.copy(alpha = 0.18f * scr),
-                topLeft = Offset(bxx, st + 14f * u - bh),
-                size = Size(barW, bh)
-            )
-            if (lit > 0.01f) {
-                drawRect(
-                    color.copy(alpha = lit * scr),
-                    topLeft = Offset(bxx, st + 14f * u - bh),
-                    size = Size(barW, bh)
-                )
-            }
-        }
         // иконка приёма: три дуги зажигаются по очереди, в момент вспышки белеют
         val icx = 0f
         val icy = pc.iconCy
@@ -805,29 +786,6 @@ private fun DrawScope.drawPhone3D(pc: PhoneCache, bars: Float, color: Color, ms:
             alpha = scr,
             shadow = pc.nameShadow
         )
-        // крупная шкала сигнала под названием оператора: деления зажигаются по очереди, цвет — по качеству сигнала
-        val mbw = 5.6f * u
-        val mgap = 2.6f * u
-        val mx0 = -(4f * mbw + 3f * mgap) / 2f
-        val mBase = st + sh * 0.77f
-        for (i in 0..3) {
-            val bh = (4f + 3f * i) * u
-            val bxm = mx0 + i * (mbw + mgap)
-            val ign = ((rs - 0.12f * i - 0.15f) / 0.22f).coerceIn(0f, 1f)
-            val lit = (bars - i).coerceIn(0f, 1f) * ign
-            drawRoundRect(
-                Color.White.copy(alpha = 0.13f * scr), Offset(bxm, mBase - bh), Size(mbw, bh), CornerRadius(1.2f * u)
-            )
-            if (lit > 0.01f) {
-                drawRoundRect(
-                    color.copy(alpha = 0.28f * lit * scr),
-                    Offset(bxm - 1.4f * u, mBase - bh - 1.4f * u), Size(mbw + 2.8f * u, bh + 2.8f * u), CornerRadius(2f * u)
-                )
-                drawRoundRect(
-                    color.copy(alpha = lit * scr), Offset(bxm, mBase - bh), Size(mbw, bh), CornerRadius(1.2f * u)
-                )
-            }
-        }
         // строки «данных»
         for (i in 0..2) {
             val lw = sw * (0.62f - 0.12f * i)
@@ -1779,7 +1737,7 @@ private fun signalQuality(dbm: Int?, level: Int, known: Boolean): Float = when {
     else -> (level / 4f).coerceIn(0f, 1f)
 }
 
-/** Число горящих делений на экране телефона: > -75 → 4, > -85 → 3, > -105 → 2, иначе 1. */
+/** Число горящих делений шкалы над телефоном: > -75 → 4, > -85 → 3, > -105 → 2, иначе 1. */
 private fun signalBars(dbm: Int?, level: Int, known: Boolean): Int = when {
     dbm != null -> when {
         dbm > -75 -> 4
@@ -2572,11 +2530,26 @@ private fun DrawScope.drawSota(
 
     translate(px + shakeX, py + shakeY) {
         rotate(-7f + wobble, pivot = Offset.Zero) {
-            drawPhone3D(pc, bars, barColor, ms, scr, rs, g)
+            drawPhone3D(pc, ms, scr, rs, g)
         }
     }
     // передние дуги волн приёма (поверх корпуса)
     translate(px, py) { drawRecvRings(pc, t, true, glowC, coreC, q) }
+
+    // ---- шкала сигнала над телефоном: вспышка при вспышке приёма (g) и при приходе каждого пакета данных ----
+    var pkHit = 0f
+    if (flowAmt > 0.01f) {
+        val nPk = 1 + (4f * q).toInt()
+        for (i in 0 until nPk) {
+            val pos = (fs.down + i / 8f) % 1f
+            if (pos > 0.88f) pkHit = maxOf(pkHit, sin((pos - 0.88f) / 0.12f * pi)) 
+        }
+        pkHit *= flowAmt
+    }
+    drawSignalScale(
+        px + ph * 0.06f + shakeX, py - ph * 0.5f + shakeY, u, bars, barColor,
+        maxOf(g, pkHit * 0.8f), ms / 1000f
+    )
 
 
     // ---- ПОТОК ПАКЕТОВ ВВЕРХ (телефон → вышка): мятные «бусины» идут по линии ответа, их меньше, чем вниз ----
@@ -2650,6 +2623,58 @@ private fun DrawScope.drawSota(
             val head = Offset(ro.x + rdx * pe2, ro.y + rdy * pe2)
             translate(head.x, head.y) {
                 drawCircle(gc.replyHead, 11f * u, Offset.Zero)
+            }
+        }
+    }
+}
+
+/**
+ * Шкала сигнала над телефоном: 4 светящихся деления, горят по реальному dBm, цвет от янтарного к мятному по качеству.
+ * Соединена с телефоном тонкой пунктирной линией. [hit] (0..1) — короткая вспышка делений при получении пакета.
+ * Всё считается из чисел кадра, объекты не создаются. Начало координат — экран сцены.
+ */
+private fun DrawScope.drawSignalScale(
+    cx: Float, phoneTop: Float, u: Float, bars: Float, color: Color, hit: Float, t: Float
+) {
+    val bw = 7.5f * u
+    val gap = 3.4f * u
+    val totalW = 4f * bw + 3f * gap
+    val x0 = cx - totalW / 2f
+    val base = phoneTop - 17f * u
+    val h = hit.coerceIn(0f, 1f)
+    // пунктирная связь шкала → телефон (бегущие штрихи)
+    val dashA = base + 3.5f * u
+    val dashB = phoneTop - 2f * u
+    val seg = (dashB - dashA) / 5f
+    val run = (t * 0.9f) % 1f
+    for (k in 0..4) {
+        if ((k % 2) != 0) continue
+        val y1 = dashA + seg * k
+        val y2 = (y1 + seg * 0.8f).coerceAtMost(dashB)
+        drawLine(color.copy(alpha = 0.40f + 0.35f * h), Offset(cx, y1), Offset(cx, y2), strokeWidth = 1.3f * u, cap = StrokeCap.Round)
+    }
+    drawCircle(color.copy(alpha = 0.55f + 0.4f * h), 1.9f * u, Offset(cx, dashB))
+    // бегущий огонёк по связи
+    val ry = dashA + (dashB - dashA) * run
+    drawCircle(Color.White.copy(alpha = 0.55f * sin(run * 3.14159f)), 1.3f * u, Offset(cx, ry))
+    // деления
+    for (i in 0..3) {
+        val bh = (6f + 5f * i) * u
+        val bx = x0 + i * (bw + gap)
+        val lit = (bars - i).coerceIn(0f, 1f)
+        drawRoundRect(Color.White.copy(alpha = 0.14f), Offset(bx, base - bh), Size(bw, bh), CornerRadius(1.8f * u))
+        if (lit > 0.01f) {
+            val boost = h * (1f - i * 0.12f)
+            drawRoundRect(
+                color.copy(alpha = (0.22f + 0.30f * boost) * lit),
+                Offset(bx - 2.2f * u, base - bh - 2.2f * u), Size(bw + 4.4f * u, bh + 4.4f * u), CornerRadius(3.2f * u)
+            )
+            drawRoundRect(color.copy(alpha = lit), Offset(bx, base - bh), Size(bw, bh), CornerRadius(1.8f * u))
+            if (boost > 0.02f) {
+                drawRoundRect(
+                    Color.White.copy(alpha = 0.75f * boost * lit),
+                    Offset(bx + 1.6f * u, base - bh + 1.6f * u), Size(bw - 3.2f * u, bh - 3.2f * u), CornerRadius(1.2f * u)
+                )
             }
         }
     }
