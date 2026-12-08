@@ -2536,21 +2536,8 @@ private fun DrawScope.drawSota(
     // передние дуги волн приёма (поверх корпуса)
     translate(px, py) { drawRecvRings(pc, t, true, glowC, coreC, q) }
 
-    // ---- шкала сигнала над телефоном: вспышка при вспышке приёма (g) и при приходе каждого пакета данных ----
-    var pkHit = 0f
-    if (flowAmt > 0.01f) {
-        val nPk = 1 + (4f * q).toInt()
-        for (i in 0 until nPk) {
-            val pos = (fs.down + i / 8f) % 1f
-            if (pos > 0.88f) pkHit = maxOf(pkHit, sin((pos - 0.88f) / 0.12f * pi)) 
-        }
-        pkHit *= flowAmt
-    }
-    drawSignalScale(
-        px + ph * 0.06f + shakeX, py - ph * 0.5f + shakeY, u, bars, barColor,
-        maxOf(g, pkHit * 0.8f), ms / 1000f
-    )
-
+    // ---- шкала сигнала над телефоном: появляется при приёме, деления зажигаются по очереди, гаснет вместе с экраном ----
+    drawSignalScale(px + ph * 0.06f + shakeX, py - ph * 0.5f + shakeY, u, bars, barColor, scr, rs)
 
     // ---- ПОТОК ПАКЕТОВ ВВЕРХ (телефон → вышка): мятные «бусины» идут по линии ответа, их меньше, чем вниз ----
     if (flowAmt > 0.01f) {
@@ -2629,50 +2616,48 @@ private fun DrawScope.drawSota(
 }
 
 /**
- * Шкала сигнала над телефоном: 4 светящихся деления, горят по реальному dBm, цвет от янтарного к мятному по качеству.
- * Соединена с телефоном тонкой пунктирной линией. [hit] (0..1) — короткая вспышка делений при получении пакета.
+ * Шкала сигнала над телефоном: появляется в момент приёма и зажигает деления по очереди до реального уровня
+ * (1, 2, 3 или 4 по dBm), потом гаснет вместе с экраном телефона. Цвет — от янтарного к мятному по качеству сигнала.
+ * Соединена с телефоном тонкой пунктирной линией. [vis] (0..1) — общая видимость (как у экрана), [rs] — секунды с момента приёма.
  * Всё считается из чисел кадра, объекты не создаются. Начало координат — экран сцены.
  */
 private fun DrawScope.drawSignalScale(
-    cx: Float, phoneTop: Float, u: Float, bars: Float, color: Color, hit: Float, t: Float
+    cx: Float, phoneTop: Float, u: Float, bars: Float, color: Color, vis: Float, rs: Float
 ) {
+    if (vis < 0.01f) return
     val bw = 7.5f * u
     val gap = 3.4f * u
     val totalW = 4f * bw + 3f * gap
     val x0 = cx - totalW / 2f
     val base = phoneTop - 17f * u
-    val h = hit.coerceIn(0f, 1f)
-    // пунктирная связь шкала → телефон (бегущие штрихи)
+    // пунктирная связь шкала → телефон
     val dashA = base + 3.5f * u
     val dashB = phoneTop - 2f * u
     val seg = (dashB - dashA) / 5f
-    val run = (t * 0.9f) % 1f
     for (k in 0..4) {
         if ((k % 2) != 0) continue
         val y1 = dashA + seg * k
         val y2 = (y1 + seg * 0.8f).coerceAtMost(dashB)
-        drawLine(color.copy(alpha = 0.40f + 0.35f * h), Offset(cx, y1), Offset(cx, y2), strokeWidth = 1.3f * u, cap = StrokeCap.Round)
+        drawLine(color.copy(alpha = 0.50f * vis), Offset(cx, y1), Offset(cx, y2), strokeWidth = 1.3f * u, cap = StrokeCap.Round)
     }
-    drawCircle(color.copy(alpha = 0.55f + 0.4f * h), 1.9f * u, Offset(cx, dashB))
-    // бегущий огонёк по связи
-    val ry = dashA + (dashB - dashA) * run
-    drawCircle(Color.White.copy(alpha = 0.55f * sin(run * 3.14159f)), 1.3f * u, Offset(cx, ry))
-    // деления
+    drawCircle(color.copy(alpha = 0.65f * vis), 1.9f * u, Offset(cx, dashB))
+    // деления: контуры видны всегда, горят по очереди (пауза ~0,14 с), в момент зажигания короткая белая вспышка
     for (i in 0..3) {
         val bh = (6f + 5f * i) * u
         val bx = x0 + i * (bw + gap)
-        val lit = (bars - i).coerceIn(0f, 1f)
-        drawRoundRect(Color.White.copy(alpha = 0.14f), Offset(bx, base - bh), Size(bw, bh), CornerRadius(1.8f * u))
+        val ign = ((rs - 0.15f - 0.14f * i) / 0.12f).coerceIn(0f, 1f)
+        val lit = (bars - i).coerceIn(0f, 1f) * ign
+        drawRoundRect(Color.White.copy(alpha = 0.14f * vis), Offset(bx, base - bh), Size(bw, bh), CornerRadius(1.8f * u))
         if (lit > 0.01f) {
-            val boost = h * (1f - i * 0.12f)
+            val flash = sin(ign * 3.14159f)
             drawRoundRect(
-                color.copy(alpha = (0.22f + 0.30f * boost) * lit),
+                color.copy(alpha = (0.22f + 0.30f * flash) * lit * vis),
                 Offset(bx - 2.2f * u, base - bh - 2.2f * u), Size(bw + 4.4f * u, bh + 4.4f * u), CornerRadius(3.2f * u)
             )
-            drawRoundRect(color.copy(alpha = lit), Offset(bx, base - bh), Size(bw, bh), CornerRadius(1.8f * u))
-            if (boost > 0.02f) {
+            drawRoundRect(color.copy(alpha = lit * vis), Offset(bx, base - bh), Size(bw, bh), CornerRadius(1.8f * u))
+            if (flash > 0.02f) {
                 drawRoundRect(
-                    Color.White.copy(alpha = 0.75f * boost * lit),
+                    Color.White.copy(alpha = 0.75f * flash * lit * vis),
                     Offset(bx + 1.6f * u, base - bh + 1.6f * u), Size(bw - 3.2f * u, bh - 3.2f * u), CornerRadius(1.2f * u)
                 )
             }
