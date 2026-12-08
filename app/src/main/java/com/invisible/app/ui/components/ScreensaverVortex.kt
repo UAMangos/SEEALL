@@ -378,31 +378,3 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
         center = Offset(cx, cy)
     )
 }
-
-@Composable
-fun NeonVortexLayer(
-    time: () -> Float,
-    modifier: Modifier = Modifier.fillMaxSize()
-) {
-    val st = remember { VortexState() }
-    val ydpi = 420f
-    Box(
-        modifier.drawWithCache {
-            val w = size.width
-            val h = size.height
-            val cx = w * 0.5f
-            val cy = h * 0.5f
-            val rad = min(w, h) * V_SIZE
-            val ys = 1f + (V_EXTRA_CM * 0.5f * ydpi / 2.54f) / rad
-            val fog = Brush.radialGradient(
-                listOf(Color(0x28103CFF), Color(0x0C081C80), Color.Transparent),
-                center = Offset(cx, cy),
-                radius = rad * 1.9f
-            )
-            st.ensureShader()
-            onDrawBehind {
-                drawVortex(st, time(), cx, cy, rad, ys, fog)
-            }
-        }
-    )
-}

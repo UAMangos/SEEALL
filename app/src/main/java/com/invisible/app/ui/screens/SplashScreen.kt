@@ -1,5 +1,4 @@
 package com.invisible.app.ui.screens
-import com.invisible.app.ui.components.NeonVortexLayer
 
 import android.graphics.Bitmap
 import android.graphics.LinearGradient
@@ -12,6 +11,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import com.invisible.app.AppLifecycle
 import com.invisible.app.audio.AudioEngine
 import com.invisible.app.ui.components.NeonBackground
 import com.invisible.app.ui.components.NeonCanvas
@@ -48,14 +49,12 @@ import kotlin.math.sqrt
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint as AndroidPaint
 
-// касание шара отключено (раньше стояло `false &&`, что ломало smart cast)
-private const val SPLASH_TOUCH_ENABLED = false
-
 private const val SPHERE_POINTS = 220
 /** Такт музыки заставки: 100 уд/мин (совпадает с SPLASH_BEAT_SEC в AudioEngine). */
 private const val BEAT_S = 0.6f
 private const val SPLASH_TOTAL_S = 60f
 private const val SKIP_AFTER_S = 7f          // полоса заполняется ровно за 7 секунд
+private const val SOUND_FADE_MS = 1800L
 private const val TWO_PI = (2.0 * PI).toFloat()
 
 /** Линии между соседними точками шара (каркас). */
@@ -316,7 +315,7 @@ private fun mixWhite(rgb: Int, f: Float): Int {
  * терминатор (светотень), блик, каркас из точек и линий, светящееся ядро и три орбиты с электронами.
  * Два удара сердца, дыхание, плавные волны. Внизу тонкая (2.5 dp) неоновая полоса загрузки: заполняется
  * ровно за 7 секунд, затем красиво пульсирует; нажатие в любом месте переводит на главный экран
- * (музыку джаза запускает сам главный экран; сама заставка бесшумная).
+ * (и запускает его музыку).
  *
  * Оптимизация отрисовки:
  *  - всё статичное (точки, рёбра, спрайты, буферы) создаётся один раз в remember;
@@ -339,10 +338,18 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
     val finish: () -> Unit = {
         if (!done) {
             done = true
-            // заставка бесшумная: музыку главного экрана запускает сам главный экран (HomeScreen) при входе
+            AudioEngine.fadeOutSplash(SOUND_FADE_MS)
+            if (!idle) AudioEngine.playHomeMusic() // главный экран: тихий джаз (повторный запуск безвреден)
             onFinishedState()
         }
     }
+
+    // Музыка заставки: стартует с экраном и заново запускается, если приложение вернулось из фона
+    val resumes = AppLifecycle.resumeCount
+    LaunchedEffect(resumes) {
+        AudioEngine.setSplashMusicEnabled(false)
+    }
+    DisposableEffect(Unit) { onDispose { AudioEngine.stopSplashMusic() } }
 
     // единое покадровое время: всё в анимации идёт от него, поэтому ход ровный на любой частоте экрана
     LaunchedEffect(Unit) {
@@ -401,11 +408,7 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
                     while (true) {
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
                         val c = ev.changes.firstOrNull()
-                        if (c != null && c.pressed && SPLASH_TOUCH_ENABLED) {
-                            touch[0] = c.position.x
-                            touch[1] = c.position.y
-                            touch[2] = 1f
-                        } else touch[2] = 0f
+                        touch[2] = 0f
                     }
                 }
             }
@@ -417,7 +420,9 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
 
         // withGlow = false: без полноэкранного размытия (оно перерисовывалось каждый кадр и давало фризы);
         // свечение рисуют готовые маски-спрайты
-        if (true) { NeonVortexLayer({ time })
+        if (ball != null && !ball.failed) {
+            // Android 13+: шар рисует AGSL-шейдер (яркая плазма, непрозрачное стекло, мягкий пульс 3,6 с)
+            PlasmaBallLayer(ball, { time }, idle, SKIP_AFTER_S, touch)
         } else NeonCanvas(Modifier.fillMaxSize(), 20.dp, withGlow = false) { glow ->
             val t = time
             val u = 1.dp.toPx()
@@ -433,7 +438,7 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
             if (gfx.musicT != t) {
                 val dtm = if (gfx.musicT < 0f) 1f else (t - gfx.musicT).coerceIn(0f, 0.2f)
                 gfx.musicT = t
-                val target = if (idle && AudioEngine.isMusicPlaying()) 1f else 0f
+                val target = if (AudioEngine.isMusicPlaying()) 1f else 0f
                 gfx.musicK += (target - gfx.musicK) * (1f - exp(-dtm * 1.6f))
             }
             val mk = gfx.musicK
