@@ -177,7 +177,7 @@ object AudioEngine {
     private fun pcmWeather(kind: String) = cached("weather_$kind", 0.24 * WEATHER_GAIN) { genWeather(kind) }
     private fun pcmJoke() = cached("joke", 0.45 * WIDGET_GAIN) { genJokeButton() }
     private fun pcmHomeMusic() = cachedStereo("homeambient", HOME_MUSIC_LEVEL) { genHomeAmbient() }
-    private fun pcmSplashMusic() = cachedStereo("splashsax6", SPLASH_MUSIC_LEVEL) { genSplashGroove() }
+    private fun // pcmSplashMusic() disabled = cachedStereo("splashsax6", SPLASH_MUSIC_LEVEL) { genSplashGroove() }
 
     /** Заранее создаёт звуки в фоне, чтобы первое нажатие не тормозило. */
     fun warmUp() {
@@ -185,7 +185,7 @@ object AudioEngine {
             try {
                 // 1) музыка заставки нужна первой: считаем с обычным приоритетом, чтобы она стартовала без опоздания
                 try {
-                    pcmSplashMusic()
+                    // pcmSplashMusic() disabled
                 } catch (e: Throwable) {
                     android.util.Log.e("AudioEngine", "splash music synth failed", e)
                 }
@@ -597,7 +597,7 @@ object AudioEngine {
             var track: AudioTrack? = null
             try {
                 Thread.currentThread().priority = Thread.MAX_PRIORITY
-                val samples = pcmSplashMusic()
+                val samples = // pcmSplashMusic() disabled
                 val tr = buildTrack(samples, true)
                 track = tr
                 tr.write(samples, 0, samples.size)
