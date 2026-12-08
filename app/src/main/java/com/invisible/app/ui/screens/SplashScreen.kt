@@ -347,7 +347,6 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
     // Музыка заставки: стартует с экраном и заново запускается, если приложение вернулось из фона
     val resumes = AppLifecycle.resumeCount
     LaunchedEffect(resumes) {
-        AudioEngine.setSplashMusicEnabled(false)
     }
     DisposableEffect(Unit) { onDispose { AudioEngine.stopSplashMusic() } }
 
