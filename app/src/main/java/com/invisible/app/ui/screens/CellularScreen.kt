@@ -1617,7 +1617,18 @@ private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Flo
         path.reset()
         path.moveTo(0f, 0f)
         path.lineTo(lx - px, ly - ay)
-        path.quadTo(mx - px, my - ay, rx - px, ry - ay)
+        // квадратичная кривая основания конуса через кубическую (Path.quadTo в этой версии Compose нет)
+        val q0x = lx - px
+        val q0y = ly - ay
+        val q1x = mx - px
+        val q1y = my - ay
+        val q2x = rx - px
+        val q2y = ry - ay
+        path.cubicTo(
+            q0x + (q1x - q0x) * 0.6667f, q0y + (q1y - q0y) * 0.6667f,
+            q2x + (q1x - q2x) * 0.6667f, q2y + (q1y - q2y) * 0.6667f,
+            q2x, q2y
+        )
         path.close()
         val a = ((0.42f + 0.30f * pulse + 0.35f * send) * side).coerceIn(0f, 1f)
         translate(px, ay) { drawPath(path, tc.coneBrush[k], alpha = a) }
