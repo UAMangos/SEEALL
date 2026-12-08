@@ -646,8 +646,7 @@ fun WifiScanScreen(
             CyberRouterView(
                 scanning = scanning,
                 color = c1,
-                color2 = c2,
-                boost = 0f
+                color2 = c2
             )
         },
         row = { n ->

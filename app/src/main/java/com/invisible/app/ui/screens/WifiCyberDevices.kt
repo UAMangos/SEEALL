@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import com.invisible.app.ui.components.frameSeconds
 import com.invisible.app.ui.theme.neonColor
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
@@ -34,8 +33,8 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /*
- * Киберпанк-устройства для экранов Wi-Fi / LAN: многогранный 3D-роутер, голографический узел на
- * двухъярусной платформе и парящий сканер-проектор с 3D-гексагонами.
+ * Киберпанк-устройства для экранов Wi-Fi / LAN: многогранный 3D-роутер и голографический узел на
+ * двухъярусной платформе.
  *
  * Правила (как в GpsSonarScreen): единый кадровый таймер frameSeconds(), отрисовка через drawWithCache.
  * Всё, что зависит только от размера и цвета (грани, кисти, Path, Stroke, вершины), строится ОДИН раз в кэше.
@@ -190,9 +189,6 @@ private fun cylBrush(cx: Float, r: Float, dark: Color, light: Color): Brush = Br
     endX = cx + r
 )
 
-private val TitanLight = Color(0xFF9FB2C6)
-private val TitanMid = Color(0xFF475A70)
-private val TitanDark = Color(0xFF151D28)
 private val Copper = Color(0xFFE08A52)
 private val CopperDark = Color(0xFF8A4A24)
 private val Gold = Color(0xFFFFD36B)
@@ -368,7 +364,6 @@ internal fun CyberRouterView(
     modifier: Modifier = Modifier,
     color: Color = Color(0xFF00E5FF),
     color2: Color = Color.Unspecified,
-    boost: Float = 0f,
     baseHeight: Dp = 300.dp
 ) {
     val ext = animateFloatAsState(
@@ -384,21 +379,21 @@ internal fun CyberRouterView(
             .height(baseHeight)
             .drawWithCache {
                 val c = CyberRouterCache(1.dp.toPx(), size.width, size.height, color, c2)
-                onDrawBehind { drawCyberRouter(c, ext.value, clock.value, boost, color, c2) }
+                onDrawBehind { drawCyberRouter(c, ext.value, clock.value, color, c2) }
             }
     )
 }
 
 /** Объёмные волны: горизонтальные кольца и купольные меридианы вокруг роутера (mode 0 — задняя часть, 1 — передняя). */
-private fun DrawScope.drawRouterWaves(c: CyberRouterCache, wOn: Float, t: Float, boost: Float, color: Color, color2: Color, mode: Int) {
+private fun DrawScope.drawRouterWaves(c: CyberRouterCache, wOn: Float, t: Float, color: Color, color2: Color, mode: Int) {
     if (wOn <= 0.01f) return
-    val spd = (1f / 2.6f) * (1f + 0.7f * boost)
+    val spd = 1f / 2.6f
     val aMode = if (mode == 0) 0.45f else 1f
     for (k in 0..3) {
         val tt = fr(t * spd + k * 0.25f)
         val a = wOn * aMode * (1f - tt).pow(1.3f) * (tt * 5f).coerceAtMost(1f)
         if (a <= 0.01f) continue
-        val r = 0.95f + (0.85f + 0.25f * boost) * tt
+        val r = 0.95f + 0.85f * tt
         val y0 = 0.55f + 0.30f * tt
         val col = mix(color, color2, tt)
         val tint = lightenColor(col, 0.35f)
@@ -424,13 +419,13 @@ private fun DrawScope.drawRouterWaves(c: CyberRouterCache, wOn: Float, t: Float,
     }
 }
 
-private fun DrawScope.drawCyberRouter(c: CyberRouterCache, ext: Float, t: Float, boost: Float, color: Color, color2: Color) {
+private fun DrawScope.drawCyberRouter(c: CyberRouterCache, ext: Float, t: Float, color: Color, color2: Color) {
     val u = c.u
     val cam = c.cam
     val e = sm01(ext)
     val wOn = ((e - 0.30f) / 0.70f).coerceIn(0f, 1f)
     val breath = 0.5f - 0.5f * cos(t * 1.5f)
-    val chase = fr(t / (1.1f - 0.3f * boost))
+    val chase = fr(t / 1.1f)
 
     // свечение пола и контактная тень
     drawOval(c.floorGlow, c.floorTL, c.floorSize, alpha = 0.22f + 0.30f * e)
@@ -443,7 +438,7 @@ private fun DrawScope.drawCyberRouter(c: CyberRouterCache, ext: Float, t: Float,
     }
 
     // задняя часть объёмных волн
-    drawRouterWaves(c, wOn, t, boost, color, color2, 0)
+    drawRouterWaves(c, wOn, t, color, color2, 0)
 
     // --- постамент ---
     drawPath(c.plinthRight.path, c.plinthRight.brush)
@@ -482,7 +477,7 @@ private fun DrawScope.drawCyberRouter(c: CyberRouterCache, ext: Float, t: Float,
     while (i + 3 < c.slits.size) {
         val g = c.slitGroup[s]
         val col = if (g == 1) color2 else color
-        val ph = 0.5f + 0.5f * sin(t * (2.0f + 1.4f * boost) - s * 0.8f)
+        val ph = 0.5f + 0.5f * sin(t * 2.0f - s * 0.8f)
         val a = (0.30f + 0.70f * ph) * vent
         val p0 = Offset(c.slits[i], c.slits[i + 1])
         val p1 = Offset(c.slits[i + 2], c.slits[i + 3])
@@ -521,7 +516,7 @@ private fun DrawScope.drawCyberRouter(c: CyberRouterCache, ext: Float, t: Float,
             color.copy(alpha = 0.55f), Offset(-c.coreRx, -c.coreRy), Size(c.coreRx * 2f, c.coreRy * 2f), style = c.sHair
         )
         drawArc(
-            lightenColor(color2, 0.4f).copy(alpha = 0.95f), (t * (150f + 90f * boost)) % 360f, 70f, false,
+            lightenColor(color2, 0.4f).copy(alpha = 0.95f), (t * 150f) % 360f, 70f, false,
             Offset(-c.coreRx * 0.62f, -c.coreRy * 0.62f), Size(c.coreRx * 1.24f, c.coreRy * 1.24f), style = c.sThin
         )
         drawCircle(Color.White.copy(alpha = 0.55f + 0.45f * pulse), radius = 2.6f * u, center = Offset.Zero)
@@ -536,7 +531,7 @@ private fun DrawScope.drawCyberRouter(c: CyberRouterCache, ext: Float, t: Float,
             // посадочная щель с медным ободком
             drawOval(Color(0xFF05080C), Offset(root.x - 11f * u, root.y - 4f * u), Size(22f * u, 8f * u))
             drawOval(Copper.copy(alpha = 0.85f), Offset(root.x - 11f * u, root.y - 4f * u), Size(22f * u, 8f * u), style = c.sHair)
-            val len = c.bladeLen[b] * e * (1f + 0.12f * boost)
+            val len = c.bladeLen[b] * e
             if (len < 0.03f) continue
             val a = c.tilt[b] * CDEG + sin(t * 1.3f + b * 1.7f) * 0.03f * e
             val sA = sin(a)
@@ -574,7 +569,7 @@ private fun DrawScope.drawCyberRouter(c: CyberRouterCache, ext: Float, t: Float,
             val mid1 = ol(t1, t2, 0.5f)
             drawLine(Color.White.copy(alpha = 0.18f * e), mid0, mid1, 1f * u)
             // бегущие световые импульсы по лезвию
-            val sp = 0.9f + 0.5f * boost
+            val sp = 0.9f
             for (q in 0..1) {
                 val f = fr(t * sp + b * 0.23f + q * 0.5f)
                 val h0 = cam.p(bx + sA * len * f, by + cA * len * f, bz + lean * len * f)
@@ -596,11 +591,11 @@ private fun DrawScope.drawCyberRouter(c: CyberRouterCache, ext: Float, t: Float,
     }
 
     // передняя часть объёмных волн
-    drawRouterWaves(c, wOn, t, boost, color, color2, 1)
+    drawRouterWaves(c, wOn, t, color, color2, 1)
 }
 
 // ============================================================================
-//  2. Голографический узел LAN на двухъярусной платформе (покой и первый проход)
+//  2. Голографический узел LAN на двухъярусной платформе
 // ============================================================================
 
 private class CyberNodeCache(val u: Float, val w: Float, val h: Float, color: Color, color2: Color) {
@@ -884,327 +879,4 @@ private fun DrawScope.drawCyberNode(c: CyberNodeCache, ext: Float, t: Float, col
         color.copy(alpha = 0.55f + 0.35f * e), Offset(cx - c.drPx, c.domeBase - c.drPx * sq), Size(c.drPx * 2f, c.drPx * 2f * sq), style = c.sRim
     )
     drawPath(c.domePath, color.copy(alpha = 0.35f + 0.40f * e), style = c.sRim)
-}
-
-// ============================================================================
-//  3. Парящий 3D-сканер-проектор: конус лучей и объёмные 3D-гексагоны (усиленный проход)
-// ============================================================================
-
-private class CyberScanCache(val u: Float, val w: Float, val h: Float, color: Color, color2: Color) {
-    val cx = w * 0.5f
-    val sq = 0.40f
-    val cam = Cam(cx, h * 0.90f, w * 0.245f, 0f, 23.6f, 14f)
-    val sc = cam.sc
-    val arc = Arc3D(cam, 44)
-    val tmp = Path()
-    val hx = FloatArray(6)
-    val hy = FloatArray(6)
-    val tx = FloatArray(6)
-    val ty = FloatArray(6)
-
-    val floorR = 1.75f
-    val lensMy = 2.06f
-    val apex = cam.p(0f, lensMy - 0.04f, 0f)
-    val floorC = cam.p(0f, 0.02f, 0f)
-    val floorRx = floorR * sc
-    val floorRy = floorRx * sq
-
-    // конус
-    val conePath: Path = Path().apply {
-        moveTo(apex.x, apex.y)
-        lineTo(floorC.x - floorRx, floorC.y)
-        arcTo(Rect(floorC.x - floorRx, floorC.y - floorRy, floorC.x + floorRx, floorC.y + floorRy), 180f, -180f, false)
-        lineTo(apex.x, apex.y)
-        close()
-    }
-    val coneBrush: Brush = Brush.verticalGradient(
-        0f to color.copy(alpha = 0.50f), 0.5f to color.copy(alpha = 0.20f), 1f to color2.copy(alpha = 0.12f),
-        startY = apex.y, endY = floorC.y + floorRy
-    )
-    val floorGlow: Brush = Brush.radialGradient(
-        0f to color.copy(alpha = 0.80f), 0.6f to color.copy(alpha = 0.20f), 1f to Color.Transparent,
-        center = floorC, radius = floorRx * 1.15f
-    )
-    val lensGlow: Brush = Brush.radialGradient(
-        0f to Color.White, 0.18f to lightenColor(color, 0.5f).copy(alpha = 0.95f), 0.5f to color.copy(alpha = 0.40f), 1f to Color.Transparent,
-        center = Offset.Zero, radius = 30f * u
-    )
-    val pulseGlow: Brush = Brush.radialGradient(
-        0f to Color.White, 0.35f to color2.copy(alpha = 0.85f), 1f to Color.Transparent,
-        center = Offset.Zero, radius = 7f * u
-    )
-
-    // корпус сканера (в нулевой позиции; на кадре сдвигается translate по y)
-    val capTop = cam.p(0f, 2.66f, 0f).y
-    val capBot = cam.p(0f, 2.50f, 0f).y
-    val midBot = cam.p(0f, 2.28f, 0f).y
-    val lowBot = cam.p(0f, 2.08f, 0f).y
-    val rCap = 0.62f * sc
-    val rMid = 0.46f * sc
-    val rLow = 0.22f * sc
-    val capSide: Path = frustumPath(cx, capTop, rCap, capBot, rCap, sq)
-    val capBrush: Brush = cylBrush(cx, rCap, Color(0xFF3F5268), Color(0xFFB2C6DA))
-    val midSide: Path = frustumPath(cx, capBot, rCap * 0.96f, midBot, rMid, sq)
-    val midBrush: Brush = cylBrush(cx, rCap, Color(0xFF334559), Color(0xFF93A9BF))
-    val lowSide: Path = frustumPath(cx, midBot, rMid, lowBot, rLow, sq)
-    val lowBrush: Brush = cylBrush(cx, rMid, Color(0xFF263648), Color(0xFF7088A0))
-    val capTopBrush: Brush = Brush.radialGradient(
-        0f to Color(0xFFB8CCE0), 1f to Color(0xFF2A3A4E), center = Offset(cx, capTop - rCap * sq * 0.3f), radius = rCap * 1.1f
-    )
-
-    val floorGlowTL = Offset(floorC.x - floorRx * 1.15f, floorC.y - floorRy * 1.15f)
-    val floorGlowSize = Size(floorRx * 2.3f, floorRy * 2.3f)
-
-    // гексагоны: центр (x, z), радиус, высота, поворот, ориентир по углу для «подсветки лучом»
-    val nodeN = 9
-    val nx = floatArrayOf(-1.20f, -0.55f, 0.35f, 1.20f, 0f, -1.45f, 1.50f, -0.70f, 0.55f)
-    val nz = floatArrayOf(-0.55f, -1.05f, -1.15f, -0.60f, 0.05f, 0.45f, 0.50f, 0.85f, 0.95f)
-    val nr = floatArrayOf(0.24f, 0.22f, 0.23f, 0.24f, 0.36f, 0.25f, 0.25f, 0.23f, 0.24f)
-    val nh = floatArrayOf(0.16f, 0.22f, 0.14f, 0.20f, 0.34f, 0.12f, 0.26f, 0.18f, 0.15f)
-    val nrot = floatArrayOf(0.2f, 0.7f, 0.1f, 0.4f, 0f, 0.5f, 0.9f, 0.3f, 0.6f)
-    val nang = FloatArray(nodeN) { atan2(nz[it], nx[it]) }
-
-    val sWide = Stroke(10f * u, cap = StrokeCap.Round)
-    val sCopper = Stroke(3.4f * u, cap = StrokeCap.Round)
-    val sNeon = Stroke(1.5f * u, cap = StrokeCap.Round)
-    val sThin = Stroke(1.1f * u)
-    val sRim = Stroke(1.5f * u)
-}
-
-@Composable
-internal fun CyberLanScannerView(
-    scanning: Boolean,
-    modifier: Modifier = Modifier,
-    color: Color = Color(0xFFFFB300),
-    color2: Color = Color.Unspecified,
-    baseHeight: Dp = 300.dp
-) {
-    val ext = animateFloatAsState(
-        targetValue = if (scanning) 1f else 0f,
-        animationSpec = tween(900, easing = FastOutSlowInEasing),
-        label = "cyberScannerWake"
-    )
-    val clock = frameSeconds()
-    val c2 = if (color2 == Color.Unspecified) color else color2
-    Spacer(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(baseHeight)
-            .drawWithCache {
-                val c = CyberScanCache(1.dp.toPx(), size.width, size.height, color, c2)
-                onDrawBehind { drawCyberScanner(c, ext.value, clock.value, color, c2) }
-            }
-    )
-}
-
-/** Объёмная шестигранная призма: боковые грани с освещением, верх с бликом и внутренним контуром. */
-private fun DrawScope.drawHexNode(
-    c: CyberScanCache, x: Float, z: Float, r: Float, hgt: Float, rot: Float, col: Color, lit: Float, alpha: Float
-) {
-    val cam = c.cam
-    val u = c.u
-    for (i in 0..5) {
-        val a = rot + i * (CTAU / 6f)
-        val vx = x + r * cos(a)
-        val vz = z + r * sin(a)
-        val b = cam.p(vx, 0.02f, vz)
-        val tp = cam.p(vx, 0.02f + hgt, vz)
-        c.hx[i] = b.x; c.hy[i] = b.y
-        c.tx[i] = tp.x; c.ty[i] = tp.y
-    }
-    // подсветка под призмой
-    val g = cam.p(x, 0.02f, z)
-    drawOval(col.copy(alpha = 0.16f * alpha * (0.5f + lit)), Offset(g.x - r * c.sc * 1.5f, g.y - r * c.sc * 0.62f), Size(r * c.sc * 3f, r * c.sc * 1.24f))
-    val tmp = c.tmp
-    for (i in 0..5) {
-        val j = if (i == 5) 0 else i + 1
-        val am = rot + (i + 0.5f) * (CTAU / 6f)
-        val nxm = cos(am)
-        val nzm = sin(am)
-        if (cam.nz(nxm, nzm) <= 0.02f) continue
-        val sh = (0.5f + 0.5f * (nxm * -0.6f + nzm * 0.55f)).coerceIn(0f, 1f)
-        tmp.reset()
-        tmp.moveTo(c.hx[i], c.hy[i]); tmp.lineTo(c.hx[j], c.hy[j]); tmp.lineTo(c.tx[j], c.ty[j]); tmp.lineTo(c.tx[i], c.ty[i]); tmp.close()
-        drawPath(tmp, mix(darkenColor(col, 0.74f), darkenColor(col, 0.12f), sh).copy(alpha = alpha))
-        // боковая подсветка рёбер
-        drawLine(lightenColor(col, 0.5f).copy(alpha = 0.40f * alpha * (0.4f + sh)), Offset(c.hx[i], c.hy[i]), Offset(c.tx[i], c.ty[i]), 1f * u)
-    }
-    // верхняя грань
-    tmp.reset()
-    tmp.moveTo(c.tx[0], c.ty[0])
-    for (i in 1..5) tmp.lineTo(c.tx[i], c.ty[i])
-    tmp.close()
-    drawPath(tmp, mix(lightenColor(col, 0.30f), col, 0.35f - 0.2f * lit).copy(alpha = alpha))
-    drawPath(tmp, lightenColor(col, 0.7f).copy(alpha = (0.55f + 0.45f * lit) * alpha), style = c.sNeon)
-    // внутренний контур и блик
-    val cc = cam.p(x, 0.02f + hgt, z)
-    tmp.reset()
-    for (i in 0..5) {
-        val px = cc.x + (c.tx[i] - cc.x) * 0.58f
-        val py = cc.y + (c.ty[i] - cc.y) * 0.58f
-        if (i == 0) tmp.moveTo(px, py) else tmp.lineTo(px, py)
-    }
-    tmp.close()
-    drawPath(tmp, Color.White.copy(alpha = (0.30f + 0.55f * lit) * alpha), style = c.sThin)
-    drawCircle(Color.White.copy(alpha = (0.25f + 0.55f * lit) * alpha), radius = r * c.sc * 0.16f, center = Offset(cc.x - r * c.sc * 0.28f, cc.y - r * c.sc * 0.10f))
-}
-
-private fun angDiff(a: Float, b: Float): Float {
-    var d = (a - b) % CTAU
-    if (d > CPI) d -= CTAU
-    if (d < -CPI) d += CTAU
-    return abs(d)
-}
-
-private fun DrawScope.scannerNodes(c: CyberScanCache, e: Float, t: Float, sweepA: Float, color: Color, color2: Color, front: Boolean) {
-    for (i in 0 until c.nodeN) {
-        if ((c.nz[i] >= 0f) != front) continue
-        val lit = (1f - angDiff(sweepA, c.nang[i]) / 0.55f).coerceIn(0f, 1f)
-        val col = if (i % 2 == 0) color else color2
-        val hgt = c.nh[i] * (0.85f + 0.15f * sin(t * 2f + i)) * (1f + 0.35f * lit)
-        drawHexNode(c, c.nx[i], c.nz[i], c.nr[i], hgt, c.nrot[i], col, lit, 0.35f + 0.65f * e)
-    }
-}
-
-private fun DrawScope.scannerRing(c: CyberScanCache, my: Float, r: Float, beta: Float, omega: Float, col: Color, e: Float, mode: Int) {
-    val sB = sin(beta)
-    val cB = cos(beta)
-    val sO = sin(omega)
-    val cO = cos(omega)
-    val p = c.arc.build(
-        0f, my, 0f,
-        cO, 0f, sO,
-        -cB * sO, -sB, cB * cO,
-        r, 0f, CTAU, mode
-    )
-    drawPath(p, col.copy(alpha = 0.14f * (0.4f + 0.6f * e)), style = c.sWide)
-    drawPath(p, (if (mode == 0) CopperDark else Copper).copy(alpha = 0.95f), style = c.sCopper)
-    drawPath(p, lightenColor(col, 0.3f).copy(alpha = 0.55f + 0.45f * e), style = c.sNeon)
-}
-
-private fun DrawScope.drawCyberScanner(c: CyberScanCache, ext: Float, t: Float, color: Color, color2: Color) {
-    val u = c.u
-    val cx = c.cx
-    val sq = c.sq
-    val e = sm01(ext)
-    val sweepA = t * 1.5f
-    val bob = sin(t / 2.4f * CTAU) * 0.05f * c.sc
-
-    // свечение пола под лучом
-    drawOval(c.floorGlow, c.floorGlowTL, c.floorGlowSize, alpha = 0.20f + 0.45f * e)
-    // 3D-кольца по полу, расходящиеся от центра
-    for (k in 0..3) {
-        val tt = fr(t / 2.2f + k * 0.25f)
-        val rr = c.floorRx * (0.25f + 0.80f * tt)
-        val a = (1f - tt).pow(1.4f) * (tt * 6f).coerceAtMost(1f) * (0.35f + 0.65f * e)
-        val col = mix(color, color2, tt)
-        drawOval(col.copy(alpha = 0.10f * a), Offset(c.floorC.x - rr, c.floorC.y - rr * sq), Size(rr * 2f, rr * 2f * sq), style = c.sWide)
-        drawOval(lightenColor(col, 0.3f).copy(alpha = 0.75f * a), Offset(c.floorC.x - rr, c.floorC.y - rr * sq), Size(rr * 2f, rr * 2f * sq), style = c.sThin)
-    }
-    // внешний обод зоны сканирования
-    drawOval(
-        color.copy(alpha = 0.55f), Offset(c.floorC.x - c.floorRx, c.floorC.y - c.floorRy), Size(c.floorRx * 2f, c.floorRy * 2f), style = c.sRim
-    )
-
-    // узлы за лучом
-    scannerNodes(c, e, t, sweepA, color, color2, false)
-
-    // --- полупрозрачный объёмный конус ---
-    drawPath(c.conePath, c.coneBrush, alpha = 0.55f + 0.45f * e)
-    // вращающиеся лучи-спицы от линзы к кромке пола (объём конуса)
-    val spokes = 14
-    for (j in 0 until spokes) {
-        val a = j * (CTAU / spokes) + t * 0.8f
-        val fp = c.cam.p(cos(a) * c.floorR, 0.02f, sin(a) * c.floorR)
-        val depthK = 0.5f + 0.5f * sin(a)   // передние лучи ярче
-        val aa = (0.10f + 0.28f * depthK) * (0.5f + 0.5f * e)
-        drawLine(color.copy(alpha = aa), c.apex, fp, 1.2f * u)
-    }
-    // сканирующий клин: яркий сектор по поверхности конуса
-    run {
-        val a0 = sweepA
-        val a1 = sweepA - 0.42f
-        val p0 = c.cam.p(cos(a0) * c.floorR, 0.02f, sin(a0) * c.floorR)
-        val p1 = c.cam.p(cos(a1) * c.floorR, 0.02f, sin(a1) * c.floorR)
-        val tmp = c.tmp
-        tmp.reset()
-        tmp.moveTo(c.apex.x, c.apex.y); tmp.lineTo(p0.x, p0.y); tmp.lineTo(p1.x, p1.y); tmp.close()
-        drawPath(tmp, lightenColor(color, 0.3f).copy(alpha = 0.20f * (0.4f + 0.6f * e)))
-        drawLine(lightenColor(color, 0.6f).copy(alpha = 0.90f * (0.4f + 0.6f * e)), c.apex, p0, 2f * u, StrokeCap.Round)
-        drawLine(color.copy(alpha = 0.30f), c.apex, p0, 6f * u, StrokeCap.Round)
-    }
-
-    // узлы перед лучом
-    scannerNodes(c, e, t, sweepA, color, color2, true)
-
-    // лучи-связи от линзы к верхушкам гексагонов + бегущие импульсы
-    for (i in 0 until c.nodeN) {
-        val lit = (1f - angDiff(sweepA, c.nang[i]) / 0.55f).coerceIn(0f, 1f)
-        val top = c.cam.p(c.nx[i], 0.02f + c.nh[i] * (1f + 0.35f * lit), c.nz[i])
-        val col = if (i % 2 == 0) color else color2
-        val a = (0.18f + 0.70f * lit) * (0.4f + 0.6f * e)
-        drawLine(col.copy(alpha = 0.14f * a), c.apex, top, 5f * u, StrokeCap.Round)
-        drawLine(lightenColor(col, 0.4f).copy(alpha = 0.85f * a), c.apex, top, 1.3f * u, StrokeCap.Round)
-        val f = fr(t * 0.9f + i * 0.17f)
-        val px = c.apex.x + (top.x - c.apex.x) * f
-        val py = c.apex.y + (top.y - c.apex.y) * f
-        translate(px, py) { drawCircle(c.pulseGlow, radius = 7f * u, center = Offset.Zero, alpha = sin(f * CPI) * (0.4f + 0.6f * e)) }
-    }
-
-    // --- парящий корпус-проектор (покачивается) ---
-    translate(0f, bob) {
-        // задние части колец
-        scannerRing(c, 2.40f, 0.90f, 0.22f, t * 1.4f, color, e, 0)
-        scannerRing(c, 2.30f, 0.74f, -0.18f, -t * 1.9f, color2, e, 0)
-        // нижний конусный отсек, средняя часть, верхняя крышка
-        drawPath(c.lowSide, c.lowBrush)
-        drawPath(c.midSide, c.midBrush)
-        // медный пояс между крышкой и корпусом
-        drawArc(
-            Copper.copy(alpha = 0.95f), 0f, 180f, false,
-            Offset(cx - c.rCap * 0.97f, c.capBot - c.rCap * 0.97f * sq), Size(c.rCap * 1.94f, c.rCap * 1.94f * sq), style = c.sCopper
-        )
-        drawPath(c.capSide, c.capBrush)
-        drawOval(c.capTopBrush, Offset(cx - c.rCap, c.capTop - c.rCap * sq), Size(c.rCap * 2f, c.rCap * 2f * sq))
-        drawOval(
-            lightenColor(color, 0.3f).copy(alpha = 0.40f + 0.50f * e), Offset(cx - c.rCap * 0.82f, c.capTop - c.rCap * 0.82f * sq),
-            Size(c.rCap * 1.64f, c.rCap * 1.64f * sq), style = c.sNeon
-        )
-        // золотая вставка-индикатор на корпусе, бегущие точки
-        for (k in 0..4) {
-            val a = CPI * (0.2f + 0.15f * k)
-            val lx = cx + cos(a) * c.rCap * 0.99f
-            val ly = (c.capTop + c.capBot) * 0.5f + sin(a) * c.rCap * sq * 0.99f
-            val ph = (0.5f + 0.5f * sin(t * 4f - k * 0.9f)) * (0.4f + 0.6f * e)
-            drawCircle(Gold.copy(alpha = 0.30f + 0.70f * ph), 1.9f * u, Offset(lx, ly))
-        }
-        // линза внизу: тёмная оправа, диафрагма и яркое ядро
-        val lensY = c.lowBot
-        drawOval(Copper.copy(alpha = 0.95f), Offset(cx - c.rLow, lensY - c.rLow * sq), Size(c.rLow * 2f, c.rLow * 2f * sq), style = c.sCopper)
-        drawOval(Color(0xFF02060B), Offset(cx - c.rLow * 0.86f, lensY - c.rLow * 0.86f * sq), Size(c.rLow * 1.72f, c.rLow * 1.72f * sq))
-        translate(cx, lensY) {
-            drawCircle(c.lensGlow, radius = 30f * u, center = Offset.Zero, alpha = 0.35f + 0.65f * e)
-            drawOval(
-                Color.White.copy(alpha = 0.55f + 0.45f * e), Offset(-c.rLow * 0.45f, -c.rLow * 0.45f * sq), Size(c.rLow * 0.9f, c.rLow * 0.9f * sq)
-            )
-        }
-        // передние части колец
-        scannerRing(c, 2.40f, 0.90f, 0.22f, t * 1.4f, color, e, 1)
-        scannerRing(c, 2.30f, 0.74f, -0.18f, -t * 1.9f, color2, e, 1)
-        // бусины, бегущие по верхнему кольцу (та же ориентация, что у кольца)
-        run {
-            val sB = sin(0.22f)
-            val cB = cos(0.22f)
-            val om = t * 1.4f
-            val sO = sin(om)
-            val cO = cos(om)
-            for (k in 0..2) {
-                val a = t * (1.6f + 0.4f * k) + k * 2.1f
-                val ca = cos(a)
-                val sa = sin(a)
-                val bp = c.cam.p(0.90f * (ca * cO - sa * cB * sO), 2.40f - 0.90f * sa * sB, 0.90f * (ca * sO + sa * cB * cO))
-                translate(bp.x, bp.y) { drawCircle(c.pulseGlow, radius = 6f * u, center = Offset.Zero, alpha = 0.5f + 0.5f * e) }
-            }
-        }
-    }
 }
