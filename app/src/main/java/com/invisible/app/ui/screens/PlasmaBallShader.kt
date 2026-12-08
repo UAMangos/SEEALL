@@ -58,6 +58,9 @@ import kotlin.math.sin
  *
  * v8: цветные течения стали уже и реже (синяя плазма снова главная), цвета смягчены до «пыльного неона»; пыль снаружи (парус, корона, искры)
  * считается функцией glitO без ровной решётки: ячейки повёрнуты, поле искажено, зёрна разбросаны.
+ *
+ * v9: течения мельче (доли шара, а не пол-шара), малиновый и рубин живут вдоль складок и у поверхности, а не сплошной заливкой объёма:
+ * нет молочно-сиреневого тумана, тёмный центр держится при любой фазе. Вспышки ободка приглушены и ограничены (без белых «шипов» и пересвета).
  * Ручки: HOT_K, AURA_K, RIM_K, WARM_K, SAIL_K в начале шейдера.
  *
  * Все вычисления во float (время растёт без предела, хэши зёрен требуют точности). Без текстур; на uniform уходит 4 вызова за кадр.
@@ -158,11 +161,11 @@ float sailTrail(float f, float k) {
 
 // Два медленно дрейфующих 3D-течения: x = малиново-пурпурное, y = рубиновое (0..1). Точка x — в координатах шара (после rotY).
 float2 flows(float3 x, float t) {
-    float3 w = x * 1.15 + 0.55 * sin(x.yzx * 1.4 + float3(t * 0.07, -t * 0.06, t * 0.05));
+    float3 w = x * 1.9 + 0.50 * sin(x.yzx * 2.2 + float3(t * 0.07, -t * 0.06, t * 0.05));
     float a = 0.5 + 0.5 * sin(w.x * 1.9 + w.y * 1.2 - w.z * 0.8 + t * 0.08);
     float b = 0.5 + 0.5 * sin(w.y * 1.7 - w.x * 1.1 + w.z * 1.3 - t * 0.065 + 2.0);
-    float fM = smoothstep(0.78, 0.99, a);
-    float fR = smoothstep(0.84, 0.99, b) * (1.0 - 0.6 * fM);
+    float fM = smoothstep(0.80, 0.99, a);
+    float fR = smoothstep(0.86, 0.995, b) * (1.0 - 0.6 * fM);
     return float2(fM, fR) * WARM_K;
 }
 
@@ -219,11 +222,11 @@ float3 layerMarch(float2 xy, float z0, float z1, float sgn, float jit, float t, 
         float ep = (rho - 0.985) / 0.07;
         float edgeP = exp(-ep * ep);
 
-        float d = env * (eS * 1.6 + tS * 0.70 + 0.035 + fW * 0.25) + skin * (1.0 + fW * 0.5);
+        float d = env * (eS * 1.6 + tS * 0.70 + 0.035 + fW * 0.10) + skin * (1.0 + fW * 0.5);
         // тело шлейфов: глубокий электрик-синий #0044FF, циан только в коже у края
         float3 col = env * ((e.x + e.y + e.z) * mix(cB * 1.5, cE, 0.10) * 2.6 + tS * 0.70 * cB + 0.035 * cB)
                    + skin * mix(cB * 1.4, cC, 0.30);
-        col += env * warmC * (0.8 + 3.0 * eS + 2.0 * edgeP) * 0.55
+        col += env * warmC * (0.25 + 3.2 * eS + 1.5 * tS + 2.0 * edgeP) * 0.55
              + skin * warmC * 1.3
              + env * cWarm * (fW * (e3S * 4.0 + edgeP * 0.4));
 
@@ -279,9 +282,9 @@ half4 main(float2 fc) {
     // ободок: пушистый и неровный — светится там, где подходят складки и цветные течения, между ними гаснет
     float nm2 = 0.5 + 0.5 * sin(th * 3.0 - t * 0.33 + 1.3 * sin(th * 2.0 + t * 0.21 + 0.7));
     float fz = 0.80 + 0.20 * sin(th * 41.0 + t * 1.7) * sin(th * 27.0 - t * 1.1);
-    float rimK = RIM_K * (0.30 + 0.40 * nm2 + 0.90 * foldE + 0.90 * warmE) * (1.0 + 0.4 * wtop) * fz
-        * (0.6 + 0.4 * iP.z) * (0.9 + 0.2 * pu + 0.15 * dr);
-    float3 rimCol = mix(mix(cC, cWB, 0.35), warmCol, warmE * 0.85) + cWarm * (warmE * foldE * 0.6);
+    float rimK = min(1.0, RIM_K * (0.30 + 0.40 * nm2 + 0.90 * foldE + 0.90 * warmE) * (1.0 + 0.4 * wtop) * fz
+        * (0.6 + 0.4 * iP.z) * (0.9 + 0.2 * pu + 0.15 * dr));
+    float3 rimCol = mix(mix(cC, cWB, 0.35), warmCol, warmE * 0.85) + cWarm * (warmE * foldE * 0.3);
 
     float3 bodyIn = float3(0.0);
     float3 mapped = float3(0.0);
@@ -384,7 +387,7 @@ half4 main(float2 fc) {
 
         // цветные течения снаружи: дымка и тёплый пересвет у края там, где течение выходит к поверхности, плюс искры
         float3 hdrOut = (warmCol * (exp(-ro * 9.0) * 0.45 + exp(-ro * 18.0) * 0.35) * warmE * (0.5 + 0.8 * foldE)
-                + cWarm * (exp(-ro * 30.0) * warmE * foldE * 0.60)) * fk;
+                + cWarm * (exp(-ro * 30.0) * warmE * foldE * 0.30)) * fk;
         float fo = glitO(p + float2(0.02 * sin(t * 0.3), 0.02 * cos(t * 0.27)), 150.0, clamp(warmE * exp(-ro * 5.0) * 0.9, 0.0, 0.8), t * 1.5, 7.0);
         hdrOut += mix(cRb, cWarm, 0.35) * (fo * 1.1 * fk);
 
