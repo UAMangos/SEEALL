@@ -49,7 +49,13 @@ import kotlin.math.sin
  *
  * v6 (свет): перегретые бело-голубые складки (узкое «горячее» ядро ребра листа + мягкая аура вокруг него), сплошной неровный
  * светящийся ободок по всему краю (включая верхнюю правую дугу), выступы пыли за кругом на левом краю подрезаны.
- * Ручки яркости: HOT_K, AURA_K, RIM_K в начале шейдера.
+ *
+ * v7: глубокий электрик-синий (#0044FF) в теле шлейфов, ледяной циан только узкой горящей линией на острых гребнях (HOT_K = 2),
+ * тёмный центр без белёсого тумана. Привязка розового/красного к часам убрана: малиново-пурпурное (#FF00AA) и рубиновое (#FF2A4B)
+ * течения дрейфуют в 3D-объёме (flows), окутывают шар дымкой с той же звёздной пылью, вспыхивают тёплым пересветом на складках и у края
+ * и растворяются в синей плазме. Ободок слабее (RIM_K = 0.55), пушистый и неровный: светится там, где подходят складки и течения.
+ * Верхний правый парус сильнее и выходит дальше (SAIL_K).
+ * Ручки: HOT_K, AURA_K, RIM_K, WARM_K, SAIL_K в начале шейдера.
  *
  * Все вычисления во float (время растёт без предела, хэши зёрен требуют точности). Без текстур; на uniform уходит 4 вызова за кадр.
  * Нагрузка регулируется числом шагов луча (константа 7 в layerMarch, в трёх местах: цикл, деление и dz): 5 шагов дешевле, 9 мягче.
@@ -68,12 +74,17 @@ uniform float4 iP;    // x = время (с), y = пульс, z = плазма (
 uniform float3 iT;    // касание: xy = точка в единицах радиуса шара, z = сила 0..1
 uniform float2 iRot;  // cos и sin медленного поворота шара вокруг вертикали
 
-const float HOT_K = 5.0;    // яркость перегретых складок (0 = выкл.)
-const float AURA_K = 1.0;   // мягкое свечение вокруг складок
-const float RIM_K = 1.0;    // яркость сплошного ободка по краю шара
+const float HOT_K = 2.0;    // яркость горящей линии на острых гребнях складок (0 = выкл.)
+const float AURA_K = 0.55;  // мягкое свечение вокруг складок
+const float RIM_K = 0.55;   // яркость ободка по краю шара
+const float WARM_K = 1.0;   // сила малиновых и рубиновых течений (0 = выкл.)
+const float SAIL_K = 1.0;   // сила верхнего правого паруса
 
-const float3 cHot = float3(0.80, 0.97, 1.0);    // бело-голубой «перегрев» складок
-const float3 cAura = float3(0.05, 0.50, 1.0);   // голубая аура складок
+const float3 cHot = float3(0.30, 0.94, 1.0);    // ледяной циан #00F0FF с лёгким белым, только на гребнях
+const float3 cAura = float3(0.0, 0.28, 1.0);    // глубокая синяя аура складок
+const float3 cMg = float3(1.0, 0.0, 0.667);     // малиново-пурпурное течение #FF00AA
+const float3 cRb = float3(1.0, 0.165, 0.294);   // рубиново-красное течение #FF2A4B
+const float3 cWarm = float3(1.0, 0.62, 0.50);   // тёплый пересвет
 const float3 cB = float3(0.0, 0.267, 1.0);      // синий шлейф #0044FF
 const float3 cC = float3(0.0, 0.898, 1.0);      // ледяной циан #00E5FF
 const float3 cE = float3(0.0, 0.941, 1.0);      // ледяной край парусов #00F0FF
@@ -128,6 +139,16 @@ float sailTrail(float f, float k) {
     return smoothstep(-0.03, 0.05, f) * exp(-max(f, 0.0) * k);
 }
 
+// Два медленно дрейфующих 3D-течения: x = малиново-пурпурное, y = рубиновое (0..1). Точка x — в координатах шара (после rotY).
+float2 flows(float3 x, float t) {
+    float3 w = x * 1.15 + 0.55 * sin(x.yzx * 1.4 + float3(t * 0.07, -t * 0.06, t * 0.05));
+    float a = 0.5 + 0.5 * sin(w.x * 1.9 + w.y * 1.2 - w.z * 0.8 + t * 0.08);
+    float b = 0.5 + 0.5 * sin(w.y * 1.7 - w.x * 1.1 + w.z * 1.3 - t * 0.065 + 2.0);
+    float fM = smoothstep(0.50, 0.92, a);
+    float fR = smoothstep(0.55, 0.94, b) * (1.0 - 0.6 * fM);
+    return float2(fM, fR) * WARM_K;
+}
+
 float3 rotY(float3 v) {
     return float3(v.x * iRot.x + v.z * iRot.y, v.y, -v.x * iRot.y + v.z * iRot.x);
 }
@@ -150,9 +171,6 @@ float3 layerMarch(float2 xy, float z0, float z1, float sgn, float jit, float t, 
     float3 qs = float3(0.0);
     float dsum = 0.0;
     float dz = abs(z1 - z0) / 7.0;
-    float3 H6 = float3(0.27, 0.96, 0.25);   // 5–6 часов: бело-жёлтый пересвет
-    float3 H4 = float3(0.86, 0.51, 0.35);          // 4 часа: малиновый/фиолетовый отблеск
-    float3 H10 = float3(-0.86, -0.51, 0.30);       // 10 часов: красный
     for (int i = 0; i < 7; i++) {
         float z = mix(z0, z1, (float(i) + jit) / 7.0);
         float3 xv = float3(xy, z * sgn);
@@ -163,9 +181,9 @@ float3 layerMarch(float2 xy, float z0, float z1, float sgn, float jit, float t, 
         float3 e = float3(sailEdge(F.x, 0.10), sailEdge(F.y, 0.10), sailEdge(F.z, 0.10)) * shd * float3(1.0, 1.0, 0.8);
         float3 tr = float3(sailTrail(F.x, 2.3), sailTrail(F.y, 2.3), sailTrail(F.z, 2.6)) * shd * float3(1.0, 0.85, 0.55);
         float eS = e.x + e.y + e.z;
-        // перегретое ядро ребра (e^3 * shade: уже и ярче основного края) и широкая аура вокруг него
+        // горящая линия только на самых острых гребнях (e^5 * shade) и широкая аура вокруг него
         float3 e0 = float3(sailEdge(F.x, 0.10), sailEdge(F.y, 0.10), sailEdge(F.z, 0.10));
-        float3 e3 = e0 * e0 * e0 * shd * float3(1.0, 1.0, 0.8);
+        float3 e3 = e0 * e0 * e0 * e0 * e0 * shd * float3(1.0, 1.0, 0.8);
         float3 eA = float3(sailEdge(F.x, 0.30), sailEdge(F.y, 0.30), sailEdge(F.z, 0.30)) * shd * float3(1.0, 1.0, 0.8);
         float tS = tr.x + tr.y + tr.z;
 
@@ -175,22 +193,22 @@ float3 layerMarch(float2 xy, float z0, float z1, float sgn, float jit, float t, 
         float sk = (rho - 0.985) / 0.045;
         float skin = exp(-sk * sk) * (0.05 * nmk + 0.50 * clamp(eS + tS * 0.5, 0.0, 1.5));
 
-        // малиновая прожилка: один из листов окрашивается в маджента вдоль диагонали
-        float2 vr = xy - float2(-0.62, -0.30);
-        float al = dot(vr, float2(0.608, 0.794)) / 1.512;
-        float off = dot(vr, float2(-0.794, 0.608));
-        float mag = smoothstep(0.05, 0.70, al) * exp(-off * off * 4.0);
+        // течения малиново-пурпурного и рубинового: дрейфуют в 3D-объёме, окутывают дымкой,
+        // вспыхивают тёплым пересветом на складках и у края сферы, дальше растворяются в синей плазме
+        float2 fl2 = flows(rotY(xv), t);
+        float fW = fl2.x + fl2.y;
+        float3 warmC = cMg * fl2.x + cRb * fl2.y;
+        float e3S = e3.x + e3.y + e3.z;
+        float ep = (rho - 0.985) / 0.07;
+        float edgeP = exp(-ep * ep);
 
-        float3 dir = xv / max(rho, 0.001);
-        float h6 = exp((dot(dir, H6) - 1.0) * 14.0);
-        float h4 = exp((dot(dir, H4) / 1.06 - 1.0) * 36.0);
-        float h10 = exp((dot(dir, H10) - 1.0) * 28.0) * 0.65;
-
-        float d = env * (eS * 1.6 + tS * 0.70 + 0.035) + skin;
-        float3 col = env * ((e.x + e.y) * mix(cB * 1.5, cE, 0.50) * 2.6 + e.z * mix(mix(cB * 1.5, cE, 0.50), cM, mag) * 2.6 + tS * 0.70 * cB + 0.035 * cB)
-                   + skin * mix(cC, cWB, 0.30);
-        col += (skin + env * eS * 1.6) * (cO * (h6 * 0.9) + cY * (h6 * h6 * 1.2) + cW * (h6 * h6 * h6 * h6 * 1.5) + cCr * (h6 * 0.5)
-                   + cM * (h4 * 0.45) + cCr * (h4 * 0.1 + h10 * 0.6));
+        float d = env * (eS * 1.6 + tS * 0.70 + 0.035 + fW * 0.45) + skin * (1.0 + fW * 0.8);
+        // тело шлейфов: глубокий электрик-синий #0044FF, циан только в коже у края
+        float3 col = env * ((e.x + e.y + e.z) * mix(cB * 1.5, cE, 0.10) * 2.6 + tS * 0.70 * cB + 0.035 * cB)
+                   + skin * mix(cB * 1.4, cC, 0.30);
+        col += env * warmC * (1.0 + 3.2 * eS + 2.0 * edgeP) * 0.9
+             + skin * warmC * 2.2
+             + env * cWarm * (fW * (e3S * 4.0 + edgeP * 0.4));
 
         acc += col * dz;
         hotS += env * (e3.x + e3.y + e3.z) * dz;
@@ -225,20 +243,28 @@ half4 main(float2 fc) {
     // мягкая граница шара (несколько пикселей)
     float inside = 1.0 - smoothstep(1.0 - 3.0 / iCR.z, 1.0 + 4.0 / iCR.z, r);
 
-    // угловые акценты (ось y экрана вниз): 5–6 ч — взрывной пересвет, 4 ч — малиновый отблеск, 10 ч — красный, 11–12 ч — ледяная корона
-    float cb = 0.5 + 0.5 * cos(th - 1.30);
-    float wb = pow(cb, 36.0);
-    float wbw = pow(cb, 7.0);
-    float w4 = pow(0.5 + 0.5 * cos(th - 0.52), 20.0);
-    float w10 = pow(0.5 + 0.5 * cos(th - 3.67), 22.0) * 0.65;
+    // ледяная корона на 11–12 ч и неровность края (ось y экрана вниз); розовое и красное больше не привязаны к часам
     float wtop = pow(0.5 + 0.5 * cos(th + 1.85), 5.0);
     float nm = 0.5 + 0.5 * sin(th * 5.0 + t * 0.45 + 1.7 * sin(th * 2.0 + t * 0.30));
     float fk = gain * (0.85 + 0.25 * dr + 0.20 * pu);
 
-    // сплошной светящийся ободок по всему краю: неровный по яркости, ярче сверху, холоднее справа к фиолетовому, у 5–6 ч уступает пересвету
+    // что происходит в объёме на самом краю: точка силуэта в координатах потока (с учётом вихря tw при rc = 1);
+    // там считаем, подходит ли складка и есть ли малиновое/рубиновое течение — от этого зависит свет ободка снаружи и внутри
+    float twE = 0.85 + 0.30 * sin(t * 0.19);
+    float3 xE = rotY(float3(cos(th + twE), sin(th + twE), 0.0));
+    float3 qE;
+    float3 FE = ribbonField(xE, t, qE);
+    float foldE = clamp(sailEdge(FE.x, 0.22) + sailEdge(FE.y, 0.22) + sailEdge(FE.z, 0.22), 0.0, 1.0);
+    float2 flE = flows(xE, t);
+    float warmE = clamp(flE.x + flE.y, 0.0, 1.0);
+    float3 warmCol = (cMg * flE.x + cRb * flE.y) / max(flE.x + flE.y, 0.001);
+
+    // ободок: пушистый и неровный — светится там, где подходят складки и цветные течения, между ними гаснет
     float nm2 = 0.5 + 0.5 * sin(th * 3.0 - t * 0.33 + 1.3 * sin(th * 2.0 + t * 0.21 + 0.7));
-    float rimK = RIM_K * (0.55 + 0.45 * nm2) * (1.0 + 0.5 * wtop) * (1.0 - 0.7 * wb) * (0.6 + 0.4 * iP.z) * (0.9 + 0.2 * pu + 0.15 * dr);
-    float3 rimCol = mix(mix(cC, cWB, 0.55), cM, 0.35 * (0.5 + 0.5 * cos(th - 0.2)));
+    float fz = 0.80 + 0.20 * sin(th * 41.0 + t * 1.7) * sin(th * 27.0 - t * 1.1);
+    float rimK = RIM_K * (0.30 + 0.40 * nm2 + 0.90 * foldE + 0.90 * warmE) * (1.0 + 0.4 * wtop) * fz
+        * (0.6 + 0.4 * iP.z) * (0.9 + 0.2 * pu + 0.15 * dr);
+    float3 rimCol = mix(mix(cC, cWB, 0.35), warmCol, warmE * 0.85) + cWarm * (warmE * foldE * 0.6);
 
     float3 bodyIn = float3(0.0);
     float3 mapped = float3(0.0);
@@ -300,22 +326,22 @@ half4 main(float2 fc) {
         float3 glass = float3(0.006, 0.018, 0.062) + cB * (0.04 * omz * omz);
         float rimSoft = exp(-dpx / 70.0);
 
-        // нижний пересвет 5–6 ч: локальный взрыв — бело-жёлтое ядро, огненно-красные и малиновые искры
+        // цветные течения у края: дымка малиново-пурпурного и рубинового там, где течение подходит к поверхности,
+        // тёплый пересвет — где оно встречает складку; всё плывёт вместе с шаром
         float hdrWide = exp(-dpx / 45.0);
         float hdrCore = exp(-dpx * dpx / 110.0);
         float hdrWhite = exp(-dpx * dpx / 30.0);
-        float3 hdr = (cCr * (hdrWide * 0.55) + cP * (hdrWide * 0.25) + cO * (hdrCore * 1.2) + cY * (hdrCore * 0.9)
-                + cW * (hdrWhite * 2.0)) * (wb * fk)
-            + cCr * (hdrWide * 0.35) * (wbw * 0.5 * fk)
-            + (cM * (hdrWide * 0.70) + cCr * (hdrWide * 0.30)) * (w4 * fk)
-            + (cCr * (hdrWide * 0.60) + cO * (hdrCore * 0.35)) * (w10 * fk);
         float3 nS = rotY(float3(ps, sqrt(max(1.0 - min(dot(ps, ps), 0.998), 0.0))));
-        float fl = glit(nS, 170.0, clamp(wbw * exp(-dpx / 70.0) * 1.4, 0.0, 1.0), t * 1.5, 123.0);
-        hdr += mix(cR, cY, 0.40) * (fl * 1.3 * fk);
+        float2 flS = flows(nS, t);
+        float fWs = flS.x + flS.y;
+        float3 warmS = cMg * flS.x + cRb * flS.y;
+        float3 hdr = (warmS * (hdrWide * 0.55 + hdrCore * 0.50) + cWarm * (fWs * (hdrWhite * 0.55 + foldE * hdrCore * 0.90))) * fk;
+        float fl = glit(nS, 170.0, clamp(fWs * exp(-dpx / 70.0) * 1.4, 0.0, 1.0), t * 1.5, 123.0);
+        hdr += mix(cRb, cWarm, 0.40) * (fl * 1.1 * fk);
 
         float3 touchGlow = mix(cB, cC, 0.5 + 0.5 * sin(t * 1.4)) * (g * 0.30 * gain);
         float dnI = max(1.0 - r, 0.0) * 464.0;   // глубина от края в «пикселях» шара при радиусе 464
-        float3 rimIn = rimCol * ((exp(-dnI * dnI / 11.5) * 1.25 + exp(-dnI / 26.0) * 0.22) * rimK);
+        float3 rimIn = rimCol * ((exp(-dnI * dnI / 24.0) * 0.95 + exp(-dnI / 30.0) * 0.30) * rimK);
         bodyIn = glass + hdr * 0.85 + cB * (rimSoft * 0.10 + omz * omz * omz * 0.18) + touchGlow + rimIn;
     }
 
@@ -323,32 +349,30 @@ half4 main(float2 fc) {
     float3 outCol = float3(0.0);
     if (r > 0.96) {
         float ro = max(r - 1.0, 0.0);
-        float coronaD = exp(-ro * 10.0) * (0.15 + 0.30 * nm);
+        float coronaD = exp(-ro * 8.0) * (0.22 + 0.40 * nm) * (0.6 + 0.8 * foldE);
 
         // верхний правый парус: от 12 до 2 часов, выходит за круг широким полупрозрачным шлейфом из звёздной пыли
         float ang = th + 1.05;
-        float wa = exp(-ang * ang / 0.26);
-        float reach = 0.10 + 0.36 * wa + 0.05 * sin(th * 6.0 + t * 0.35);
-        float pd = wa * (1.0 - smoothstep(reach * 0.30, reach, ro)) * smoothstep(0.0, 0.05, ro) * (0.75 + 0.25 * sin(ro * 11.0 + th * 4.0 - t * 0.50));
+        float wa = exp(-ang * ang / 0.34);
+        float reach = 0.12 + 0.50 * wa * SAIL_K + 0.05 * sin(th * 6.0 + t * 0.35);
+        float pd = wa * min(SAIL_K, 1.3) * (1.0 - smoothstep(reach * 0.30, reach, ro)) * smoothstep(0.0, 0.05, ro) * (0.75 + 0.25 * sin(ro * 11.0 + th * 4.0 - t * 0.50));
         float dd = clamp(max(pd, coronaD), 0.0, 1.0);
-        float gp = glit(float3(p + float2(0.03 * sin(t * 0.23), 0.03 * cos(t * 0.19)), 0.37), 190.0, dd * 0.85, t, 5.0);
+        float gp = glit(float3(p + float2(0.03 * sin(t * 0.23), 0.03 * cos(t * 0.19)), 0.37), 190.0, dd * 0.92, t, 5.0);
         float3 plumeCol = mix(cB, cC, 0.30 + 0.40 * pd);
-        float3 plume = plumeCol * (dd * 0.14 * gain) + mix(plumeCol, cWB, 0.25) * (gp * 0.8 * gain);
+        plumeCol = mix(plumeCol, warmCol, warmE * 0.5 * (1.0 - wa) * exp(-ro * 8.0));
+        float3 plume = plumeCol * (dd * 0.22 * gain) + mix(plumeCol, cWB, 0.25) * (gp * 1.25 * gain);
 
         // ровное голубое гало (размытое) и ледяная корона на 11–12 часах
-        float3 halo = mix(cB, cC, 0.6) * (exp(-ro * 12.0) * 0.18 * gain) + cE * (exp(-ro * 14.0) * wtop * 0.50 * gain);
+        float3 halo = mix(cB, cC, 0.35) * (exp(-ro * 12.0) * 0.12 * gain) + cE * (exp(-ro * 14.0) * wtop * 0.50 * gain);
 
-        // нижний пересвет снаружи: ядро, дымка вниз и искры
-        float3 hdrOut = (cCr * (exp(-ro * 9.0) * 0.70) + cO * (exp(-ro * 18.0) * 0.65) + cY * (exp(-ro * 26.0) * 0.50)
-                + cW * (exp(-ro * 40.0) * 0.80)) * (wb * fk)
-            + (cCr * 0.50 + cP * 0.30) * (exp(-ro * 4.5) * wbw * 0.45 * fk)
-            + (cM * (exp(-ro * 12.0) * 0.60) + cCr * (exp(-ro * 24.0) * 0.30)) * (w4 * fk)
-            + (cCr * (exp(-ro * 12.0) * 0.50) + cO * (exp(-ro * 24.0) * 0.30)) * (w10 * fk);
-        float fo = glit(float3(p + float2(0.02 * sin(t * 0.3), 0.02 * cos(t * 0.27)), 0.91), 170.0, clamp(wbw * exp(-ro * 5.0) * 1.2, 0.0, 1.0), t * 1.5, 7.0);
-        hdrOut += mix(cR, cY, 0.35) * (fo * 1.2 * fk);
+        // цветные течения снаружи: дымка и тёплый пересвет у края там, где течение выходит к поверхности, плюс искры
+        float3 hdrOut = (warmCol * (exp(-ro * 9.0) * 0.45 + exp(-ro * 18.0) * 0.35) * warmE * (0.5 + 0.8 * foldE)
+                + cWarm * (exp(-ro * 30.0) * warmE * foldE * 0.60)) * fk;
+        float fo = glit(float3(p + float2(0.02 * sin(t * 0.3), 0.02 * cos(t * 0.27)), 0.91), 170.0, clamp(warmE * exp(-ro * 5.0) * 1.2, 0.0, 1.0), t * 1.5, 7.0);
+        hdrOut += mix(cRb, cWarm, 0.35) * (fo * 1.1 * fk);
 
         float dnO = ro * 464.0;
-        float3 rimOut = rimCol * ((exp(-dnO * dnO / 11.5) * 1.25 + exp(-dnO / 26.0) * 0.22) * rimK);
+        float3 rimOut = rimCol * ((exp(-dnO * dnO / 24.0) * 0.95 + exp(-dnO / 30.0) * 0.30) * rimK);
         outCol = plume + halo + hdrOut + rimOut;
     }
 
@@ -357,7 +381,7 @@ half4 main(float2 fc) {
     float ga = clamp(max(spill.r, max(spill.g, spill.b)), 0.0, 1.0);
     float outA = clamp(inside + ga * (1.0 - inside), 0.0, 1.0);
     // плавное растворение: к радиусу 1,75 альфа ровно 0, границы квадрата и круга не видно
-    float edgeFade = 1.0 - smoothstep(1.0, 1.75, rawR);
+    float edgeFade = 1.0 - smoothstep(1.25, 1.75, rawR);
     edgeFade = edgeFade * edgeFade;
     return half4(rgb.r * edgeFade, rgb.g * edgeFade, rgb.b * edgeFade, outA * edgeFade);
 }
