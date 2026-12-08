@@ -69,6 +69,10 @@ import kotlin.math.sin
  * v11: тело синей пыли ярче на ~20% при мягкой S-кривой (чёрный центр и просветы остаются); плавный неоновый перелив
  * циан -> электрик -> фиолет -> маджента вдоль гребней и ободка (neon, neonG, общая палитра в 3D, дрейф во времени);
  * пиксельный дизеринг точки выборки зёрен убирает остаток «тканевой» сетки; пересвет ограничен: белый только крошечным ядром.
+ *
+ * v12: снаружи шара нет ни одной отдельной точки: парус, корона и цветная дымка — только гладкие градиенты (функция glitO удалена);
+ * внутри пыль в 3–4 раза мельче (ячейки около 1 px) и мягче: гладкий туман + тонкий шёлковый шум (silk) + редкие мелкие искры;
+ * волны ярче и окрашены палитрой циан -> электрик -> фиолет -> маджента; ободок мягкий, без белого ядра и резких засветов.
  * Ручки: HOT_K, AURA_K, RIM_K, WARM_K, SAIL_K в начале шейдера.
  *
  * Все вычисления во float (время растёт без предела, хэши зёрен требуют точности). Без текстур; на uniform уходит 4 вызова за кадр.
@@ -137,18 +141,13 @@ float glit(float3 n, float sc, float dens, float t, float seed) {
     return on * (1.0 - smoothstep(0.10, 0.44, length(f - j))) * (0.45 + 0.55 * tw);
 }
 
-// Пыль снаружи шара (парус, корона, искры): 2D-ячейки с поворотом и плавным искажением решётки и сильным разбросом зёрен,
-// поэтому ровных рядов («пиксельной решётки») нет даже там, где пыль плотная.
-float glitO(float2 p2, float sc, float dens, float t, float seed) {
-    float2 q = float2(p2.x * 0.866 - p2.y * 0.5, p2.x * 0.5 + p2.y * 0.866) * sc;
-    q += 0.75 * sin(q.yx * 0.31 + seed) + seed * 7.31;
-    float2 c = floor(q);
-    float2 f = fract(q) - 0.5;
-    float on = step(hash13(float3(c, seed)), dens);
-    float2 j = (float2(hash13(float3(c, seed + 3.7)), hash13(float3(c, seed + 8.3))) - 0.5) * 0.85;
-    float h2 = hash13(float3(c, seed + 21.9));
-    float tw = 0.50 + 0.50 * sin(t * (1.2 + 3.2 * h2) + h2 * 60.0);
-    return on * (1.0 - smoothstep(0.10, 0.40, length(f - j))) * (0.45 + 0.55 * tw);
+// Мягкий шёлковый шум: хэш одной ячейки очень мелкой повёрнутой решётки (~1 px), ячейки лежат в координатах потока.
+// Даёт тонкую живую фактуру тумана без отдельных крупных зёрен.
+float silk(float3 n, float sc, float seed) {
+    float3 q0 = n * sc + seed;
+    float3 q = float3(dot(q0, float3(0.80, 0.36, -0.48)), dot(q0, float3(-0.30, 0.93, 0.21)), dot(q0, float3(0.52, 0.0, 0.85)));
+    q += 0.35 * sin(q.yzx * 0.43 + float3(1.3, 2.9, 4.1));
+    return hash13(floor(q));
 }
 
 // Три поля «листов»: domain warping из двух октав. qo — искажённые координаты потока (в них живут зёрна).
@@ -224,7 +223,7 @@ float3 layerMarch(float2 xy, float z0, float z1, float sgn, float jit, float t, 
         float3 F = ribbonField(rotY(xv), t, q);
 
         float3 e = float3(sailEdge(F.x, 0.07), sailEdge(F.y, 0.07), sailEdge(F.z, 0.07)) * shd * float3(1.0, 1.0, 0.8);
-        float3 tr = float3(sailTrail(F.x, 3.8), sailTrail(F.y, 3.8), sailTrail(F.z, 4.2)) * shd * float3(0.80, 0.68, 0.44);
+        float3 tr = float3(sailTrail(F.x, 3.0), sailTrail(F.y, 3.0), sailTrail(F.z, 3.4)) * shd * float3(0.90, 0.78, 0.50);
         float eS = e.x + e.y + e.z;
         // горящая линия только на самых острых гребнях (e^3 * shade) и широкая аура вокруг него
         float3 e0 = float3(sailEdge(F.x, 0.07), sailEdge(F.y, 0.07), sailEdge(F.z, 0.07));
@@ -233,7 +232,7 @@ float3 layerMarch(float2 xy, float z0, float z1, float sgn, float jit, float t, 
         float tS = tr.x + tr.y + tr.z;
 
         // облако живёт в оболочке: тёмный центр, мягкое растворение за радиусом 1
-        float env = smoothstep(0.30, 0.85, rho) * (1.0 - smoothstep(0.96, 1.06, rho));
+        float env = smoothstep(0.16, 0.72, rho) * (1.0 - smoothstep(0.96, 1.06, rho));
         // тонкая пылевая «кожа» у поверхности шара: даёт контур за счёт длины пути вдоль края, неровная по яркости
         float sk = (rho - 0.985) / 0.045;
         float skin = exp(-sk * sk) * (0.05 * nmk + 0.50 * clamp(eS + tS * 0.5, 0.0, 1.5));
@@ -249,14 +248,16 @@ float3 layerMarch(float2 xy, float z0, float z1, float sgn, float jit, float t, 
 
         float d = env * (eS * 1.6 + tS * 0.70 + 0.015 + fW * eS * 0.60) + skin * (1.0 + fW * 0.5);
         // тело шлейфов: глубокий электрик-синий #0044FF, циан только в коже у края
-        float3 col = env * ((e.x + e.y + e.z) * mix(cB * 1.5, cE, 0.10) * 3.1 + tS * 0.85 * cB + 0.02 * cB)
+        // волны переливаются: электрик-синий тела окрашивается палитрой циан -> электрик -> фиолет -> маджента
+        float3 nc = neon(neonG(rotY(xv), t));
+        float3 col = env * ((e.x + e.y + e.z) * mix(mix(cB * 1.5, cE, 0.10), nc * 1.3, 0.35) * 3.5 + tS * 1.10 * mix(cB, nc, 0.45) + 0.05 * cB)
                    + skin * mix(cB * 1.4, cC, 0.30);
         col += env * warmC * (4.2 * eS + 2.0 * edgeP) * 0.60
              + skin * warmC * 1.3
              + env * cWarm * (fW * (e3S * 4.0 + edgeP * 0.4));
 
         acc += col * dz;
-        hotS += neon(neonG(rotY(xv), t)) * (env * e3S * dz);
+        hotS += nc * (env * e3S * dz);
         auraS += env * (eA.x + eA.y + eA.z) * dz;
         dsum += d * dz;
         qs += q * (d * dz);
@@ -311,7 +312,7 @@ half4 main(float2 fc) {
     float nm2 = 0.5 + 0.5 * sin(th * 3.0 - t * 0.33 + 1.3 * sin(th * 2.0 + t * 0.21 + 0.7));
     float fz = 0.80 + 0.20 * sin(th * 41.0 + t * 1.7) * sin(th * 27.0 - t * 1.1);
     float gate = 0.20 + 0.80 * smoothstep(0.20, 0.60, 0.5 + 0.5 * sin(th * 4.0 + t * 0.21 + 1.5 * sin(th * 7.0 - t * 0.17)));
-    float rimK = min(1.0, RIM_K * gate * (0.25 + 0.35 * nm2 + 1.00 * foldE + 0.90 * warmE) * (1.0 + 0.4 * wtop) * fz
+    float rimK = min(0.85, RIM_K * gate * (0.25 + 0.35 * nm2 + 1.00 * foldE + 0.90 * warmE) * (1.0 + 0.4 * wtop) * fz
         * (0.6 + 0.4 * iP.z) * (0.9 + 0.2 * pu + 0.15 * dr));
     float3 rimCol = mix(neon(neonG(xE, t)), warmCol, warmE * 0.85) + cWarm * (warmE * foldE * 0.15);
 
@@ -356,29 +357,31 @@ half4 main(float2 fc) {
         // ЗЁРНА: облако превращается в мелкую звёздную пыль; плотность зёрен следует за плотностью облака
         // пиксельный дизеринг: случайный сдвиг точки выборки на долю ячейки ломает совпадение решётки зёрен с сеткой пикселей
         float3 dth = (float3(hash13(float3(fc, 1.7)), hash13(float3(fc, 5.3)), hash13(float3(fc, 9.1))) - 0.5) * 0.45;
-        float sF = glit(qF + dth / 150.0, 150.0, clamp(dF * 1.2, 0.0, 0.97), t, 0.0);
-        float sB = glit(qB - dth / 150.0, 150.0, clamp(dB * 1.2, 0.0, 0.97), t * 1.1, 57.0);
+        float sF = glit(qF + dth / 300.0, 300.0, clamp(dF * 0.7, 0.0, 0.9), t, 0.0);
+        float sB = glit(qB - dth / 300.0, 300.0, clamp(dB * 0.7, 0.0, 0.9), t * 1.1, 57.0);
+        float nzF = silk(qF + dth / 420.0, 420.0, 0.0);
+        float nzB = silk(qB - dth / 420.0, 420.0, 57.0);
         float3 colF = min(aF / max(dF, 0.001), float3(1.6));
         float3 colB = min(aB / max(dB, 0.001), float3(1.6));
-        float3 vol = (aF * 0.30 + colF * (sF * 1.35)) + 0.75 * (aB * 0.30 + colB * (sB * 1.35));
+        float3 vol = (aF * (0.50 + 0.25 * nzF) + colF * (sF * 0.80)) + 0.75 * (aB * (0.50 + 0.25 * nzB) + colB * (sB * 0.80));
         // свет складок: гладкая горячая линия + искрящиеся зёрна на ней + мягкая аура вокруг
-        vol += HOT_K * (hF * (0.55 + 1.3 * sF) + 0.55 * hB * (0.55 + 1.3 * sB))
-             + cAura * (AURA_K * (auF * (0.35 + 0.8 * sF) + 0.55 * auB * (0.35 + 0.8 * sB)));
+        vol += HOT_K * (hF * (0.85 + 0.9 * sF) + 0.55 * hB * (0.85 + 0.9 * sB))
+             + cAura * (AURA_K * (auF * (0.55 + 0.5 * sF) + 0.55 * auB * (0.55 + 0.5 * sB)));
         vol *= gain * (0.92 + 0.18 * pu + 0.20 * dr);
         // пик яркости доходит до 1.0; пыль не выходит за круг (подрезаны «горбы» на левом краю)
         float clipOut = 1.0 - smoothstep(1.0, 1.045, r);
-        float3 m0 = float3(1.0) - exp(-vol * 2.25);
+        float3 m0 = float3(1.0) - exp(-vol * 2.5);
         // белый только в крошечном ядре сильных вспышек: общую «серую» составляющую вычитаем, цвет гребней остаётся насыщенным
         float core = smoothstep(1.8, 3.2, max(vol.r, max(vol.g, vol.b)));
         m0 -= min(m0.r, min(m0.g, m0.b)) * (0.50 * (1.0 - core));
-        mapped = mix(m0, m0 * m0 * (float3(3.0) - 2.0 * m0), 0.40) * clipOut;   // мягкая S-кривая: чёрный центр и просветы сохраняются
+        mapped = mix(m0, m0 * m0 * (float3(3.0) - 2.0 * m0), 0.25) * clipOut;   // очень мягкая S-кривая: светлее внутри, но глубина сохраняется
 
         // стекло: глубокий тёмный центр, мягкое свечение к краю
         float rr = min(r, 0.999);
         float zr = sqrt(1.0 - rr * rr);
         float omz = 1.0 - zr;
         float dpx = max((1.0 - r) * iCR.z, 0.0);
-        float3 glass = float3(0.006, 0.018, 0.062) + cB * (0.04 * omz * omz);
+        float3 glass = float3(0.010, 0.030, 0.100) + cB * (0.05 * omz * omz);
         float rimSoft = exp(-dpx / 70.0);
 
         // цветные течения у края: дымка малиново-пурпурного и рубинового там, где течение подходит к поверхности,
@@ -391,13 +394,12 @@ half4 main(float2 fc) {
         float fWs = flS.x + flS.y;
         float3 warmS = cMg * flS.x + cRb * flS.y;
         float3 hdr = (warmS * (hdrWide * 0.55 + hdrCore * 0.50) + cWarm * (fWs * (hdrWhite * 0.55 + foldE * hdrCore * 0.90))) * fk;
-        float fl = glit(nS, 170.0, clamp(fWs * exp(-dpx / 70.0) * 1.4, 0.0, 1.0), t * 1.5, 123.0);
+        float fl = glit(nS, 380.0, clamp(fWs * exp(-dpx / 70.0) * 1.0, 0.0, 0.9), t * 1.5, 123.0);
         hdr += mix(cRb, cWarm, 0.40) * (fl * 1.1 * fk);
 
         float3 touchGlow = mix(cB, cC, 0.5 + 0.5 * sin(t * 1.4)) * (g * 0.30 * gain);
         float dnI = max(1.0 - r, 0.0) * 464.0;   // глубина от края в «пикселях» шара при радиусе 464
-        float3 rimIn = rimCol * ((exp(-dnI * dnI / 30.0) * 0.55 + exp(-dnI / 14.0) * 0.40 + exp(-dnI / 46.0) * 0.20) * rimK)
-            + cW * (exp(-dnI * dnI / 5.0) * 0.30 * rimK * foldE);
+        float3 rimIn = rimCol * ((exp(-dnI * dnI / 60.0) * 0.45 + exp(-dnI / 14.0) * 0.40 + exp(-dnI / 46.0) * 0.20) * rimK);
         bodyIn = glass + hdr * 0.85 + cB * (rimSoft * 0.10 + omz * omz * omz * 0.18) + touchGlow + rimIn;
     }
 
@@ -413,10 +415,10 @@ half4 main(float2 fc) {
         float reach = 0.12 + 0.50 * wa * SAIL_K + 0.05 * sin(th * 6.0 + t * 0.35);
         float pd = wa * min(SAIL_K, 1.3) * (1.0 - smoothstep(reach * 0.30, reach, ro)) * smoothstep(0.0, 0.05, ro) * (0.75 + 0.25 * sin(ro * 11.0 + th * 4.0 - t * 0.50));
         float dd = clamp(max(pd, coronaD), 0.0, 1.0);
-        float gp = glitO(p + float2(0.03 * sin(t * 0.23), 0.03 * cos(t * 0.19)), 170.0, dd * 0.70, t, 5.0);
         float3 plumeCol = mix(cB, cC, 0.30 + 0.40 * pd);
         plumeCol = mix(plumeCol, warmCol, warmE * 0.5 * (1.0 - wa) * exp(-ro * 8.0));
-        float3 plume = plumeCol * (dd * 0.26 * gain) + mix(plumeCol, cWB, 0.25) * (gp * 1.35 * gain);
+        // только гладкий воздушный градиент: ни одной отдельной точки снаружи шара
+        float3 plume = mix(plumeCol, cWB, 0.10) * (dd * 0.36 * gain * (0.85 + 0.15 * sin(ro * 17.0 + th * 6.0 - t * 0.30)));
 
         // ровное голубое гало (размытое) и ледяная корона на 11–12 часах
         float3 halo = mix(cB, cC, 0.35) * (exp(-ro * 12.0) * 0.12 * gain) + cE * (exp(-ro * 14.0) * wtop * 0.50 * gain);
@@ -426,16 +428,13 @@ half4 main(float2 fc) {
         float m2 = 0.35 + 0.65 * smoothstep(0.15, 0.85, 0.5 + 0.5 * sin(th * 9.0 - ro * 14.0 + t * 0.25 + 1.7 * sin(ro * 9.0 + th * 4.0 - t * 0.15)));
         float3 hdrOut = m2 * (warmCol * (exp(-ro * 9.0) * 0.45 + exp(-ro * 18.0) * 0.35) * warmE * (0.5 + 0.8 * foldE)
                 + cWarm * (exp(-ro * 30.0) * warmE * foldE * 0.30)) * fk;
-        float fo = glitO(p + float2(0.02 * sin(t * 0.3), 0.02 * cos(t * 0.27)), 150.0, clamp(warmE * exp(-ro * 5.0) * 0.9 * m2, 0.0, 0.8), t * 1.5, 7.0);
-        hdrOut += mix(cRb, cWarm, 0.35) * (fo * 1.1 * fk);
 
         float dnO = ro * 464.0;
-        float3 rimOut = rimCol * ((exp(-dnO * dnO / 30.0) * 0.55 + exp(-dnO / 14.0) * 0.40 + exp(-dnO / 46.0) * 0.20) * rimK)
-            + cW * (exp(-dnO * dnO / 5.0) * 0.30 * rimK * foldE);
+        float3 rimOut = rimCol * ((exp(-dnO * dnO / 60.0) * 0.45 + exp(-dnO / 14.0) * 0.40 + exp(-dnO / 46.0) * 0.20) * rimK);
         outCol = plume + halo + hdrOut + rimOut;
     }
 
-    float3 rgb = clamp(bodyIn * inside + mapped + outCol * (1.0 - inside), float3(0.0), float3(1.0));
+    float3 rgb = clamp(bodyIn * inside + mapped + outCol * (1.0 - inside) + (hash13(float3(fc, 3.1)) - 0.5) * (1.5 / 255.0), float3(0.0), float3(1.0));
     float3 spill = mapped + outCol * (1.0 - inside);
     float ga = clamp(max(spill.r, max(spill.g, spill.b)), 0.0, 1.0);
     float outA = clamp(inside + ga * (1.0 - inside), 0.0, 1.0);
