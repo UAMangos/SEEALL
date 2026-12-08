@@ -1,4 +1,5 @@
 package com.invisible.app.ui.screens
+import com.invisible.app.ui.components.NeonVortexLayer
 
 import android.graphics.Bitmap
 import android.graphics.LinearGradient
@@ -416,9 +417,7 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
 
         // withGlow = false: без полноэкранного размытия (оно перерисовывалось каждый кадр и давало фризы);
         // свечение рисуют готовые маски-спрайты
-        if (ball != null && !ball.failed) {
-            // Android 13+: шар рисует AGSL-шейдер (яркая плазма, непрозрачное стекло, мягкий пульс 3,6 с)
-            PlasmaBallLayer(ball, { time }, idle, SKIP_AFTER_S, touch)
+        if (true) { NeonVortexLayer({ time })
         } else NeonCanvas(Modifier.fillMaxSize(), 20.dp, withGlow = false) { glow ->
             val t = time
             val u = 1.dp.toPx()

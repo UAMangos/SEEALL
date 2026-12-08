@@ -378,3 +378,14 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
         center = Offset(cx, cy)
     )
 }
+
+@Composable
+fun NeonVortexLayer(
+    time: () -> Float,
+    modifier: Modifier = Modifier.fillMaxSize()
+) {
+    val state = remember { VortexState() }
+    Canvas(modifier = modifier) {
+        drawVortex(time(), MusicPulse.pulse.floatValue, state)
+    }
+}
