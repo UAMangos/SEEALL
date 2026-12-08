@@ -45,16 +45,18 @@ private const val CB_HIDE_MS = 3000L          // через сколько кн�
 private const val CB_WAVE_SPEED = 1.15f       // скорость бега волны по ленте (рад/с)
 
 /**
- * Шейдер «Неоновые кубики 3D-лентой». Стена кубиков-столбиков стоит в перспективе; высота каждого кубика берётся из гладкого
- * поля-ленты (несколько бегущих волн + медленная скрутка), поэтому вся стена плавно изгибается, мягко поднимается гребнями
- * и опускается, как гибкая светящаяся лента. Попиксельно, на GPU: ни путей, ни аллокаций в кадре.
+ * Шейдер «Неоновые кубики 3D-лентой». Стена СПЛОШНЫХ непрозрачных кубиков со скруглёнными рёбрами стоит в перспективе; высота
+ * каждого кубика берётся из гладкого поля-ленты (бегущие волны + медленная скрутка + «заворачивание» координат), поэтому вся стена
+ * плавно изгибается, мягко поднимается гребнями и опускается, как гибкая пластичная лента. Попиксельно, на GPU: ни путей, ни аллокаций в кадре.
  *
  * 1. Луч камеры (высота 3,2, наклон вниз 36°, лёгкое покачивание по курсу) идёт по сетке ячеек (DDA, до 56 шагов).
- * 2. В каждой ячейке столбик высотой H(центр ячейки); луч находит верхнюю грань или боковую.
- * 3. Грани освещаются по нормали ГЛАДКОЙ ленты (а не плоской крышки): на склонах волны верх кубика «наклоняется»,
- *    на гребнях грани ярче и теплее блик, во впадинах темнее.
- * 4. Неоновые рёбра: у границы ячейки, у верхнего края и у стыка с соседним столбиком, ширина рёбер привязана к размеру пикселя (без мерцания).
- * 5. Цвет: циан, синий, фиолет, розовый, мята: плывут по ленте и по времени; вдали туман в тёмно-синий.
+ * 2. В каждой ячейке стоит скруглённый блок (SDF roundBox, радиус скругления ~17% ячейки; между блоками зазор): если луч проходит
+ *    через его объём, 8 шагов трассировки по SDF находят точку на фаске. Передние блоки честно перекрывают задние.
+ * 3. Нормаль блока считается аналитически по SDF и чуть подмешивается к нормали гладкой ленты: верхи «наклоняются» вместе с волной.
+ * 4. Материал: глубокий тёмно-индиговый / графитово-синий матово-глянцевый корпус, острый и мягкий блики, френель с отражением «неба»,
+ *    по верхней грани бежит глянцевый перелив, который вспыхивает на гребнях и в такт музыке.
+ * 5. Неоновая окантовка по скруглённым рёбрам (циан, электрик-синий, фиолет, маджента, мята) + светлые искры в углах; вокруг силуэтов
+ *    ближних блоков мягкое неоновое гало (блум без отдельных проходов). Вдали туман в тёмно-синий.
  *
  * Если шейдер не собрался, остаётся тёмный градиентный фон (заставка не падает).
  */
@@ -64,10 +66,19 @@ uniform float4 iA;    // x = фаза бегущих волн (0..2π), y = ра
 uniform float2 iB;    // фазы медленной скрутки (0..2π)
 uniform float iC;     // покачивание камеры по курсу (рад)
 
-const float CS = 0.24;   // размер ячейки в мире
+const float CS = 0.24;     // шаг сетки кубиков в мире
+const float BR = 0.042;    // радиус скругления рёбер и углов
+const float BHX = 0.102;   // полуразмер блока по X и Z (вместе со скруглением; между блоками остаётся зазор)
+const float BHH = 0.64;    // высота блока (верх = высота ленты в ячейке)
+
+// «заворачивание» ленты: координаты плавно сдвигаются бегущей скруткой, гребни скручиваются в пространстве
+float2 warp(float2 c) {
+    return c + 0.30 * float2(sin(c.y * 0.75 + iB.x), sin(c.x * 0.65 - iB.y + 1.3));
+}
 
 // высота ленты в точке мира (x, z): три бегущие волны + скрутка по диагонали
-float H(float2 c) {
+float H(float2 c0) {
+    float2 c = warp(c0);
     float w1 = sin(c.x * 0.90 + c.y * 0.55 - iA.x);
     float w2 = sin(c.y * 1.10 - c.x * 0.40 + iA.x * 0.7 + 1.7 * sin(c.x * 0.60 + iB.x));
     float w3 = sin(length(c - float2(0.0, 4.0)) * 1.20 - iA.x * 1.1);
@@ -75,11 +86,17 @@ float H(float2 c) {
     return iA.y * (0.55 * w1 + 0.45 * w2 + 0.35 * w3 + 0.40 * tw);
 }
 
+// расстояние до скруглённого блока (b = полуразмеры «внутренней» коробки, r = радиус скругления)
+float sdBox(float3 p, float3 b, float r) {
+    float3 q = abs(p) - b;
+    return length(max(q, float3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+}
+
 float3 pal(float x) {
     float3 c0 = float3(0.13, 0.83, 0.93);   // циан
-    float3 c1 = float3(0.36, 0.55, 1.00);   // синий
+    float3 c1 = float3(0.20, 0.45, 1.00);   // электрик-синий
     float3 c2 = float3(0.63, 0.44, 1.00);   // фиолет
-    float3 c3 = float3(1.00, 0.36, 0.78);   // розовый
+    float3 c3 = float3(1.00, 0.32, 0.80);   // маджента
     float3 c4 = float3(0.18, 0.90, 0.66);   // мята
     float f = fract(x) * 5.0;
     float3 c = mix(c0, c1, smoothstep(0.0, 1.0, f));
@@ -91,7 +108,7 @@ float3 pal(float x) {
 }
 
 half4 main(float2 fc) {
-    float3 bg = float3(0.016, 0.024, 0.050);
+    float3 bg = float3(0.014, 0.020, 0.048);
     float f = 1.15 * iR.x;
     float u = (fc.x - 0.5 * iR.x) / f;
     float v = (0.5 * iR.y - fc.y) / f;
@@ -104,6 +121,7 @@ half4 main(float2 fc) {
         return half4(half3(bg + float3(0.05, 0.03, 0.14) * hz), 1.0);
     }
     float3 ro = float3(0.0, 3.2, 0.0);
+    float3 bb = float3(BHX - BR, 0.5 * BHH - BR, BHX - BR);
 
     float2 dxz = float2(abs(d.x) < 0.0001 ? 0.0001 : d.x, abs(d.z) < 0.0001 ? 0.0001 : d.z);
     float2 stp = sign(dxz);
@@ -112,101 +130,144 @@ half4 main(float2 fc) {
     float2 tM = ((cell + max(stp, float2(0.0))) * CS - ro.xz) / dxz;
 
     float tEnter = 0.0;
-    int axis = 1;
-    float hitT = -1.0;
-    int kind = 0;           // 0 = верх, 1 = бок
+    bool hit = false;
+    float hitT = 0.0;
     float2 hc = cell;
     float hgt = 0.0;
+    float minD = 1000.0;     // ближайший «промах» мимо блоков: из него рисуется мягкое неоновое гало вокруг силуэтов
+    float missT = 1.0;
+    float missHue = 0.0;
     for (int i = 0; i < 56; i++) {
-        hgt = H((cell + 0.5) * CS);
+        float2 cw = (cell + 0.5) * CS;
+        float hg = H(cw);
         float tExit = min(tM.x, tM.y);
-        float yE = ro.y + d.y * tEnter;
-        if (yE < hgt) {
-            hitT = tEnter;
-            kind = 1;
-            hc = cell;
-            break;
+        float tyTop = (hg - ro.y) / d.y;
+        float tyBot = (hg - BHH - ro.y) / d.y;
+        float t0 = max(tEnter, tyTop);
+        float t1 = min(tExit, tyBot);
+        float3 ctr = float3(cw.x, hg - 0.5 * BHH, cw.y);
+        if (t0 < t1) {
+            // луч проходит через объём ячейки: короткая трассировка скруглённого блока
+            float t = t0;
+            for (int k = 0; k < 8; k++) {
+                float dd = sdBox(ro + d * t - ctr, bb, BR);
+                if (dd < 0.0010 + 0.0004 * t) {
+                    hit = true;
+                    break;
+                }
+                t += dd;
+                if (t > t1) {
+                    break;
+                }
+            }
+            if (hit) {
+                hitT = t;
+                hc = cell;
+                hgt = hg;
+                break;
+            }
         }
-        float yX = ro.y + d.y * tExit;
-        if (yX < hgt) {
-            hitT = (hgt - ro.y) / d.y;
-            kind = 0;
-            hc = cell;
-            break;
+        if (tEnter < 9.0) {
+            float tm = 0.5 * (tEnter + tExit);
+            float dm = max(sdBox(ro + d * tm - ctr, bb, BR), 0.0);
+            if (dm < minD) {
+                minD = dm;
+                missT = tm;
+                missHue = 0.5 * (cw.x * 0.13 + cw.y * 0.07);
+            }
         }
         tEnter = tExit;
         if (tM.x < tM.y) {
             cell.x += stp.x;
             tM.x += tD.x;
-            axis = 0;
         } else {
             cell.y += stp.y;
             tM.y += tD.y;
-            axis = 1;
         }
         if (tEnter > 15.0) {
             break;
         }
     }
-    if (hitT < 0.0) {
-        return half4(half3(bg), 1.0);
-    }
 
-    float3 p = ro + d * hitT;
-    float2 cc = (hc + 0.5) * CS;
-    float hcH = hgt;
-    float2 q = p.xz / CS - hc;
-    float pw = hitT / f / CS;                 // размер пикселя в долях ячейки
-    float ew = max(0.05, 1.3 * pw);           // полуширина ребра
+    float3 col = bg;
+    float pw = 1.0 / f;   // размер пикселя в радианах: гало и рёбра держат ширину в пикселях без мерцания
+    if (hit) {
+        float3 p = ro + d * hitT;
+        float2 cc = (hc + 0.5) * CS;
+        float3 ctr = float3(cc.x, hgt - 0.5 * BHH, cc.y);
+        float3 lp = p - ctr;
+        float3 q = abs(lp) - bb;
+        float3 qm = max(q, float3(0.0));
+        float ql = length(qm);
+        float3 nB = float3(0.0, 1.0, 0.0);
+        if (ql > 0.0001) {
+            nB = sign(lp) * (qm / ql);
+        }
+        float topM = smoothstep(0.55, 0.95, nB.y);
 
-    // расстояние до ближайшего ребра (в долях ячейки)
-    float de;
-    float3 nFace;
-    if (kind == 0) {
-        de = min(min(q.x, 1.0 - q.x), min(q.y, 1.0 - q.y));
-        nFace = float3(0.0, 1.0, 0.0);
+        // нормаль гладкой ленты: верхи кубиков чуть «наклоняются» вместе с волной, блик плывёт по склону
+        float e = 0.08;
+        float hp0 = H(p.xz);
+        float gx = (H(p.xz + float2(e, 0.0)) - hp0) / e;
+        float gz = (H(p.xz + float2(0.0, e)) - hp0) / e;
+        float3 nS = normalize(float3(-gx, 1.0, -gz));
+        float3 n = normalize(mix(nB, nS, 0.10 + 0.32 * topM));
+
+        // гребень: 0 во впадине, 1 на пике
+        float crest = clamp(hgt / (1.4 * max(iA.y, 0.2)) + 0.5, 0.0, 1.0);
+        float hue = 0.5 * (cc.x * 0.13 + cc.y * 0.07) + iA.w + 0.14 * crest + 0.05 * gx;
+        float3 neon = pal(hue);
+
+        // сплошной непрозрачный корпус: глубокий тёмно-индиговый / графитово-синий, матово-глянцевый
+        float hs = fract(sin(dot(hc, float2(12.9898, 78.233))) * 43758.5453);
+        float3 body = mix(float3(0.030, 0.038, 0.115), float3(0.062, 0.078, 0.175), 0.55 * hs + 0.45 * crest);
+        float3 L = normalize(float3(-0.40, 0.80, -0.45));
+        float3 Hv = normalize(L - d);
+        float lit = clamp(0.5 + 0.5 * dot(n, L), 0.0, 1.0);
+        float ndv = clamp(dot(n, -d), 0.0, 1.0);
+        col = body * (0.55 + 1.55 * lit * lit) + float3(0.012, 0.022, 0.075) * (0.5 + 0.5 * n.y);
+
+        // глянец: мягкий широкий блик + острый, отражение «неба» по френелю
+        float nh = clamp(dot(n, Hv), 0.0, 1.0);
+        float spec = pow(nh, 26.0) * 0.16 + pow(nh, 150.0) * 0.85;
+        col += float3(0.80, 0.90, 1.0) * spec * (0.30 + 0.70 * crest) * (0.70 + 0.50 * iA.z);
+        float3 rf = reflect(d, n);
+        float3 env = mix(float3(0.02, 0.03, 0.09), neon * 0.60, smoothstep(0.05, 0.85, rf.y));
+        float fres = 0.05 + 0.95 * pow(1.0 - ndv, 4.0);
+        col += env * fres * (0.40 + 0.40 * crest);
+
+        // глянцевый перелив по верхней грани: полоса света бежит по кубику, вспыхивает на гребнях и в такт музыке
+        float uu = (lp.x + lp.z) / (2.0 * BHX);
+        float sp = sin(iA.x * 0.9 + cc.x * 2.0 + cc.y * 1.4 + hgt * 2.5);
+        float sk = (uu - 0.8 * sp) * 2.2;
+        float streak = exp(-sk * sk);
+        float flare = crest * crest * (0.30 + 0.90 * iA.z);
+        col += mix(float3(0.85, 0.95, 1.0), neon, 0.45) * topM * streak * flare;
+        col += neon * topM * crest * 0.035;
+
+        // неоновая окантовка по скруглённым рёбрам и углам (md = второй по величине компонент q: ноль у ребра)
+        float qmx = max(q.x, max(q.y, q.z));
+        float qmn = min(q.x, min(q.y, q.z));
+        float qmd = q.x + q.y + q.z - qmx - qmn;
+        float edge = smoothstep(0.002, 0.028, qmd);
+        float corner = smoothstep(-0.012, 0.006, qmn);
+        float eb = (0.70 + 0.95 * crest + 0.55 * iA.z) * (0.70 + 0.30 * smoothstep(0.0, 0.7, nB.y));
+        col += neon * eb * edge * edge;
+        col += float3(0.90, 0.97, 1.0) * corner * (0.10 + 0.30 * crest + 0.15 * iA.z);
+        col += neon * smoothstep(-0.030, 0.004, qmd) * 0.07 * (0.5 + crest);
+
+        float fog = exp(-hitT * 0.12);
+        col = mix(bg, col, fog);
     } else {
-        float along = axis == 0 ? min(q.y, 1.0 - q.y) : min(q.x, 1.0 - q.x);
-        float2 nb = axis == 0 ? float2(-stp.x * CS, 0.0) : float2(0.0, -stp.y * CS);
-        float hn = H(cc + nb);
-        de = min(along, min((hcH - p.y) / CS, (p.y - hn) / CS));
-        nFace = axis == 0 ? float3(-stp.x, 0.0, 0.0) : float3(0.0, 0.0, -stp.y);
+        col = bg + float3(0.03, 0.02, 0.09) * exp(-6.0 * (d.y + 1.0));
     }
-    de = max(de, 0.0);
 
-    // нормаль гладкой ленты в точке: верхи кубиков «наклоняются» вместе с волной
-    float e = 0.08;
-    float hp0 = H(p.xz);
-    float gx = (H(p.xz + float2(e, 0.0)) - hp0) / e;
-    float gz = (H(p.xz + float2(0.0, e)) - hp0) / e;
-    float3 nS = normalize(float3(-gx, 1.0, -gz));
-    float3 n = kind == 0 ? nS : normalize(mix(nFace, nS, 0.22));
-    float3 L = normalize(float3(-0.40, 0.80, -0.45));
-    float lit = clamp(dot(n, L), 0.0, 1.0);
-    float3 Hv = normalize(L - d);
-    float spec = pow(clamp(dot(nS, Hv), 0.0, 1.0), 48.0);
-
-    // гребень: 0 во впадине, 1 на пике
-    float crest = clamp(hcH / (1.4 * max(iA.y, 0.2)) + 0.5, 0.0, 1.0);
-    float3 base = pal(0.5 * (cc.x * 0.13 + cc.y * 0.07) + iA.w + 0.14 * crest + 0.05 * gx);
-
-    float tone = 0.10 + 0.62 * lit * (0.45 + 0.75 * crest) + 0.22 * iA.z * crest;
-    if (kind == 1) {
-        tone *= 0.62;
+    // мягкое неоновое гало вокруг силуэтов ближних блоков (блум): ширина привязана к пикселю
+    if (minD < 1.0) {
+        float gw = 0.030 + 5.0 * pw * missT;
+        float halo = exp(-minD / gw) * exp(-missT * 0.14);
+        col += pal(missHue + iA.w) * halo * (0.16 + 0.22 * iA.z);
     }
-    float3 col = base * tone * 0.60;
-    col += float3(0.90, 0.95, 1.0) * spec * crest * (0.18 + 0.20 * iA.z) * (kind == 0 ? 1.0 : 0.3);
-
-    // неоновое ребро + мягкое свечение вокруг него
-    float edge = 1.0 - smoothstep(0.0, ew, de);
-    float glow = exp(-de / (ew * 3.0));
-    float eb = 0.75 + 0.65 * crest + 0.45 * iA.z;
-    col += base * eb * edge;
-    col += base * glow * 0.20 * (0.5 + crest);
-    col += float3(0.85, 0.95, 1.0) * edge * crest * 0.22;
-
-    float fog = exp(-hitT * 0.14);
-    col = mix(bg, col, fog);
     col = 1.0 - exp(-col * 1.35);
 
     float dn = fract(52.9829189 * fract(dot(fc, float2(0.06711056, 0.00583715)))) - 0.5;
@@ -327,10 +388,10 @@ private fun DrawScope.drawCubes(st: CubesState, t: Float, w: Float, h: Float, fa
     val raw = MusicPulse.pulse.floatValue
     st.peak = max(0.25f, max(st.peak - dt * 0.05f, raw))
     val tgt = (raw / st.peak).coerceIn(0f, 1f)
-    st.beat += (tgt - st.beat) * min(1f, dt * (if (tgt > st.beat) 3.5f else 1.6f))
+    st.beat += (tgt - st.beat) * min(1f, dt * (if (tgt > st.beat) 3.0f else 1.4f))
     val breath = 0.5f + 0.5f * sin(ck * 1.1f)
     val pulse = (st.beat + 0.20f * breath).coerceIn(0f, 1.2f)
-    val amp = 0.80f + 0.34f * pulse               // размах ленты
+    val amp = 0.74f + 0.42f * pulse               // размах ленты: глубина движения растёт в такт музыке
     val speed = 1f + 0.22f * pulse                // скорость волн
     // фазы копятся, поэтому скорость меняется без скачков; по модулю 2π, чтобы float не терял точность
     st.ph1 = (st.ph1 + dt * CB_WAVE_SPEED * speed) % CB_TAU
