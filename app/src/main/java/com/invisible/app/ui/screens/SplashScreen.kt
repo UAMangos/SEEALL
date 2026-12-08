@@ -47,6 +47,9 @@ import kotlin.math.sqrt
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint as AndroidPaint
 
+// касание шара отключено (раньше стояло `false &&`, что ломало smart cast)
+private const val SPLASH_TOUCH_ENABLED = false
+
 private const val SPHERE_POINTS = 220
 /** Такт музыки заставки: 100 уд/мин (совпадает с SPLASH_BEAT_SEC в AudioEngine). */
 private const val BEAT_S = 0.6f
@@ -397,7 +400,7 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
                     while (true) {
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
                         val c = ev.changes.firstOrNull()
-                        if (false && c != null && c.pressed) {
+                        if (c != null && c.pressed && SPLASH_TOUCH_ENABLED) {
                             touch[0] = c.position.x
                             touch[1] = c.position.y
                             touch[2] = 1f
