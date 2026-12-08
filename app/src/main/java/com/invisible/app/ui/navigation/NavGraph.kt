@@ -18,9 +18,7 @@ import com.invisible.app.ui.screens.HomeScreen
 import com.invisible.app.ui.screens.MailScreen
 import com.invisible.app.ui.screens.SettingsScreen
 import com.invisible.app.ui.screens.WeatherScreen
-import com.invisible.app.ui.screens.WifiLanScreen
 import com.invisible.app.ui.screens.WifiRadarScreen
-import com.invisible.app.ui.screens.WifiScanScreen
 
 // Пружинные переходы вместо tween: при предиктивном «Назад» (жест свайпа от края) экран
 // следует за пальцем, а при отпускании плавно доезжает до конца или возвращается.
@@ -49,15 +47,7 @@ fun AppNavGraph() {
             HomeScreen(onNavigate = { route -> navController.navigate(route) { launchSingleTop = true } })
         }
         composable("device") { DeviceScreen(onBack = { navController.popBackStack() }) }
-        composable("wifi") {
-            WifiRadarScreen(
-                onBack = { navController.popBackStack() },
-                onScan = { navController.navigate("wifi_scan") { launchSingleTop = true } },
-                onLan = { navController.navigate("wifi_lan") { launchSingleTop = true } }
-            )
-        }
-        composable("wifi_scan") { WifiScanScreen(onBack = { navController.popBackStack() }) }
-        composable("wifi_lan") { WifiLanScreen(onBack = { navController.popBackStack() }) }
+        composable("wifi") { WifiRadarScreen(onBack = { navController.popBackStack() }) }
         composable("bluetooth") { BluetoothScreen(onBack = { navController.popBackStack() }) }
         composable("gps") { GpsSonarScreen(onBack = { navController.popBackStack() }) }
         composable("cellular") { CellularScreen(onBack = { navController.popBackStack() }) }

@@ -4,12 +4,9 @@ import android.content.Context
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -43,7 +40,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -149,16 +145,13 @@ private enum class WifiSub { MAIN, SCAN, LAN }
 /**
  * Раздел Wi-Fi целиком. Переходы на «сканировать сети WiFi» и «кто в моей сети» живут здесь,
  * в локальном состоянии, поэтому кнопки открывают нужные экраны независимо от AppNavGraph.
- * Параметры onScan / onLan оставлены только для совместимости со старым вызовом и больше не нужны.
  * Загрузчики по умолчанию сканируют эфир (WifiManager) и подсеть /24; при желании можно подставить свои.
  */
 @Composable
 fun WifiRadarScreen(
     onBack: () -> Unit,
-    onScan: () -> Unit = {},
-    onLan: () -> Unit = {},
-    loadNetworks: suspend (Context, Boolean) -> List<FoundNetwork> = { c, b -> defaultNetworkLoader(c, b) },
-    loadDevices: suspend (Context, Boolean) -> List<FoundDevice> = { c, b -> defaultDeviceLoader(c, b) }
+    loadNetworks: suspend (Context) -> List<FoundNetwork> = { c -> defaultNetworkLoader(c) },
+    loadDevices: suspend (Context) -> List<FoundDevice> = { c -> defaultDeviceLoader(c) }
 ) {
     var sub by rememberSaveable { mutableStateOf(WifiSub.MAIN) }
 
@@ -1347,45 +1340,35 @@ private fun ZzzOverlay(visible: Boolean, color: Color, modifier: Modifier = Modi
 }
 
 // ============================================================================
-//  Общий сценарий вложенных экранов: сон → пробуждение и 3 с сканирования → окно → усиленный проход
+//  Общий сценарий вложенных экранов: сон → пробуждение и 5 с сканирования → окно результатов → сон
 // ============================================================================
 
 private enum class ScanStage { SLEEP, SCAN, DONE }
 
 @Composable
 private fun <T> SleepScanScreen(
-    title: String,
     startText: String,
-    rescanText: String,
     dialogTitle: String,
     emptyText: String,
     accent: Color,
     accent2: Color,
-    boostColor: Color,
-    boostColor2: Color,
     onBack: () -> Unit,
-    inlineTitle: Boolean = false,
-    loader: suspend (Context, Boolean) -> List<T>,
-    playFirst: () -> Unit,
-    playSecond: () -> Unit,
-    device: @Composable (aggressive: Boolean, scanning: Boolean, color: Color, color2: Color) -> Unit,
+    loader: suspend (Context) -> List<T>,
+    playScan: () -> Unit,
+    device: @Composable (scanning: Boolean, color: Color, color2: Color) -> Unit,
     row: @Composable (T) -> Unit
 ) {
     val context = LocalContext.current
     var stage by remember { mutableStateOf(ScanStage.SLEEP) }
-    var token by remember { mutableStateOf(0) }       // 0 — не запускали; 1 — первый проход; 2+ — усиленный
+    var token by remember { mutableStateOf(0) }       // 0 — не запускали; каждое нажатие стартовой кнопки запускает поиск заново
     var results by remember { mutableStateOf<List<T>>(emptyList()) }
-
-    val boosted = token >= 2 && stage != ScanStage.SLEEP
-    val c1 by animateColorAsState(if (boosted) boostColor else accent, tween(700), label = "c1")
-    val c2 by animateColorAsState(if (boosted) boostColor2 else accent2, tween(700), label = "c2")
 
     // ровно 5 секунд анимации, затем окно с результатами (во сне звука нет)
     LaunchedEffect(token) {
         if (token == 0) return@LaunchedEffect
         stage = ScanStage.SCAN
-        if (token == 1) playFirst() else playSecond()
-        val job = async(Dispatchers.IO) { runCatching { loader(context, token >= 2) }.getOrDefault(emptyList()) }
+        playScan()
+        val job = async(Dispatchers.IO) { runCatching { loader(context) }.getOrDefault(emptyList()) }
         delay(SCAN_MS)
         results = withTimeoutOrNull(2500L) { job.await() } ?: emptyList()
         stage = ScanStage.DONE
@@ -1398,10 +1381,7 @@ private fun <T> SleepScanScreen(
         ) {
             Spacer(Modifier.height(8.dp))
             Box(Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.TopCenter) {
-                // первый проход: своё устройство; повторный поиск: другое, более мощное и агрессивное
-                Crossfade(targetState = boosted, animationSpec = tween(450), label = "deviceSwap") { aggressive ->
-                    device(aggressive, stage != ScanStage.SLEEP, c1, c2)
-                }
+                device(stage != ScanStage.SLEEP, accent, accent2)
                 Row(Modifier.fillMaxSize().padding(top = 36.dp)) {
                     Spacer(Modifier.weight(0.60f))
                     Box(Modifier.weight(0.40f)) {
@@ -1418,13 +1398,10 @@ private fun <T> SleepScanScreen(
             )
             Spacer(Modifier.height(14.dp))
             // Кнопка есть только пока устройство спит. После нажатия она исчезает; когда окно результатов
-            // закрылось и устройство снова уснуло, вместо «начать…» появляется кнопка повторного поиска.
+            // закрылось и устройство снова уснуло, снова появляется та же стартовая кнопка.
             Box(Modifier.fillMaxWidth().height(58.dp), contentAlignment = Alignment.Center) {
                 if (stage == ScanStage.SLEEP) {
-                    VolumeButton(
-                        text = if (token == 0) startText else rescanText,
-                        color = if (token == 0) accent else boostColor
-                    ) {
+                    VolumeButton(text = startText, color = accent) {
                         token += 1
                     }
                 }
@@ -1454,7 +1431,7 @@ private fun <T> SleepScanScreen(
                     .fillMaxWidth(0.92f)
                     .clip(shape)
                     .background(Color(0xFF060D14).copy(alpha = 0.92f), shape)
-                    .border(1.dp, c1.copy(alpha = 0.6f), shape)
+                    .border(1.dp, accent.copy(alpha = 0.6f), shape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -1466,7 +1443,7 @@ private fun <T> SleepScanScreen(
                     text = dialogTitle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = BodyStyle.copy(color = c1, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    style = BodyStyle.copy(color = accent, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 )
                 Spacer(Modifier.height(10.dp))
                 Column(
@@ -1492,34 +1469,29 @@ private fun <T> SleepScanScreen(
 // ============================================================================
 
 /**
- * @param loadNetworks загрузчик сетей: (контекст, усиленный ли проход) → список найденных сетей.
+ * @param loadNetworks загрузчик сетей: контекст → список найденных сетей.
  *        Подключите сюда ваш сканер из WifiTools.
  */
 @Composable
 fun WifiScanScreen(
     onBack: () -> Unit,
-    loadNetworks: suspend (Context, Boolean) -> List<FoundNetwork>
+    loadNetworks: suspend (Context) -> List<FoundNetwork>
 ) {
     SleepScanScreen<FoundNetwork>(
-        title = "сканировать сети WiFi",
         startText = "начать сканировать сети WiFi",
-        rescanText = "сканировать ещё раз",
         dialogTitle = "найдено сетей",
         emptyText = "Сети не найдены. Проверьте, что Wi-Fi и геолокация включены.",
         accent = ScanColor,
         accent2 = Color(0xFF7C4DFF),
-        boostColor = Color(0xFFFF3B5C),
-        boostColor2 = Color(0xFFFF9100),
         onBack = onBack,
         loader = loadNetworks,
-        playFirst = { AudioEngine.playWifiScan1() },
-        playSecond = { AudioEngine.playWifiScan2() },
-        device = { aggressive, scanning, c1, c2 ->
+        playScan = { AudioEngine.playWifiScan1() },
+        device = { scanning, c1, c2 ->
             CyberRouterView(
                 scanning = scanning,
                 color = c1,
                 color2 = c2,
-                boost = if (aggressive) 1f else 0f
+                boost = 0f
             )
         },
         row = { n ->
@@ -1550,32 +1522,25 @@ fun WifiScanScreen(
 // ============================================================================
 
 /**
- * @param loadDevices загрузчик устройств: (контекст, усиленный ли проход) → список устройств сети.
+ * @param loadDevices загрузчик устройств: контекст → список устройств сети.
  *        Подключите сюда ваш сканер локальной сети.
  */
 @Composable
 fun LanScanScreen(
     onBack: () -> Unit,
-    loadDevices: suspend (Context, Boolean) -> List<FoundDevice>
+    loadDevices: suspend (Context) -> List<FoundDevice>
 ) {
     SleepScanScreen<FoundDevice>(
-        title = "кто в моей сети",
         startText = "сканировать нашу сеть",
-        rescanText = "дополнительный поиск",
         dialogTitle = "найдено устройств",
         emptyText = "Устройства не найдены.",
         accent = LanColor,
         accent2 = Color(0xFF00B8FF),
-        boostColor = Color(0xFFFFB300),
-        boostColor2 = Color(0xFFFF4D6D),
         onBack = onBack,
-        inlineTitle = true,
         loader = loadDevices,
-        playFirst = { AudioEngine.playLanScan1() },
-        playSecond = { AudioEngine.playLanScan2() },
-        device = { aggressive, scanning, c1, c2 ->
-            if (aggressive) CyberLanScannerView(scanning = scanning, color = c1, color2 = c2)
-            else CyberLanNodeView(scanning = scanning, color = c1, color2 = c2)
+        playScan = { AudioEngine.playLanScan1() },
+        device = { scanning, c1, c2 ->
+            CyberLanNodeView(scanning = scanning, color = c1, color2 = c2)
         },
         row = { d ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1620,12 +1585,12 @@ private fun securityOf(caps: String): String = when {
 
 /** Сети из эфира: запускаем сканирование, ждём результаты и читаем список (без доступа вернётся пустой). */
 @Suppress("DEPRECATION")
-private suspend fun defaultNetworkLoader(context: Context, boosted: Boolean): List<FoundNetwork> =
+private suspend fun defaultNetworkLoader(context: Context): List<FoundNetwork> =
     withContext(Dispatchers.IO) {
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             ?: return@withContext emptyList()
         runCatching { wm.startScan() }
-        delay(if (boosted) 1800L else 1400L)
+        delay(1400L)
         val raw: List<ScanResult> = try {
             wm.scanResults ?: emptyList()
         } catch (_: Throwable) {
@@ -1647,7 +1612,7 @@ private suspend fun defaultNetworkLoader(context: Context, boosted: Boolean): Li
  * Устройства подсети /24: параллельная проверка доступности хостов плюс таблица ARP, если система её отдаёт.
  * Шлюз и сам телефон добавляются всегда, когда известны.
  */
-private suspend fun defaultDeviceLoader(context: Context, boosted: Boolean): List<FoundDevice> =
+private suspend fun defaultDeviceLoader(context: Context): List<FoundDevice> =
     withContext(Dispatchers.IO) {
         val st = runCatching { WifiTools.current(context) }.getOrNull()
         val myIp = st?.ip ?: return@withContext emptyList()
@@ -1655,7 +1620,7 @@ private suspend fun defaultDeviceLoader(context: Context, boosted: Boolean): Lis
         if (parts.size != 4) return@withContext emptyList()
         val prefix = parts.take(3).joinToString(".")
         val gateway = st.gateway
-        val timeout = if (boosted) 600 else 300
+        val timeout = 300
 
         val found = LinkedHashMap<String, FoundDevice>()
         found[myIp] = FoundDevice(myIp, "Этот телефон")
