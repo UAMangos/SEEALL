@@ -930,6 +930,21 @@ private class TowerCache(
     // переиспользуемые контуры
     val quad = Path()
     val quad2 = Path()
+    // секторные антенны: контур светового конуса и кисти (кэш, в кадре ничего не создаётся)
+    val cone = Path()
+    val coneBrush: Array<Brush> = Array(3) { n ->
+        val cc = CONE_COL[n]
+        Brush.radialGradient(
+            0f to cc.copy(alpha = 0.55f),
+            0.55f to cc.copy(alpha = 0.20f),
+            1f to Color.Transparent,
+            center = Offset.Zero, radius = bw * 2.5f
+        )
+    }
+    // армиллярная сфера: проекции точек колец
+    val arX = FloatArray(3 * (AR_SEG + 1))
+    val arY = FloatArray(3 * (AR_SEG + 1))
+    val arZ = FloatArray(3 * (AR_SEG + 1))
     // внутренняя шахта: проекции рельс и фидеров по отметкам, углы поворота и полуширина грани
     val hfA = FloatArray(TW_N)
     val caA = FloatArray(TW_N)
@@ -1401,6 +1416,9 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
     // ---- контейнер базовой станции и кабель-мост, входящий в основание вышки ----
     drawShelter(gc, tc, blink)
 
+    // ---- задние конусы секторных антенн (за фермой) ----
+    drawSectorAntennas(tc, blink, send, base + twist, false)
+
     // ---- задняя половина: дальние грани и опоры, затем площадки ----
     for (i in 0 until TW_N - 1) for (k in 0..3) drawFaceSeg(tc, k, i, false, color)
     for (i in 0 until TW_N - 1) for (k in 0..3) drawLegSeg(tc, k, i, false)
@@ -1417,6 +1435,9 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
     for (i in 0 until TW_N - 1) for (k in 0..3) drawFaceSeg(tc, k, i, true, color)
     for (i in 0 until TW_N - 1) for (k in 0..3) drawLegSeg(tc, k, i, true)
     for (d in TW_DECKS) drawDeck(tc, gc, d, base, twist, 2, blink)
+
+    // ---- передние конусы секторных антенн (перед фермой) ----
+    drawSectorAntennas(tc, blink, send, base + twist, true)
 
     // ---- цветные микро-диоды на узлах граней ----
     drawMicroLeds(tc, blink)
@@ -1444,6 +1465,8 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
         tc, 0f, 0f, headAng, tc.tw + 3f * u, tc.tw + 3f * u, topY + 1f * u, 4f * u,
         top = TwGoldHi, dark = TwBronzeDark, light = TwGold
     )
+    // дальняя половина колец армиллярной сферы (за барабанами и мачтой)
+    drawArmillary(tc, ms, false)
     // m чётные — нижний ярус (крупнее), нечётные — верхний, сдвинут на 60°; дальние рисуются до мачты, ближние после
     for (m in 0..5) {
         val ang = headAng + m * (TW_PI / 3f)
@@ -1468,6 +1491,9 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
             else drawDish(tc, ang, deckTop - 26f * u, 12.5f * u, 7.5f * u, 5.4f * u)
         }
     }
+
+    // ближняя половина колец армиллярной сферы (перед барабанами)
+    drawArmillary(tc, ms, true)
 
     // ---- маяк на шпиле ----
     val spin = base * 1.25f + ms / SOTA_PERIOD_MS * pi
@@ -1537,6 +1563,146 @@ private fun DrawScope.drawMicroLeds(tc: TowerCache, blink: Float) {
             val y = tc.py[idx]
             drawCircle(col.copy(alpha = 0.22f * b * vis), 1.7f * u, Offset(x, y))
             drawCircle(col.copy(alpha = (0.55f + 0.45f * b) * vis), 0.6f * u, Offset(x, y))
+        }
+    }
+}
+
+// ============================================================================
+//  Секторные антенны с конусами покрытия и армиллярная сфера на оголовке
+// ============================================================================
+
+private val CONE_COL = arrayOf(Color(0xFF2FE8F0), Color(0xFF3F86FF), Color(0xFFFF5CC8))
+private const val CONE_SPREAD = 0.30f               // полуугол конуса, рад
+
+private const val AR_SEG = 40                       // сегментов в кольце
+private val AR_COS = FloatArray(AR_SEG + 1) { cos(it * 2f * TW_PI / AR_SEG) }
+private val AR_SIN = FloatArray(AR_SEG + 1) { sin(it * 2f * TW_PI / AR_SEG) }
+private val AR_R = floatArrayOf(26f, 31f, 36f)      // радиусы колец, dp
+private val AR_TILT = floatArrayOf(1.22f, 0.62f, 0.21f)   // наклон плоскости колец
+private val AR_SPIN = floatArrayOf(3f, -2f, 4f)     // обороты оси за цикл (целые: без шва)
+private val AR_BEAD = floatArrayOf(5f, -4f, 3f)     // обороты «бусины» за цикл
+private val AR_COL = arrayOf(Color(0xFF4FE8F5), Color(0xFFFFC857), Color(0xFFFF5CC8))
+
+/**
+ * Три панельные антенны по 120° под оголовком и от каждой — полупрозрачный конус покрытия, расходящийся вниз и
+ * наружу; по конусу к основанию бегут волны. Антенны вращаются вместе с вышкой. [front] — только ближняя половина
+ * (после фермы), иначе дальняя (до фермы).
+ */
+private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Float, headAng: Float, front: Boolean) {
+    val u = tc.u
+    val span = tc.ground - tc.topY
+    val pulse = 0.5f + 0.5f * sin(blink * 2f * TW_PI)
+    val rp = tc.tw * TW_SQRT2 + 3f * u
+    val rf = tc.tw * 1.4f + tc.bw * 1.7f
+    val mr = rf * 1.14f
+    val side = if (front) 1f else 0.62f
+    for (k in 0..2) {
+        val ang = headAng + TW_PI / 6f + k * (2f * TW_PI / 3f)
+        val c = cos(ang)
+        if ((c >= 0f) != front) continue
+        val sn = sin(ang)
+        val px = tc.tx + rp * sn * (1f + tc.pk * rp * c)
+        val py = tc.topY + 8f * u + rp * c * TW_TILT
+        val ay = py + 3f * u
+        val yFar = py + span * 0.27f
+        val aL = ang - CONE_SPREAD
+        val aR = ang + CONE_SPREAD
+        val lx = tc.tx + rf * sin(aL) * (1f + tc.pk * rf * cos(aL))
+        val ly = yFar + rf * cos(aL) * TW_TILT
+        val rx = tc.tx + rf * sin(aR) * (1f + tc.pk * rf * cos(aR))
+        val ry = yFar + rf * cos(aR) * TW_TILT
+        val mx = tc.tx + mr * sn * (1f + tc.pk * mr * c)
+        val my = yFar + mr * c * TW_TILT
+        val path = tc.cone
+        path.reset()
+        path.moveTo(0f, 0f)
+        path.lineTo(lx - px, ly - ay)
+        path.quadTo(mx - px, my - ay, rx - px, ry - ay)
+        path.close()
+        val a = ((0.42f + 0.30f * pulse + 0.35f * send) * side).coerceIn(0f, 1f)
+        translate(px, ay) { drawPath(path, tc.coneBrush[k], alpha = a) }
+        // волны бегут от антенны к краю конуса
+        for (j in 0..2) {
+            val f = (blink + j / 3f) % 1f
+            drawLine(
+                CONE_COL[k].copy(alpha = ((1f - f) * 0.75f * side).coerceIn(0f, 1f)),
+                Offset(px + (lx - px) * f, ay + (ly - ay) * f),
+                Offset(px + (rx - px) * f, ay + (ry - ay) * f),
+                strokeWidth = 1.2f * u, cap = StrokeCap.Round
+            )
+        }
+        // сама панельная антенна: корпус, кант и цветной индикатор сектора
+        val pw = 1.4f * u + 3.6f * u * abs(c)
+        val ph = 15f * u
+        drawRoundRect(
+            Color(0xFF2B323B).copy(alpha = side), Offset(px - pw / 2f - 0.5f * u, py - ph / 2f - 0.5f * u),
+            Size(pw + 1f * u, ph + 1f * u), CornerRadius(1.2f * u)
+        )
+        drawRoundRect(
+            Color(0xFFD3DAE3).copy(alpha = side), Offset(px - pw / 2f, py - ph / 2f), Size(pw, ph), CornerRadius(1f * u)
+        )
+        drawLine(
+            CONE_COL[k].copy(alpha = (0.6f + 0.4f * pulse) * side),
+            Offset(px - pw / 2f, py - ph / 2f + 1.2f * u), Offset(px + pw / 2f, py - ph / 2f + 1.2f * u),
+            strokeWidth = 1.1f * u, cap = StrokeCap.Round
+        )
+    }
+}
+
+/**
+ * Армиллярная сфера вокруг оголовка: три тонких проволочных обруча под разными углами, каждый вращается вокруг
+ * своей оси (с лёгким покачиванием наклона), по обручам бегут светящиеся «бусины» с затухающим хвостом.
+ * Обороты целые за цикл 6 с — без шва. [front] — только ближняя половина, иначе дальняя.
+ */
+private fun DrawScope.drawArmillary(tc: TowerCache, ms: Float, front: Boolean) {
+    val u = tc.u
+    val cyc = ms / SOTA_PERIOD_MS * (2f * TW_PI)
+    val cy = tc.topY - 21f * u
+    val n1 = AR_SEG + 1
+    for (r in 0..2) {
+        val rad = AR_R[r] * u
+        val tilt = AR_TILT[r] + 0.12f * sin(cyc * (1 + r) + r)
+        val yaw = cyc * AR_SPIN[r] + r * 1.7f
+        val ct = cos(tilt)
+        val st = sin(tilt)
+        val cp = cos(yaw)
+        val sp = sin(yaw)
+        val col = AR_COL[r]
+        for (i in 0..AR_SEG) {
+            val bx = rad * AR_COS[i]
+            val bz = rad * AR_SIN[i]
+            val y1 = -bz * st
+            val z1 = bz * ct
+            val z2 = -bx * sp + z1 * cp
+            val x2 = bx * cp + z1 * sp
+            tc.arX[r * n1 + i] = tc.tx + x2 * (1f + tc.pk * z2)
+            tc.arY[r * n1 + i] = cy + y1 + z2 * TW_TILT
+            tc.arZ[r * n1 + i] = z2
+        }
+        for (i in 0 until AR_SEG) {
+            val a = r * n1 + i
+            val z = (tc.arZ[a] + tc.arZ[a + 1]) * 0.5f
+            if ((z >= 0f) != front) continue
+            val k = if (front) 0.55f + 0.45f * (z / rad).coerceIn(0f, 1f) else 0.32f
+            val p1 = Offset(tc.arX[a], tc.arY[a])
+            val p2 = Offset(tc.arX[a + 1], tc.arY[a + 1])
+            if (front) drawLine(col.copy(alpha = 0.16f * k), p1, p2, strokeWidth = 3.4f * u, cap = StrokeCap.Round)
+            drawLine(col.copy(alpha = 0.9f * k), p1, p2, strokeWidth = 1.1f * u, cap = StrokeCap.Round)
+        }
+        // бусина с хвостом
+        for (j in 0..2) {
+            val th = cyc * AR_BEAD[r] + r * 2f - j * 0.13f * (if (AR_BEAD[r] < 0f) -1f else 1f)
+            val bx = rad * cos(th)
+            val bz = rad * sin(th)
+            val y1 = -bz * st
+            val z1 = bz * ct
+            val z2 = -bx * sp + z1 * cp
+            if ((z2 >= 0f) != front) continue
+            val x2 = bx * cp + z1 * sp
+            val o = Offset(tc.tx + x2 * (1f + tc.pk * z2), cy + y1 + z2 * TW_TILT)
+            val f = 1f - j * 0.32f
+            drawCircle(col.copy(alpha = 0.28f * f), 4.6f * u * f, o)
+            drawCircle(Color.White.copy(alpha = 0.95f * f), 1.5f * u * f, o)
         }
     }
 }
