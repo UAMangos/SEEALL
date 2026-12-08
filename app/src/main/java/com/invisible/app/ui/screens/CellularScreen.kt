@@ -882,10 +882,10 @@ private const val TW_PI = 3.1415927f
 private const val TW_SQRT2 = 1.4142135f
 private const val TW_2PI_3 = 2.0943952f
 
-private const val HZ_RINGS = 5            // кольца неоновой дымки
-private val HZ_CENTER = floatArrayOf(0.84f, 0.66f, 0.48f, 0.30f, 0.14f)   // 5 уровней колец: от основания к вершине
-private const val HZ_AMP = 0.07f
-private const val HZ_RAMP = 5              // ступени цвета дымки по высоте
+private const val HZ_RINGS = 3            // кольца неоновой дымки
+private val HZ_CENTER = floatArrayOf(0.70f, 0.45f, 0.20f)   // 3 уровня колец: низ, середина, верх
+private const val HZ_AMP = 0.10f
+private const val HZ_RAMP = 3              // ступени цвета дымки по высоте
 private const val HZ_N = 88               // облачков в кольце
 private const val HZ_RISE_MS = 3000f      // полный цикл вверх-вниз; 6000 / 3000 — целое число, цикл без шва
 
@@ -1569,15 +1569,15 @@ private fun DrawScope.drawHazeRings(tc: TowerCache, gc: SceneCache, ms: Float, q
     val cyc = ms / SOTA_PERIOD_MS * (2f * TW_PI)
     val rot = cyc * 2f                       // два оборота за цикл
     val rise = ms / HZ_RISE_MS * (2f * TW_PI)
-    val sideMul = if (front) 2.5f else 0.70f   // передняя дуга в 2.5 раза ярче
+    val sideMul = if (front) 1.9f else 0.70f   // передняя дуга ярче, но без выгорания в белый
     val step = 2f * TW_PI / HZ_N
     for (r in 0 until HZ_RINGS) {
         // у каждого кольца свой ярус (золото снизу, бирюза в середине, маджента сверху) и плавный
         // синусоидальный ход вверх по конусу и обратно вниз — без обрыва, периоды кратны циклу 6 с
-        val f = HZ_CENTER[r] - HZ_AMP * sin(rise + r * 1.26f)   // 1 — основание, 0 — вершина
+        val f = HZ_CENTER[r] - HZ_AMP * sin(rise + r * 2.1f)   // 1 — основание, 0 — вершина
         val y = tc.topY + span * f
         val rr0 = size.width * (0.070f + 0.098f * f)           // сужение к вершине
-        val pr = rr0 * 0.20f
+        val pr = rr0 * 0.17f
         val brush = gc.hazeBrush[r]   // цвет яруса: золото → лайм → циан → электрик → маджента
         val sc = pr / (10f * u)
         val sc2 = sc * 1.9f
@@ -2115,7 +2115,7 @@ private class SceneCache(w: Float, h: Float, tc: TowerCache) {
         rubyGlow = Brush.radialGradient(listOf(RubyLamp, Color.Transparent), center = Offset.Zero, radius = 7f * u)
         // палитра дымки по высоте: золотисто-янтарный → бирюзово-циановый → неоново-розовый; края мягко тают в ноль
         val hzCols = arrayOf(
-            Color(0xFFFFB13B), Color(0xFF8CFF3A), Color(0xFF3AF0F4), Color(0xFF2F6BFF), Color(0xFFFF3FC4)
+            Color(0xFF16E6F0), Color(0xFF2F6BFF), Color(0xFFFF2FB8)
         )
         hazeBrush = Array(HZ_RAMP) { n ->
             val c = hzCols[n]
