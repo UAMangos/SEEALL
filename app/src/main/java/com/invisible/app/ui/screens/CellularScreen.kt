@@ -107,7 +107,7 @@ import com.invisible.app.data.system.TowerFix
 import com.invisible.app.data.system.TowerLocator
 import com.invisible.app.data.system.TowerRecord
 import com.invisible.app.data.system.WeatherNow
-import com.invisible.app.data.system.WeatherTools
+import com.invisible.app.data.system.TowerWeatherTools
 import com.invisible.app.ui.components.HintText
 import com.invisible.app.ui.components.InfoRow
 import com.invisible.app.ui.components.NeonCard
@@ -295,7 +295,7 @@ private fun CellularContent(onArrive: () -> Unit, sfx: TowerSfx) {
         }
         val loc = myLoc.value ?: return@LaunchedEffect
         while (true) {
-            val w = WeatherTools.fetch(loc.latitude, loc.longitude)
+            val w = TowerWeatherTools.fetch(loc.latitude, loc.longitude)
             if (w != null) weather = w
             delay(1_800_000L)
         }
