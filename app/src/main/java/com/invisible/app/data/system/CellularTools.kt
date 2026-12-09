@@ -226,11 +226,19 @@ object CellularTools {
     suspend fun fetchTowerRecord(key: String, s: CellSnapshot): TowerRecord? =
         withContext(Dispatchers.IO) { fetchBlocking(key, s) }
 
+    /** Запись соседней вышки по её идентификаторам (если телефон их сообщил). */
+    suspend fun fetchTowerRecordFor(key: String, mcc: String, mnc: String, lac: Int, cid: Long): TowerRecord? =
+        withContext(Dispatchers.IO) { fetchById(key, mcc, mnc, lac, cid) }
+
     private fun fetchBlocking(key: String, s: CellSnapshot): TowerRecord? {
         val mcc = s.mcc ?: return null
         val mnc = s.mnc ?: return null
         val lac = s.areaNum ?: return null
         val cid = s.cidNum ?: return null
+        return fetchById(key, mcc, mnc, lac, cid)
+    }
+
+    private fun fetchById(key: String, mcc: String, mnc: String, lac: Int, cid: Long): TowerRecord? {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL(
