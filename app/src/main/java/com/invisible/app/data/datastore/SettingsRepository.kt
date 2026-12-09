@@ -56,25 +56,6 @@ object SettingsRepository {
         context.applicationContext.invisibleDataStore.edit { prefs -> prefs[PULSE_ENABLED] = enabled }
     }
 
-    private val TOWER_WEATHER = booleanPreferencesKey("tower_weather")
-    private val TOWER_SFX = booleanPreferencesKey("tower_sfx")
-
-    /** Погода на сцене с вышкой (дождь, снег, туман, изморозь): по умолчанию включена. */
-    fun isTowerWeatherEnabled(context: Context): Flow<Boolean> =
-        context.applicationContext.invisibleDataStore.data.map { prefs -> prefs[TOWER_WEATHER] ?: true }
-
-    suspend fun setTowerWeatherEnabled(context: Context, enabled: Boolean) {
-        context.applicationContext.invisibleDataStore.edit { prefs -> prefs[TOWER_WEATHER] = enabled }
-    }
-
-    /** Звуки сцены с вышкой (треск искр, гул передачи): по умолчанию включены. */
-    fun isTowerSfxEnabled(context: Context): Flow<Boolean> =
-        context.applicationContext.invisibleDataStore.data.map { prefs -> prefs[TOWER_SFX] ?: true }
-
-    suspend fun setTowerSfxEnabled(context: Context, enabled: Boolean) {
-        context.applicationContext.invisibleDataStore.edit { prefs -> prefs[TOWER_SFX] = enabled }
-    }
-
     private val SPLASH_SOUND_ENABLED = booleanPreferencesKey("splash_sound_enabled")
 
     /** Звук при запуске приложения (по умолчанию включен). */

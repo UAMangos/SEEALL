@@ -98,7 +98,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.invisible.app.R
 import com.invisible.app.audio.AudioEngine
-import com.invisible.app.audio.TowerSfx
 import com.invisible.app.data.datastore.SettingsRepository
 import com.invisible.app.data.system.CellSnapshot
 import com.invisible.app.data.system.CellularTools
@@ -106,8 +105,6 @@ import com.invisible.app.data.system.FixState
 import com.invisible.app.data.system.TowerFix
 import com.invisible.app.data.system.TowerLocator
 import com.invisible.app.data.system.TowerRecord
-import com.invisible.app.data.system.WeatherNow
-import com.invisible.app.data.system.TowerWeatherTools
 import com.invisible.app.ui.components.HintText
 import com.invisible.app.ui.components.InfoRow
 import com.invisible.app.ui.components.NeonCard
@@ -223,17 +220,8 @@ fun CellularScreen(onBack: () -> Unit) {
         ping.preload()
         onDispose { ping.release() }
     }
-    // звуки сцены (треск искр, гул передачи): синтезируются в коде, включаются в настройках сцены
-    val sfx = remember { TowerSfx() }
-    val sfxOn by remember { SettingsRepository.isTowerSfxEnabled(appContext) }.collectAsState(initial = true)
-    LaunchedEffect(sfxOn) {
-        sfx.enabled = sfxOn
-        if (!sfxOn) sfx.stop()
-    }
-    LaunchedEffect(sfx) { withContext(Dispatchers.Default) { sfx.preload() } }
-    DisposableEffect(sfx) { onDispose { sfx.release() } }
     // выход (кнопка «< Назад» или жест «Назад»): звук обрывается сразу, до начала перехода между экранами
-    val leave = remember(onBack, ping, sfx) { { ping.stop(); sfx.stop(); onBack() } }
+    val leave = remember(onBack, ping) { { ping.stop(); onBack() } }
     BackHandler(onBack = leave)
 
     ScreenScaffold(
@@ -251,14 +239,14 @@ fun CellularScreen(onBack: () -> Unit) {
             rationale = "Чтобы прочитать данные сотовой сети, Android требует доступ к состоянию телефона и геолокации. Данные никуда не отправляются.",
             accent = CellAccent
         ) {
-            CellularContent(onArrive = ping::play, sfx = sfx)
+            CellularContent(onArrive = ping::play)
         }
     }
 }
 
 @SuppressLint("MissingPermission")
 @Composable
-private fun CellularContent(onArrive: () -> Unit, sfx: TowerSfx) {
+private fun CellularContent(onArrive: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -277,29 +265,11 @@ private fun CellularContent(onArrive: () -> Unit, sfx: TowerSfx) {
     // соседние вышки с известным положением (из базы) и погода для сцены
     val nbCache = remember { HashMap<String, TowerRecord?>() }
     var nbDots by remember { mutableStateOf<List<NbDot>>(emptyList()) }
-    var weather by remember { mutableStateOf<WeatherNow?>(null) }
-    val weatherOn by remember { SettingsRepository.isTowerWeatherEnabled(context) }.collectAsState(initial = true)
-    val sfxOn by remember { SettingsRepository.isTowerSfxEnabled(context) }.collectAsState(initial = true)
 
     // положение телефона обновляется на ходу, замеры вышки копятся по пути
     val myLoc = rememberLiveLocation(context)
     val locator = remember { TowerLocator() }
     var fix by remember { mutableStateOf(TowerFix.NONE) }
-
-    // погода обновляется раз в полчаса; наружу уходят только координаты, округлённые до 0,1° (около 10 км)
-    val wKey = myLoc.value?.let { "${Math.round(it.latitude * 10.0)}|${Math.round(it.longitude * 10.0)}" } ?: ""
-    LaunchedEffect(weatherOn, wKey) {
-        if (!weatherOn || wKey.isEmpty()) {
-            weather = null
-            return@LaunchedEffect
-        }
-        val loc = myLoc.value ?: return@LaunchedEffect
-        while (true) {
-            val w = TowerWeatherTools.fetch(loc.latitude, loc.longitude)
-            if (w != null) weather = w
-            delay(1_800_000L)
-        }
-    }
 
     LaunchedEffect(Unit) {
         val k = SettingsRepository.getOpenCellIdKey(context) ?: ""
@@ -396,10 +366,7 @@ private fun CellularContent(onArrive: () -> Unit, sfx: TowerSfx) {
         hoToken = hoToken,
         sectors = secCount,
         serving = servingSectorOf(s, secCount),
-        failToken = failToken,
-        weather = weather,
-        onHum = { sfx.hum() },
-        onCrackle = { strength, big -> sfx.crackle(strength, big) }
+        failToken = failToken
     )
 
     if (s == null) {
@@ -500,26 +467,6 @@ private fun CellularContent(onArrive: () -> Unit, sfx: TowerSfx) {
         prev = radarPrev,
         hoToken = hoToken
     )
-
-    // Сцена: погода и звуки
-    NeonCard(NeonCyan) {
-        SectionTitle("Сцена с вышкой")
-        HintText("Погода рисуется на сцене по данным открытого сервиса Open-Meteo: на сервер уходят только координаты, округлённые до 10 км. Звуки (треск искр, гул передачи) синтезируются на телефоне.")
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            VolumeButton(if (weatherOn) "Погода: вкл" else "Погода: выкл", NeonCyan) {
-                scope.launch {
-                    SettingsRepository.setTowerWeatherEnabled(context, !weatherOn)
-                    AudioEngine.click()
-                }
-            }
-            VolumeButton(if (sfxOn) "Звуки: вкл" else "Звуки: выкл", NeonCyan) {
-                scope.launch {
-                    SettingsRepository.setTowerSfxEnabled(context, !sfxOn)
-                    AudioEngine.click()
-                }
-            }
-        }
-    }
 
     // Ключ OpenCellID (необязательно)
     NeonCard(CellAccent) {
@@ -1175,40 +1122,6 @@ private fun TowerRadarCard(
     }
 }
 
-/** Вид погоды на сцене: 0..1 для дождя, снега, тумана, изморози и грозы. */
-private class WeatherLook(val rain: Float, val snow: Float, val fog: Float, val frost: Float, val storm: Float)
-
-private val NoWeather = WeatherLook(0f, 0f, 0f, 0f, 0f)
-
-/** Код погоды WMO и осадки в вид сцены. Изморозь появляется при температуре около нуля и ниже. */
-private fun weatherLook(w: WeatherNow?): WeatherLook {
-    if (w == null) return NoWeather
-    var rain = 0f
-    var snow = 0f
-    var fog = 0f
-    var storm = 0f
-    when (w.code) {
-        45, 48 -> fog = 0.9f
-        51, 53, 55, 56, 57 -> rain = 0.25f + 0.1f * (w.code - 51).coerceAtMost(2)
-        61, 63, 65, 66, 67 -> rain = if (w.code == 65 || w.code == 67) 0.85f else if (w.code == 63) 0.6f else 0.4f
-        71, 73, 75, 77 -> snow = if (w.code == 75) 0.9f else if (w.code == 73) 0.65f else 0.4f
-        80, 81, 82 -> rain = 0.5f + 0.2f * (w.code - 80)
-        85, 86 -> snow = if (w.code == 86) 0.85f else 0.6f
-        95, 96, 99 -> {
-            rain = 0.9f
-            storm = 1f
-        }
-    }
-    // реальные осадки (мм) усиливают или ослабляют картинку, но не создают дождь без кода
-    if (rain > 0f && w.precipMm > 0.0) rain = max(rain, (w.precipMm / 3.0).toFloat().coerceAtMost(1f))
-    if (w.tempC <= 0.5 && rain > 0f && snow == 0f) {
-        snow = rain
-        rain = 0f
-    }
-    val frost = if (w.tempC <= 0.5) ((1.5 - w.tempC) / 6.0).toFloat().coerceIn(0.25f, 1f) else 0f
-    return WeatherLook(rain, snow, fog, frost, storm)
-}
-
 /** Данные соседних вышек для сцены: сила (0..1, −1 = нет) для трёх силуэтов. */
 private class NbState {
     var q0 = -1f
@@ -1258,10 +1171,7 @@ private fun SotaScene(
     hoToken: Int = 0,
     sectors: Int = 3,
     serving: Int = 0,
-    failToken: Int = 0,
-    weather: WeatherNow? = null,
-    onHum: () -> Unit = {},
-    onCrackle: (Float, Boolean) -> Unit = { _, _ -> }
+    failToken: Int = 0
 ) {
     val clock = remember { Animatable(0f) }
     // данные соты (число секторов, обслуживающий сектор) — в кадре читаются как обычные числа
@@ -1269,26 +1179,6 @@ private fun SotaScene(
     SideEffect {
         live.sectors = sectors
         live.serving = serving
-        val wl = weatherLook(weather)
-        live.rain = wl.rain
-        live.snow = wl.snow
-        live.fog = wl.fog
-        live.frost = wl.frost
-        live.storm = wl.storm
-    }
-    val hum by rememberUpdatedState(onHum)
-    val crackle by rememberUpdatedState(onCrackle)
-    // треск: рисующий код отмечает каждый новый разряд, здесь он превращается в звук
-    LaunchedEffect(live) {
-        var seen = live.sparkSeq
-        while (true) {
-            delay(40)
-            val cur = live.sparkSeq
-            if (cur != seen) {
-                seen = cur
-                crackle(live.sparkStrength, live.sparkKind == 1)
-            }
-        }
     }
     // сбой сети: короткое «моргание» всей вышки (0 → 1, 1 = покой)
     val failAnim = remember { Animatable(1f) }
@@ -1345,7 +1235,6 @@ private fun SotaScene(
     LaunchedEffect(Unit) {
         while (true) {
             clock.snapTo(0f)
-            hum()
             coroutineScope {
                 // звук привязан к тем же часам, что рисуют волну: стартует в кадре вспышки на телефоне
                 launch {
@@ -1910,12 +1799,6 @@ private class TowerCache(
     var sS = 0f             // угол вращения вышки для секторов
     var sLock = 0f          // доворот, при котором обслуживающий сектор смотрит на телефон
     var mimo = 0f           // появление панелей massive MIMO (5G)
-    var storm = 0f          // 0..1 — гроза: молнии чаще и крупнее
-    var frost = 0f          // 0..1 — изморозь на громоотводе и антеннах
-    var sparkSeq = 0        // счётчик новых разрядов (для звука)
-    var sparkKind = 0
-    var sparkStrength = 0f
-    var boltSlot = -1       // слот последней молнии: считается один раз на слот
     val elmoSlot = IntArray(8) { -1 }   // то же для огней Эльма: по одному на громоотвод и антенны
 
     /** Яркость бегущего блика в точке экрана (0..1). */
@@ -2610,7 +2493,7 @@ private fun DrawScope.drawTower(
         )
         drawCircle(tc.beaconCore, 4.2f * u, Offset.Zero)
     }
-    // v9: искры и разряды всегда; при хорошем сигнале огни Эльма, при слабом большие молнии
+    // огни Эльма на громоотводе и антеннах
     drawSparks(tc, flowT, q)
 }
 
@@ -3464,8 +3347,6 @@ private fun DrawScope.drawSota(
     tc.sN = live.sectors
     tc.sServing = live.serving.coerceIn(0, live.sectors - 1)
     tc.mimo = nar5
-    tc.storm = live.storm
-    tc.frost = live.frost
 
     // ---- геометрия ----
     val tx = tc.tx
@@ -3544,11 +3425,6 @@ private fun DrawScope.drawSota(
     val send = (1f - t / 0.25f).coerceAtLeast(0f)
     drawGhostTowers(nb, w, h, u, blink, ho, glowC, target, pc.ringThin)
     drawTower(tc, gc, fx, ms, blink, color, send, rf, q, flowT)
-    // v10: разряды отдают счётчик звуку, погода рисуется поверх вышки
-    live.sparkSeq = tc.sparkSeq
-    live.sparkKind = tc.sparkKind
-    live.sparkStrength = tc.sparkStrength
-    drawWeather(tc, live, flowT)
 
     // ================= РАДИОВОЛНА =================
     val dx = target.x - emitter.x
@@ -3900,14 +3776,6 @@ private val BOLT_S = floatArrayOf(-1f, 0.5f, 0.5f)
 private class TowerLive {
     var sectors = 3        // число секторов вышки: 3 или 6
     var serving = 0        // какой сектор обслуживает телефон
-    var rain = 0f          // погода: дождь, снег, туман, изморозь, гроза (0..1)
-    var snow = 0f
-    var fog = 0f
-    var frost = 0f
-    var storm = 0f
-    var sparkSeq = 0       // счётчик разрядов: растёт, когда сцена рисует новую искру или молнию
-    var sparkKind = 0      // 0 — искра на антенне, 1 — молния
-    var sparkStrength = 0f // сила последнего разряда 0..1
 }
 
 /** Кэш дополнительных эффектов вышки: пути, кисти, звёзды. Строится один раз на размер сцены. */
@@ -4291,17 +4159,11 @@ private fun DrawScope.drawBolt(
     }
 }
 
-/**
- * Молнии и искры всегда. Хороший сигнал: редкие маленькие голубые искры на громоотводе и антеннах (огни Эльма)
- * и совсем редкие тонкие разряды. Чем слабее сигнал (и в грозу), тем чаще и крупнее ломаные разряды вокруг верхушки,
- * иногда они бьют в громоотвод. Каждый новый разряд отмечается в [TowerCache.sparkSeq]: по нему играет треск.
- */
+/** Редкие маленькие голубые искры на громоотводе и антеннах (огни Эльма). Чем слабее сигнал, тем они крупнее. */
 private fun DrawScope.drawSparks(tc: TowerCache, flowT: Float, q: Float) {
     val u = tc.u
-    val weak = max(((0.80f - q) / 0.80f).coerceIn(0f, 1f), 0.75f * tc.storm)
+    val weak = ((0.80f - q) / 0.80f).coerceIn(0f, 1f)
     val fl = tc.fFlick
-    val cx = tc.tx
-    val cy = tc.topY - 21f * u
 
     // ---- огни Эльма: точки на кончике громоотвода и на верхушках антенн ----
     val big = 1f + 0.5f * weak
@@ -4314,12 +4176,7 @@ private fun DrawScope.drawSparks(tc: TowerCache, flowT: Float, q: Float) {
         val ph = slotF - slot
         if (ph > 0.60f) continue
         if (hash01(slot * 13 + m * 101 + 7) > (if (m == 0) 0.16f else 0.10f)) continue
-        if (tc.elmoSlot[m] != slot) {
-            tc.elmoSlot[m] = slot
-            tc.sparkSeq++
-            tc.sparkKind = 0
-            tc.sparkStrength = 0.30f + 0.2f * weak
-        }
+        tc.elmoSlot[m] = slot
         val fade = (1f - ph / 0.60f) * (if (ph in 0.22f..0.32f) 0.45f else 1f) * vis * fl
         val rays = 3 + (hash01(slot * 5 + m) * 2.99f).toInt()
         for (r in 0 until rays) {
@@ -4332,112 +4189,6 @@ private fun DrawScope.drawSparks(tc: TowerCache, flowT: Float, q: Float) {
         }
         drawCircle(ElmoGlow.copy(alpha = 0.55f * fade), 3.6f * u * big, Offset(ex, ey), blendMode = BlendMode.Plus)
         drawCircle(Color.White.copy(alpha = 0.90f * fade), 1.1f * u, Offset(ex, ey))
-    }
-
-    // ---- ломаные разряды вокруг верхушки: всегда; при хорошем сигнале тонкие и редкие, при слабом и в грозу крупные и частые ----
-    val pBolt = 0.06f + 0.60f * weak * (0.35f + 0.65f * weak)
-    val slotF = flowT / 0.22f
-    val slot = slotF.toInt()
-    val ph = slotF - slot
-    if (ph > 0.55f) return
-    val fade = (1f - ph / 0.55f) * (if (ph in 0.20f..0.30f) 0.35f else 1f) * fl
-    val nb = if (weak > 0.6f) 2 else 1
-    var any = false
-    for (b in 0 until nb) {
-        val sd = slot * 7 + b * 131
-        if (hash01(sd + 1) > pBolt) continue
-        any = true
-        val rr = (16f + 18f * hash01(sd + 2)) * u * (0.7f + 0.6f * weak)
-        val dir = if (hash01(sd + 3) > 0.5f) 1f else -1f
-        val a0 = hash01(sd + 4) * 6.2831855f
-        val a1 = a0 + dir * (0.7f + 0.9f * hash01(sd + 5))
-        val sx0 = cx + rr * cos(a0)
-        val sy0 = cy + rr * sin(a0) * 0.8f
-        // часть разрядов бьёт в громоотвод
-        val toRod = hash01(sd + 6) < 0.40f
-        val ex = if (toRod) cx else cx + rr * cos(a1)
-        val ey = if (toRod) tc.spireTop else cy + rr * sin(a1) * 0.8f
-        val segs = if (weak > 0.5f) 6 else 4
-        val gw = (2.4f + 2.8f * weak) * u
-        drawBolt(sx0, sy0, ex, ey, sd, segs, (6f + 6f * weak) * u, gw, (0.8f + 0.6f * weak) * u, SparkGlow, SparkCore, fade)
-        // боковая ветка из середины разряда
-        if (weak > 0.45f && hash01(sd + 8) < 0.6f) {
-            val mx = (sx0 + ex) / 2f
-            val my = (sy0 + ey) / 2f
-            val ba = hash01(sd + 9) * 6.2831855f
-            drawBolt(mx, my, mx + cos(ba) * 11f * u, my + sin(ba) * 11f * u, sd + 40, 3, 4f * u, gw * 0.7f, 0.8f * u, SparkGlow, SparkCore, fade * 0.8f)
-        }
-        drawCircle(SparkGlow.copy(alpha = 0.45f * fade), 5f * u, Offset(ex, ey), blendMode = BlendMode.Plus)
-        drawCircle(Color.White.copy(alpha = 0.85f * fade), 1.3f * u, Offset(ex, ey))
-    }
-    if (any) {
-        if (tc.boltSlot != slot) {
-            tc.boltSlot = slot
-            tc.sparkSeq++
-            tc.sparkKind = 1
-            tc.sparkStrength = 0.25f + 0.75f * weak
-        }
-        // вспышка: на мгновение подсвечивается вся верхушка
-        drawCircle(SparkGlow.copy(alpha = 0.06f * fade + 0.12f * fade * weak), 30f * u, Offset(cx, cy), blendMode = BlendMode.Plus)
-    }
-}
-
-/**
- * Погода поверх сцены: туман (медленные облака и вуаль), дождь (косые штрихи), снег (хлопья с покачиванием)
- * и изморозь на громоотводе и антеннах (маленькие мерцающие кристаллы). Число штрихов растёт с силой осадков.
- */
-private fun DrawScope.drawWeather(tc: TowerCache, live: TowerLive, flowT: Float) {
-    val u = tc.u
-    val w = size.width
-    val h = size.height
-    val fog = live.fog
-    if (fog > 0.02f) {
-        drawRect(Color(0xFFCFD8E3).copy(alpha = 0.10f * fog), Offset(0f, h * 0.30f), Size(w, h * 0.70f))
-        for (i in 0..3) {
-            val x = ((flowT * (6f + 3f * i) + i * w * 0.37f) % (w * 1.5f)) - w * 0.25f
-            val y = h * (0.52f + 0.11f * i)
-            drawOval(Color(0xFFDCE4EE).copy(alpha = 0.11f * fog), Offset(x - w * 0.30f, y - h * 0.06f), Size(w * 0.60f, h * 0.12f))
-        }
-    }
-    val rain = live.rain
-    if (rain > 0.02f) {
-        val n = (12 + 48 * rain).toInt()
-        val col = Color(0xFFBFE3FF).copy(alpha = 0.18f + 0.30f * rain)
-        for (i in 0 until n) {
-            val x0 = w * hash01(i * 3 + 1)
-            val ph = (flowT * (1.1f + 0.8f * hash01(i * 3 + 5)) + hash01(i * 3 + 2)) % 1f
-            val y0 = ph * h * 1.1f - h * 0.05f
-            val len = (7f + 9f * hash01(i * 3 + 3)) * u
-            drawLine(col, Offset(x0, y0), Offset(x0 - len * 0.22f, y0 + len), strokeWidth = 0.9f * u, cap = StrokeCap.Round)
-        }
-    }
-    val snow = live.snow
-    if (snow > 0.02f) {
-        val n = (10 + 34 * snow).toInt()
-        for (i in 0 until n) {
-            val ph = (flowT * (0.22f + 0.18f * hash01(i * 3 + 5)) + hash01(i * 3 + 2)) % 1f
-            val x0 = w * hash01(i * 3 + 1) + sin(flowT * (0.8f + hash01(i * 3 + 4)) + i) * 6f * u
-            val y0 = ph * h * 1.1f - h * 0.05f
-            drawCircle(Color.White.copy(alpha = 0.45f + 0.4f * hash01(i * 3 + 3)), (1.0f + 1.2f * hash01(i * 3 + 6)) * u, Offset(x0, y0))
-        }
-    }
-    val frost = live.frost
-    if (frost > 0.02f) {
-        for (m in 0..tc.sN) {
-            val x = antTopX(tc, m)
-            val y = antTopY(tc, m)
-            val tw = 0.65f + 0.35f * sin(flowT * 2.2f + m * 1.7f)
-            val a = (0.85f * frost * tw * antTopVis(tc, m)).coerceIn(0f, 1f)
-            val len = (2.4f + 1.4f * frost) * u
-            for (k in 0..2) {
-                val ang = k * 1.0471976f + 0.3f
-                drawLine(
-                    Color(0xFFDFF4FF).copy(alpha = a), Offset(x - cos(ang) * len, y - sin(ang) * len),
-                    Offset(x + cos(ang) * len, y + sin(ang) * len), strokeWidth = 0.9f * u, cap = StrokeCap.Round
-                )
-            }
-            drawCircle(Color.White.copy(alpha = 0.55f * a), 1.0f * u, Offset(x, y))
-        }
     }
 }
 
