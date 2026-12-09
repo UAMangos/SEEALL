@@ -15,7 +15,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.abs
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 data class CellSnapshot(
     val operator: String,
@@ -35,7 +37,36 @@ data class CellSnapshot(
     val simReady: Boolean
 )
 
+/** Запись о вышке из OpenCellID. [samples] — сколько измерений легло в её координаты (null — база не сообщила). */
+data class TowerRecord(
+    val lat: Double,
+    val lon: Double,
+    val samples: Int?,
+    val rangeM: Int?
+) {
+    /** В одну запись легло одно измерение (или меньше): координаты могут быть просто случайной точкой. */
+    val doubtful: Boolean get() = samples != null && samples <= 1
+}
+
 object CellularTools {
+
+    /** Нужная форма слова по числу: 1 измерение, 2 измерения, 5 измерений, 11 измерений, 21 измерение. */
+    fun plural(n: Int, one: String, few: String, many: String): String {
+        val a = abs(n) % 100
+        val b = a % 10
+        return when {
+            a in 11..19 -> many
+            b == 1 -> one
+            b in 2..4 -> few
+            else -> many
+        }
+    }
+
+    /** «1 измерение», «3 измерения», «12 измерений». */
+    fun measurementsText(n: Int): String = "$n ${plural(n, "измерение", "измерения", "измерений")}"
+
+    /** «1 замер», «3 замера», «12 замеров» — собственные замеры телефона. */
+    fun samplesText(n: Int): String = "$n ${plural(n, "замер", "замера", "замеров")}"
 
     private fun networkTypeName(t: Int): String = when (t) {
         TelephonyManager.NETWORK_TYPE_NR -> "5G (NR)"
@@ -177,85 +208,48 @@ object CellularTools {
         if (m >= 1000.0) String.format(java.util.Locale.US, "%.1f км", m / 1000.0)
         else String.format(java.util.Locale.US, "%.0f м", m)
 
-    /** Запись вышки из базы OpenCellID: координаты, радиус покрытия и число измерений, по которым она построена. */
-    class TowerFix(val lat: Double, val lon: Double, val rangeM: Int?, val samples: Int?)
+    /** Ближе этого расстояния точнее не скажет ни Timing Advance (шаг 78 м), ни GPS: пишем «рядом». */
+    const val NEAR_M = 80.0
 
-    /** Ответ базы: найдено или причина неудачи (текст сервера, а не общее «не найдена»). */
-    sealed interface TowerLookup {
-        class Found(val fix: TowerFix) : TowerLookup
-        class Failed(val reason: String) : TowerLookup
-    }
-
-    /** Насколько можно верить расстоянию по базе. */
-    enum class Trust { OK, DOUBTFUL, REJECTED }
-
-    /**
-     * Проверка правдоподобия. Сота LTE/5G не покрывает больше ~50 км, поэтому дальше запись в базе ошибочна.
-     * Если телефон сам оценил расстояние по Timing Advance (±78 м) и база расходится в 10 раз и больше, запись сомнительна.
-     */
-    fun trustOf(baseM: Double, est: Pair<Double, String>?, byTa: Boolean): Trust {
-        if (baseM > 50_000.0) return Trust.REJECTED
-        if (est != null && byTa && baseM > est.first * 10.0 + 2000.0) return Trust.DOUBTFUL
-        if (est != null && byTa && est.first > baseM * 10.0 + 2000.0) return Trust.DOUBTFUL
-        return Trust.OK
-    }
-
-    /** Название технологии для параметра radio у OpenCellID: одинаковые Cell ID бывают у разных технологий. */
-    private fun radioOf(tech: String): String? = when {
-        tech.startsWith("LTE") -> "LTE"
-        tech.startsWith("GSM") -> "GSM"
-        tech.startsWith("3G") -> "UMTS"
-        else -> null
+    /** Подпись расстояния для человека: «рядом», «~230 м», «~1.4 км». Метры округляются до 5. */
+    fun formatDistanceHuman(m: Double): String = when {
+        m < NEAR_M -> "рядом"
+        m < 1000.0 -> "~${(m / 5.0).roundToInt() * 5} м"
+        else -> String.format(java.util.Locale.US, "~%.1f км", m / 1000.0)
     }
 
     /** Координаты вышки из базы OpenCellID (нужен ключ пользователя). */
-    suspend fun fetchTowerPosition(key: String, s: CellSnapshot): TowerLookup =
-        withContext(Dispatchers.IO) { fetchBlocking(key.trim(), s) }
+    suspend fun fetchTowerPosition(key: String, s: CellSnapshot): Pair<Double, Double>? =
+        fetchTowerRecord(key, s)?.let { Pair(it.lat, it.lon) }
 
-    private fun fetchBlocking(key: String, s: CellSnapshot): TowerLookup {
-        val mcc = s.mcc ?: return TowerLookup.Failed("нет кода страны (MCC) у текущей соты")
-        val mnc = s.mnc ?: return TowerLookup.Failed("нет кода оператора (MNC) у текущей соты")
-        val lac = s.areaNum ?: return TowerLookup.Failed("нет TAC/LAC у текущей соты")
-        val cid = s.cidNum ?: return TowerLookup.Failed("нет Cell ID у текущей соты")
+    /** Запись вышки из OpenCellID: координаты, число измерений и радиус охвата. Null — нет в базе или нет сети. */
+    suspend fun fetchTowerRecord(key: String, s: CellSnapshot): TowerRecord? =
+        withContext(Dispatchers.IO) { fetchBlocking(key, s) }
+
+    private fun fetchBlocking(key: String, s: CellSnapshot): TowerRecord? {
+        val mcc = s.mcc ?: return null
+        val mnc = s.mnc ?: return null
+        val lac = s.areaNum ?: return null
+        val cid = s.cidNum ?: return null
         var conn: HttpURLConnection? = null
         return try {
-            val radio = radioOf(s.tech)?.let { "&radio=$it" } ?: ""
             val url = URL(
-                "https://opencellid.org/cell/get?key=$key&mcc=$mcc&mnc=$mnc&lac=$lac&cellid=$cid$radio&format=json"
+                "https://opencellid.org/cell/get?key=$key&mcc=$mcc&mnc=$mnc&lac=$lac&cellid=$cid&format=json"
             )
             conn = url.openConnection() as HttpURLConnection
             conn.connectTimeout = 7000
             conn.readTimeout = 7000
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            val json = try { JSONObject(body) } catch (_: Exception) { null }
-            if (json != null && json.has("lat") && json.has("lon")) {
-                TowerLookup.Found(
-                    TowerFix(
-                        json.getDouble("lat"), json.getDouble("lon"),
-                        json.optInt("range", -1).takeIf { it >= 0 },
-                        json.optInt("samples", -1).takeIf { it >= 0 }
-                    )
-                )
-            } else {
-                // сервер отвечает текстом ошибки (неверный ключ, дневной лимит, сота не найдена)
-                val msg = json?.let {
-                    it.optString("msg").ifBlank { it.optString("message") }.ifBlank { it.optString("error") }
-                }.orEmpty().ifBlank { body.take(120) }
-                val tail = when {
-                    code == 429 -> "превышен дневной лимит запросов"
-                    code == 403 || code == 401 -> "ключ не принят"
-                    msg.isNotBlank() -> msg
-                    code != 200 -> "HTTP $code"
-                    else -> "в базе нет такой соты"
-                }
-                TowerLookup.Failed(if (msg.isNotBlank() && tail != msg) "$tail ($msg)" else tail)
-            }
-        } catch (_: java.io.IOException) {
-            TowerLookup.Failed("нет связи с сервером OpenCellID")
-        } catch (e: Exception) {
-            TowerLookup.Failed("ошибка запроса: ${e.javaClass.simpleName}")
+            if (conn.responseCode != 200) return null
+            val json = JSONObject(conn.inputStream.bufferedReader().readText())
+            if (!json.has("lat") || !json.has("lon")) return null
+            TowerRecord(
+                lat = json.getDouble("lat"),
+                lon = json.getDouble("lon"),
+                samples = if (json.has("samples")) json.optInt("samples", -1).takeIf { it >= 0 } else null,
+                rangeM = if (json.has("range")) json.optInt("range", -1).takeIf { it >= 0 } else null
+            )
+        } catch (_: Exception) {
+            null
         } finally {
             conn?.disconnect()
         }

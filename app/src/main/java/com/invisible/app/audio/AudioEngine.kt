@@ -146,6 +146,7 @@ object AudioEngine {
 
     // Единые точки доступа к кэшу (warmUp и воспроизведение используют один и тот же уровень).
     private fun pcmSleep() = cached("sleep", 0.38 * WIDGET_GAIN) { genSleepAmbient() }
+    private fun pcmSplashIntro() = cachedStereo("splashintro", 0.45 * WIDGET_GAIN) { genSplashIntro() }
     private fun pcmWifi1() = cached("wifiwake1", 0.34 * WIDGET_GAIN) { genWifiWake() }
     private fun pcmLan1() = cachedStereo("lanwake1", 0.34 * WIDGET_GAIN) { genLanWake() }
     private fun pcmGps1() = cachedStereo("gpsx1", 0.55 * WIDGET_GAIN) { genGpsExchange1() }
@@ -318,6 +319,11 @@ object AudioEngine {
      */
     fun playSleepAmbient() {
         playLazy { pcmSleep() }
+    }
+
+    /** Вступительная космическая мелодия на 3.5 секунды при запуске (`playSplashIntro()`). */
+    fun playSplashIntro() {
+        playLazy(stereo = true) { pcmSplashIntro() }
     }
 
     /** Пробуждение и первичное сканирование Wi-Fi: три мягких воздушных импульса в среднем регистре. */
@@ -1489,6 +1495,25 @@ object AudioEngine {
     }
 
     // ------------------------------------------------- новые звуки событий
+
+    /**
+     * Вступительная космическая мелодия на 3.5 секунды при запуске (`playSplashIntro()`).
+     */
+    private fun genSplashIntro(): Pair<DoubleArray, DoubleArray> {
+        val n = (3.5 * SR).toInt()
+        val l = DoubleArray(n)
+        val r = DoubleArray(n)
+        addAirSweep(l, 0.0, 3.2, 220.0, 660.0, 0.28, 771L)
+        addAirSweep(r, 0.0, 3.2, 240.0, 700.0, 0.25, 772L)
+        addSwell(l, 0.0, 3.5, 220.00, 0.18)    // A3
+        addSwell(r, 0.1, 3.4, 329.63, 0.12)    // E4
+        addSwell(l, 0.3, 3.2, 440.00, 0.10)    // A4
+        val lr = reverb(l, 0.40, 1.2, 0.75)
+        val rr = reverb(r, 0.40, 1.3, 0.75)
+        finishSoft(lr, 100.0, 1800.0, 2, 0.35)
+        finishSoft(rr, 100.0, 1800.0, 2, 0.35)
+        return Pair(lr, rr)
+    }
 
     /**
      * Спящее устройство, ~8 с: два медленных «вдоха-выдоха» (мягкий воздушный шум 330-520 Гц)

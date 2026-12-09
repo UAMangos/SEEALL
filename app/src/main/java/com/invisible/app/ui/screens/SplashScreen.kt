@@ -36,10 +36,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.invisible.app.AppLifecycle
 import com.invisible.app.audio.AudioEngine
+import com.invisible.app.data.datastore.SettingsRepository
 import com.invisible.app.ui.components.NeonBackground
 import com.invisible.app.ui.components.NeonVortexSplashLayer
 import com.invisible.app.ui.components.NeonCanvas
 import com.invisible.app.ui.theme.neonColor
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalContext
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -390,9 +393,16 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
         }
     }
 
+    val context = LocalContext.current
+    val splashSoundFlow = remember { SettingsRepository.isSplashSoundEnabled(context) }
+    val splashSoundEnabled by splashSoundFlow.collectAsState(initial = true)
+
     // Музыка заставки: стартует с экраном и заново запускается, если приложение вернулось из фона
     val resumes = AppLifecycle.resumeCount
     LaunchedEffect(resumes) {
+        if (!idle && splashSoundEnabled) {
+            AudioEngine.playSplashIntro()
+        }
     }
     DisposableEffect(Unit) { onDispose { AudioEngine.stopSplashMusic() } }
 

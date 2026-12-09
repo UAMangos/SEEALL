@@ -29,6 +29,11 @@ object MusicPulse {
     /** Текущий общий пульс 0..1. Обновляется каждый кадр через [tick]. */
     val pulse = mutableFloatStateOf(0f)
 
+    /** 3-полосная схема для новых заставок (атака ~30 мс, спад ~400 мс). */
+    val bass = mutableFloatStateOf(0f)
+    val mid = mutableFloatStateOf(0f)
+    val treb = mutableFloatStateOf(0f)
+
     /** Сглаженные уровни 8 частотных полос 0..1 для 120 FPS (Zero-GC, читать на UI-потоке). */
     val bands = FloatArray(BAND_COUNT)
 
@@ -170,12 +175,13 @@ object MusicPulse {
 
             val avgMag = magSum / count
             val avgFlux = fluxSum / count
-            val rawBand = avgMag * 0.62f + avgFlux * 1.15f
-            bandPeak[b] = max(2.0f, max(rawBand, bandPeak[b] * 0.996f))
-            // Ограничиваем усиление тихих полос, чтобы квантовый шум не поднимал молчащие частоты
-            val denom = max(bandPeak[b] - 0.40f, 1.8f + 0.10f * energyPeak)
-            val lin = ((rawBand - 0.40f) / denom).coerceIn(0f, 1f)
-            bandTarget[b] = (lin * (1.35f - 0.35f * lin)).coerceIn(0f, 1f)
+            val rawBand = avgMag * 0.70f + avgFlux * 0.35f
+            bandPeak[b] = max(2.0f, max(rawBand, bandPeak[b] * 0.997f))
+            // Глубокое низкочастотное сглаживание для полного исключения рывков и дерганья
+            val denom = max(bandPeak[b] - 0.35f, 2.0f + 0.10f * energyPeak)
+            val lin = ((rawBand - 0.35f) / denom).coerceIn(0f, 1f)
+            val smoothTarget = (lin * (1.15f - 0.15f * lin)).coerceIn(0f, 1f)
+            bandTarget[b] = bandTarget[b] * 0.82f + smoothTarget * 0.18f
         }
 
         val bassAvg = bassMagSum / max(1, bassBins)
@@ -203,7 +209,7 @@ object MusicPulse {
         fluxAvg = fluxAvg * 0.86f + flux * 0.14f
     }
 
-    /** Вызывается каждый кадр: обновляет сглаженный общий пульс и 8 полос под 120 FPS. */
+    /** Вызывается каждый кадр: обновляет сглаженный общий пульс, 3-полосную схему и 8 полос под 120 FPS. */
     fun tick() {
         val now = System.nanoTime()
         val dt = if (lastTickNs == 0L) 0.008f else ((now - lastTickNs) / 1e9f).coerceIn(0f, 0.05f)
@@ -212,22 +218,48 @@ object MusicPulse {
         if (isLive) {
             val sinceOnset = ((now - onsetNs) / 1e9f).coerceAtLeast(0f)
             val target = max(onsetStrength * exp(-sinceOnset * 4.8f), 0.38f * level).coerceIn(0f, 1f)
-            val tau = if (target > envelope) 0.018f else 0.090f
+            val tau = if (target > envelope) 0.040f else 0.180f
             envelope += (target - envelope) * (1f - exp(-dt / tau))
             pulse.floatValue = envelope.coerceIn(0f, 1f)
 
-            val kAtt = 1f - exp(-dt / 0.024f)
-            val kRel = 1f - exp(-dt / 0.120f)
+            // Упругая масса с критическим демпфированием для 8 полос
+            val kAtt = 1f - exp(-dt / 0.085f)
+            val kRel = 1f - exp(-dt / 0.520f)
             for (b in 0 until BAND_COUNT) {
                 val tgt = bandTarget[b]
                 val cur = bands[b]
                 bands[b] = (cur + (tgt - cur) * (if (tgt > cur) kAtt else kRel)).coerceIn(0f, 1f)
             }
+
+            // 3-полосная схема (bass / mid / treb): быстрая атака 30 мс, мягкое затухание 400 мс
+            val kAtt3 = 1f - exp(-dt / 0.030f)
+            val kRel3 = 1f - exp(-dt / 0.400f)
+
+            val rawBass = (bands[0] * 0.50f + bands[1] * 0.35f + bands[2] * 0.15f).coerceIn(0f, 1f)
+            val rawMid = (bands[3] * 0.40f + bands[4] * 0.40f + bands[5] * 0.20f).coerceIn(0f, 1f)
+            val rawTreb = (bands[6] * 0.50f + bands[7] * 0.50f).coerceIn(0f, 1f)
+
+            val bCur = bass.floatValue
+            bass.floatValue = (bCur + (rawBass - bCur) * (if (rawBass > bCur) kAtt3 else kRel3)).coerceIn(0f, 1f)
+
+            val mCur = mid.floatValue
+            mid.floatValue = (mCur + (rawMid - mCur) * (if (rawMid > mCur) kAtt3 else kRel3)).coerceIn(0f, 1f)
+
+            val tCur = treb.floatValue
+            treb.floatValue = (tCur + (rawTreb - tCur) * (if (rawTreb > tCur) kAtt3 else kRel3)).coerceIn(0f, 1f)
         } else {
             val t = now / 1e9
             val breath = (0.25 * (0.5 + 0.5 * sin(2.0 * PI * t / 4.0))).toFloat()
             envelope = breath
             pulse.floatValue = breath
+
+            val bBreath = (0.20 * (0.5 + 0.5 * sin(2.0 * PI * t / 3.5))).toFloat()
+            val mBreath = (0.18 * (0.5 + 0.5 * sin(2.0 * PI * t / 4.5 + 1.2))).toFloat()
+            val tBreath = (0.15 * (0.5 + 0.5 * sin(2.0 * PI * t / 2.8 + 2.4))).toFloat()
+
+            bass.floatValue = bBreath
+            mid.floatValue = mBreath
+            treb.floatValue = tBreath
 
             val kRel = 1f - exp(-dt / 0.150f)
             for (b in 0 until BAND_COUNT) {
@@ -257,6 +289,9 @@ object MusicPulse {
         fluxPeak = 2f
         energyPeak = 3f
         envelope = 0f
+        bass.floatValue = 0f
+        mid.floatValue = 0f
+        treb.floatValue = 0f
         lastTickNs = 0L
         pulse.floatValue = 0f
     }

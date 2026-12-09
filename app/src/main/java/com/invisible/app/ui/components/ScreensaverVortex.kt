@@ -256,6 +256,7 @@ private class VortexState {
 @Composable
 fun NeonVortexScreensaver(onExit: () -> Unit) {
     BackHandler { onExit() }
+    PulseDriver(active = true)
     val time = frameSeconds()
     val st = remember { VortexState() }
     val ydpi = LocalContext.current.resources.displayMetrics.ydpi   // физические пиксели на дюйм: для точного «сантиметра»
@@ -371,12 +372,12 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     val ck = st.clock
 
     // ---- музыка: нормируем и мягко сглаживаем; без разрешения на звук остаётся спокойное «дыхание»
-    val raw = MusicPulse.pulse.floatValue
+    val raw = MusicPulse.bass.floatValue * 0.7f + MusicPulse.mid.floatValue * 0.3f
     st.peak = max(0.25f, max(st.peak - dt * 0.05f, raw))
     val tgt = (raw / st.peak).coerceIn(0f, 1f)
     st.beat += (tgt - st.beat) * min(1f, dt * (if (tgt > st.beat) 3.5f else 1.6f))
     val breath = 0.5f + 0.5f * sin(ck * 1.1f)
-    val pulse = (st.beat + 0.20f * breath).coerceIn(0f, 1.2f)
+    val pulse = (st.beat + 0.20f * breath + MusicPulse.treb.floatValue * 0.2f).coerceIn(0f, 1.2f)
     val amp = 0.095f + 0.030f * pulse              // размах складок
     val speed = 1f + 0.22f * pulse                 // скорость волн
     // фаза копится, поэтому скорость меняется без скачков; по модулю 2π, чтобы float не терял точность

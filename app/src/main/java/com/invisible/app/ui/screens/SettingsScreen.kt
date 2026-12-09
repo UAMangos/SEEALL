@@ -82,6 +82,69 @@ fun SettingsScreen(onBack: () -> Unit) {
                     style = BodyStyle.copy(color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 )
             }
+            Spacer(Modifier.width(0.dp)) // spacing if needed
+            SplashSoundCard()
+        }
+    }
+}
+
+/** Карточка настроек звука при запуске. */
+@Composable
+private fun SplashSoundCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val flow = remember { SettingsRepository.isSplashSoundEnabled(context) }
+    val enabled by flow.collectAsState(initial = true)
+
+    SectionTitle("Старт")
+    NeonCard(color = NeonCyan) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Звук при запуске",
+                    style = BodyStyle.copy(
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+                Text(text = "Космическая мелодия при старте приложения", style = CaptionStyle.copy(fontSize = 13.sp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Neon3DButton(
+                color = NeonCyan,
+                onClick = {
+                    AudioEngine.click()
+                    AudioEngine.playSplashIntro()
+                },
+                depth = 4.dp,
+                cornerRadius = 10.dp,
+                horizontalPadding = 12.dp,
+                verticalPadding = 5.dp
+            ) {
+                Text(text = "▶", style = BodyStyle.copy(color = Color.White, fontSize = 14.sp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = { value ->
+                    AudioEngine.click()
+                    scope.launch { SettingsRepository.setSplashSoundEnabled(context, value) }
+                },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = NeonGreen,
+                    uncheckedThumbColor = Color(0xFFAAAAAA),
+                    uncheckedTrackColor = Color(0xFF2A2A36),
+                    uncheckedBorderColor = Color(0xFF555566)
+                )
+            )
         }
     }
 }

@@ -17,13 +17,23 @@ object Screensavers {
     const val CRACK = "crack"
     const val VORTEX = "vortex"
     const val WAVEGRID = "wavegrid"
+    const val XMB_WAVES = "xmb_waves"
+    const val RIBBONS = "ribbons"
+    const val AURORA = "aurora"
+    const val TUNNEL = "tunnel"
+    const val METABALLS = "metaballs"
 
     val all: List<ScreensaverInfo> = listOf(
         ScreensaverInfo(PLASMA, "1. Плазменный шар", "пульсирующий шар с плазмой и музыкой", true),
-        ScreensaverInfo(CUBES, "2. Неоновые кубики", "объёмные светящиеся кубики, по ним бегут волны света", false),
+        ScreensaverInfo(CUBES, "2. Неоновые кубики", "объёмные светящиеся кубики из неон-обсидиана", false),
         ScreensaverInfo(CRACK, "3. Разбитый экран", "трещины растут, и экран гаснет", false),
-        ScreensaverInfo(VORTEX, "4. Неоновый 3D-вихрь", "светящаяся 3D-сфера с глубокими складками, сама плавно вращается и изгибается", false),
-        ScreensaverInfo(WAVEGRID, "5. Волновая сетка", "светящиеся точки на наклонной плоскости, в центре воронка с кольцевыми волнами", false)
+        ScreensaverInfo(VORTEX, "4. Неоновый 3D-вихрь", "светящаяся 3D-сфера с глубокими складками", false),
+        ScreensaverInfo(WAVEGRID, "5. Волновая сетка", "светящиеся точки на наклонной плоскости", false),
+        ScreensaverInfo(XMB_WAVES, "6. Шёлковые волны XMB", "многослойные неоновые ленты с парящими искрами (PS3/PSP)", false),
+        ScreensaverInfo(RIBBONS, "7. Неоновые ленты", "объёмные светящиеся 3D-ленты (Windows Ribbons/Mystify)", false),
+        ScreensaverInfo(AURORA, "8. Северное сияние", "вертикальные переливающиеся неоновые шторы (Shadertoy/macOS)", false),
+        ScreensaverInfo(TUNNEL, "9. Гипертоннель", "бесконечный 3D-тоннель из неоновых складок (Winamp MilkDrop)", false),
+        ScreensaverInfo(METABALLS, "10. Жидкий неон", "глянцевые неоновые капли, сливающиеся в такт музыке (AVS/Lava)", false)
     )
 
     private const val PREFS = "screensaver"

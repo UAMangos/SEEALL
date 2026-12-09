@@ -5,9 +5,14 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
+import android.location.LocationListener
+import android.os.Build
+import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
+import android.view.Surface
+import android.view.WindowManager
 import android.hardware.GeomagneticField
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -43,6 +48,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Alignment
@@ -67,6 +73,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
@@ -93,7 +100,10 @@ import com.invisible.app.audio.AudioEngine
 import com.invisible.app.data.datastore.SettingsRepository
 import com.invisible.app.data.system.CellSnapshot
 import com.invisible.app.data.system.CellularTools
+import com.invisible.app.data.system.FixState
+import com.invisible.app.data.system.TowerFix
 import com.invisible.app.data.system.TowerLocator
+import com.invisible.app.data.system.TowerRecord
 import com.invisible.app.ui.components.HintText
 import com.invisible.app.ui.components.InfoRow
 import com.invisible.app.ui.components.NeonCard
@@ -109,18 +119,16 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlin.coroutines.resume
 
 private val CellAccent = NeonAmber
 
@@ -244,61 +252,22 @@ private fun CellularContent(onArrive: () -> Unit) {
     var snap by remember { mutableStateOf<CellSnapshot?>(null) }
     var savedKey by remember { mutableStateOf("") }
     var keyInput by remember { mutableStateOf("") }
-    var keyNote by remember { mutableStateOf<String?>(null) }
-    var towerNote by remember { mutableStateOf<String?>(null) }
-    var towerNoteColor by remember { mutableStateOf(NeonGreen) }
-    var towerExtra by remember { mutableStateOf<String?>(null) }
+    var dbMsg by remember { mutableStateOf<String?>(null) }
     var looking by remember { mutableStateOf(false) }
     var extra by remember { mutableStateOf<CellExtra?>(null) }
     var hoToken by remember { mutableIntStateOf(0) }
     var failToken by remember { mutableIntStateOf(0) }
-    // направление на вышку: по базе OpenCellID (если запись правдоподобна) и по замерам во время ходьбы
-    var baseBearing by remember { mutableStateOf<Float?>(null) }
-    var baseDistM by remember { mutableStateOf<Double?>(null) }
-    var baseTrust by remember { mutableStateOf<CellularTools.Trust?>(null) }
-    var walkEst by remember { mutableStateOf<TowerLocator.Estimate?>(null) }
-    var walkCount by remember { mutableIntStateOf(0) }
-    var declination by remember { mutableFloatStateOf(0f) }
-    // соседние вышки держим 15 секунд, чтобы силуэты не мигали, когда телефон отдаёт их с перебоями
-    var nbKeep by remember { mutableStateOf<List<NeighborCell>>(emptyList()) }
-    val nbStamp = remember { LongArray(1) }
+    var dbRec by remember { mutableStateOf<TowerRecord?>(null) }
+
+    // положение телефона обновляется на ходу, замеры вышки копятся по пути
+    val myLoc = rememberLiveLocation(context)
     val locator = remember { TowerLocator() }
-    val snapNow = rememberUpdatedState(snap)
+    var fix by remember { mutableStateOf(TowerFix.NONE) }
 
     LaunchedEffect(Unit) {
         val k = SettingsRepository.getOpenCellIdKey(context) ?: ""
         savedKey = k
         keyInput = k
-    }
-
-    // Пока экран открыт, слушаем GPS: каждая точка + расстояние по Timing Advance = замер для оценки направления
-    DisposableEffect(Unit) {
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-        lastKnown(context)?.let { declination = declinationAt(it) }
-        val l = object : LocationListener {
-            override fun onLocationChanged(loc: Location) {
-                declination = declinationAt(loc)
-                val sn = snapNow.value
-                val ta = sn?.timingAdvance
-                if (sn != null && ta != null && ta in 0..1282 && loc.hasAccuracy() && loc.accuracy <= 35f) {
-                    locator.resetFor("${sn.mcc}|${sn.mnc}|${sn.cellId}")
-                    locator.add(loc.latitude, loc.longitude, if (ta == 0) 39.0 else ta * 78.12)
-                    walkEst = locator.estimate()
-                    walkCount = locator.count
-                }
-            }
-        }
-        try {
-            lm?.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 5f, l, Looper.getMainLooper())
-        } catch (_: Exception) {
-            // нет разрешения на геолокацию или GPS выключен: компас работает по данным базы
-        }
-        onDispose {
-            try {
-                lm?.removeUpdates(l)
-            } catch (_: Exception) {
-            }
-        }
     }
 
     // Обновляем данные вышки каждые 3 секунды
@@ -310,13 +279,6 @@ private fun CellularContent(onArrive: () -> Unit) {
             val ns = r.first
             snap = ns
             extra = r.second
-            val freshNb = r.second.neighbors
-            if (freshNb.isNotEmpty()) {
-                nbKeep = freshNb
-                nbStamp[0] = System.nanoTime()
-            } else if (System.nanoTime() - nbStamp[0] > 15_000_000_000L) {
-                nbKeep = emptyList()
-            }
             // смена обслуживающей вышки (cell id / PCI): короткая анимация «переключения» в сцене
             val key = "${ns.cellId}|${ns.pci}"
             if (prevKey.any { it.isDigit() } && key.any { it.isDigit() } && key != prevKey) {
@@ -328,12 +290,38 @@ private fun CellularContent(onArrive: () -> Unit) {
             val nd = ns.dbm
             if (pd != null && ((nd == null && ns.level == 0) || (nd != null && nd < pd - 20))) failToken++
             prevDbm = nd
+            // замер для поиска вышки: только по свежей позиции; на месте новых замеров нет (шума нет)
+            val loc = myLoc.value
+            val siteKey = siteKeyOf(ns)
+            if (loc != null && siteKey.isNotEmpty() && isFreshLocation(loc)) {
+                if (locator.add(siteKey, loc.latitude, loc.longitude, loc.accuracy, ns.timingAdvance)) {
+                    fix = locator.fix
+                }
+            }
             delay(3000)
         }
     }
 
     val s = snap
-    val nbs = nbKeep
+    val nbs = extra?.neighbors.orEmpty()
+    val secCount = sectorCountOf(s)
+    // запись вышки в OpenCellID запрашивается сама при смене соты (если сохранён ключ), чтобы направление было известно сразу
+    val curCell = s?.let { "${it.mcc}|${it.mnc}|${it.area}|${it.cellId}" } ?: ""
+    LaunchedEffect(savedKey, curCell) {
+        dbRec = null
+        dbMsg = null
+        val sn = snap
+        if (savedKey.isNotBlank() && sn != null && sn.cidNum != null) {
+            looking = true
+            try {
+                val rec = CellularTools.fetchTowerRecord(savedKey, sn)
+                if (rec != null) dbRec = rec else dbMsg = "вышка не найдена в базе (или нет интернета)"
+            } finally {
+                looking = false
+            }
+        }
+    }
+
     SotaScene(
         level = s?.level ?: 0,
         dbm = s?.dbm,
@@ -347,6 +335,8 @@ private fun CellularContent(onArrive: () -> Unit) {
         nq1 = if (nbs.size > 1) ((nbs[1].dbm + 120f) / 45f).coerceIn(0.15f, 1f) else -1f,
         nq2 = if (nbs.size > 2) ((nbs[2].dbm + 120f) / 45f).coerceIn(0.15f, 1f) else -1f,
         hoToken = hoToken,
+        sectors = secCount,
+        serving = servingSectorOf(s, secCount),
         failToken = failToken
     )
 
@@ -377,48 +367,53 @@ private fun CellularContent(onArrive: () -> Unit) {
         if (extra?.roaming == true) InfoRow("Роуминг", "Да, вы в роуминге", NeonAmber)
     }
 
+    val me = myLoc.value
+    val taDist = s.timingAdvance?.let { if (it == 0) 20.0 else it * TowerLocator.TA_STEP_M }
+    val rec = dbRec
+    val target = resolveTarget(me, fix, rec, taDist)
+
     val est = CellularTools.estimateDistance(s)
-    val byTa = s.timingAdvance?.let { it in 0..1282 } == true
     NeonCard(NeonCyan) {
         SectionTitle("Расстояние до вышки")
         if (est != null) {
-            InfoRow("Примерно", CellularTools.formatDistance(est.first), NeonGreen)
-            HintText("Метод: ${est.second}. Android не сообщает координаты вышки, поэтому это только оценка.")
+            InfoRow("Примерно", CellularTools.formatDistanceHuman(est.first), NeonGreen)
+            HintText("Метод: ${est.second}. Android не сообщает координаты вышки, поэтому это только оценка. Timing Advance считает шагами по 78 м, поэтому число меняется ступеньками, а ближе 80 м пишем «рядом».")
         } else {
             HintText("Недостаточно данных для оценки. Попробуйте на открытом месте с сетью.")
         }
-        towerNote?.let { InfoRow("По базе OpenCellID", it, towerNoteColor) }
-        towerExtra?.let { HintText(it) }
-    }
-
-    // Компас показывается всегда: направление берётся из базы (если запись правдоподобна) или из замеров при ходьбе
-    val compassTarget: CompassTarget? = run {
-        val bb = baseBearing
-        val walk = walkEst
-        when {
-            bb != null && baseTrust == CellularTools.Trust.OK ->
-                CompassTarget(bb, baseDistM, 0f, "по базе OpenCellID")
-            walk != null ->
-                CompassTarget(
-                    walk.bearingDeg, walk.distanceM, walk.spreadDeg,
-                    "по вашим замерам: ${walk.samples} точек, ±${walk.errorM.toInt()} м"
+        if (rec != null) {
+            if (me != null) {
+                val out = FloatArray(1)
+                Location.distanceBetween(me.latitude, me.longitude, rec.lat, rec.lon, out)
+                InfoRow(
+                    "По базе OpenCellID",
+                    CellularTools.formatDistanceHuman(out[0].toDouble()),
+                    if (rec.doubtful) NeonAmber else NeonGreen
                 )
-            bb != null && baseTrust == CellularTools.Trust.DOUBTFUL ->
-                CompassTarget(bb, est?.first ?: baseDistM, 28f, "по базе, сомнительно")
-            else -> null
+            } else {
+                InfoRow("По базе OpenCellID", "вышка найдена, но нет координат телефона", NeonAmber)
+            }
+            rec.samples?.let {
+                InfoRow("Записей в базе", CellularTools.measurementsText(it), if (rec.doubtful) NeonAmber else NeonCyan)
+            }
+            if (rec.doubtful) {
+                HintText("В базе всего одно измерение: координаты вышки могут оказаться случайной точкой. Радар сверит их с вашими замерами.")
+            }
+        } else if (dbMsg != null) {
+            InfoRow("По базе OpenCellID", dbMsg.orEmpty(), NeonAmber)
         }
     }
-    val compassHint = when {
-        !byTa -> "Направление пока неизвестно. У вашей сети нет Timing Advance, поэтому по замерам оно не определяется: введите ключ OpenCellID и нажмите «Уточнить по базе»."
-        walkCount < 3 -> "Направление пока неизвестно. Пройдите 50–100 м, не по прямой: после 3–4 точек появится стрелка (сейчас точек: $walkCount)."
-        else -> "Замеры лежат почти на одной линии или не сходятся. Пройдите по дуге или зигзагом (точек: $walkCount)."
-    }
-    TowerCompassCard(compassTarget, est?.first, compassHint, declination)
+
+    TowerRadarCard(
+        me = me,
+        target = target,
+        status = radarStatus(me, target, fix, noTa = s.timingAdvance == null && fix.count == 0)
+    )
 
     // Ключ OpenCellID (необязательно)
     NeonCard(CellAccent) {
         SectionTitle("OpenCellID (необязательно)", CellAccent)
-        HintText("Если вы введёте свой API-ключ OpenCellID, приложение запросит координаты вышки из их базы и посчитает реальное расстояние. Без ключа всё работает только на телефоне.")
+        HintText("Если вы введёте свой API-ключ OpenCellID, приложение запросит координаты вышки из их базы, посчитает реальное расстояние и сразу покажет направление. Без ключа направление ищется по вашим замерам: нужен 4G (LTE) и прогулка по дуге.")
         val shape = RoundedCornerShape(10.dp)
         Box(
             modifier = Modifier
@@ -440,18 +435,11 @@ private fun CellularContent(onArrive: () -> Unit) {
                 HintText("Вставьте API-ключ")
             }
         }
-        keyNote?.let { HintText(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             VolumeButton("Сохранить ключ", CellAccent) {
                 scope.launch {
                     SettingsRepository.saveOpenCellIdKey(context, keyInput)
                     savedKey = keyInput.trim()
-                    keyInput = savedKey
-                    keyNote = if (savedKey.isBlank()) {
-                        "Ключ удалён."
-                    } else {
-                        "Ключ сохранён на этом телефоне. Если удалить приложение, ключ сотрётся вместе с ним."
-                    }
                     AudioEngine.click()
                 }
             }
@@ -460,63 +448,14 @@ private fun CellularContent(onArrive: () -> Unit) {
                     if (!looking) {
                         scope.launch {
                             looking = true
-                            towerNote = null
-                            towerExtra = null
-                            baseBearing = null
-                            baseDistM = null
-                            baseTrust = null
+                            dbMsg = null
                             try {
-                                when (val r = CellularTools.fetchTowerPosition(savedKey, s)) {
-                                    is CellularTools.TowerLookup.Failed -> {
-                                        towerNote = r.reason
-                                        towerNoteColor = NeonAmber
-                                    }
-                                    is CellularTools.TowerLookup.Found -> {
-                                        val me = freshLocation(context)
-                                        val ageMin = if (me == null) 0L else (System.currentTimeMillis() - me.time) / 60000L
-                                        if (me == null) {
-                                            towerNote = "вышка найдена, но нет координат телефона (включите GPS)"
-                                            towerNoteColor = NeonAmber
-                                        } else if (ageMin > 15L) {
-                                            towerNote = "вышка найдена, но позиция телефона устарела (последняя $ageMin мин назад)"
-                                            towerNoteColor = NeonAmber
-                                        } else {
-                                            val out = FloatArray(2)
-                                            Location.distanceBetween(
-                                                me.latitude, me.longitude, r.fix.lat, r.fix.lon, out
-                                            )
-                                            val dM = out[0].toDouble()
-                                            val trust = CellularTools.trustOf(dM, CellularTools.estimateDistance(s), byTa)
-                                            declination = declinationAt(me)
-                                            val fx = r.fix
-                                            towerExtra = buildString {
-                                                append("В базе: ")
-                                                append(if (fx.samples != null) "${fx.samples} измерений" else "число измерений неизвестно")
-                                                if (fx.rangeM != null) append(", радиус ${fx.rangeM} м")
-                                                append(".")
-                                            }
-                                            when (trust) {
-                                                CellularTools.Trust.REJECTED -> {
-                                                    towerNote = "запись в базе ошибочна (${CellularTools.formatDistance(dM)}), сота не достаёт так далеко"
-                                                    towerNoteColor = NeonAmber
-                                                }
-                                                CellularTools.Trust.DOUBTFUL -> {
-                                                    towerNote = "${CellularTools.formatDistance(dM)}, сомнительно: сильно расходится с оценкой телефона"
-                                                    towerNoteColor = NeonAmber
-                                                    baseBearing = (out[1] + 360f) % 360f
-                                                    baseDistM = dM
-                                                    baseTrust = trust
-                                                }
-                                                CellularTools.Trust.OK -> {
-                                                    towerNote = CellularTools.formatDistance(dM)
-                                                    towerNoteColor = NeonGreen
-                                                    baseBearing = (out[1] + 360f) % 360f
-                                                    baseDistM = dM
-                                                    baseTrust = trust
-                                                }
-                                            }
-                                        }
-                                    }
+                                val r = CellularTools.fetchTowerRecord(savedKey, s)
+                                if (r == null) {
+                                    dbRec = null
+                                    dbMsg = "вышка не найдена в базе (или нет интернета)"
+                                } else {
+                                    dbRec = r
                                 }
                             } finally {
                                 looking = false
@@ -527,6 +466,59 @@ private fun CellularContent(onArrive: () -> Unit) {
             }
         }
     }
+}
+
+/** Площадка вышки для замеров: у LTE старшие биты Cell ID — номер eNB, поэтому смена сектора замеры не сбрасывает. */
+private fun siteKeyOf(s: CellSnapshot): String {
+    val cid = s.cidNum ?: return ""
+    val site = if (s.tech.startsWith("LTE")) cid shr 8 else cid
+    return "${s.mcc}|${s.mnc}|${s.area}|$site"
+}
+
+private fun isFreshLocation(l: Location): Boolean =
+    (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000L <= 15_000L
+
+/**
+ * Живая позиция телефона (раз в секунду по GPS, сеть — запасной вариант). Старая «последняя известная» позиция
+ * годится только для старта: по ней замеры не берутся, они требуют свежей точки.
+ */
+@SuppressLint("MissingPermission")
+@Composable
+private fun rememberLiveLocation(context: Context): State<Location?> {
+    val state = remember { mutableStateOf<Location?>(null) }
+    DisposableEffect(context) {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        state.value = lastKnown(context)
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                val old = state.value
+                val better = old == null ||
+                    location.provider == LocationManager.GPS_PROVIDER ||
+                    !isFreshLocation(old) ||
+                    location.accuracy < old.accuracy
+                if (better) state.value = location
+            }
+
+            @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            override fun onProviderEnabled(provider: String) {}
+            override fun onProviderDisabled(provider: String) {}
+        }
+        try {
+            if (lm != null) {
+                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, listener, Looper.getMainLooper())
+                }
+                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, listener, Looper.getMainLooper())
+                }
+            }
+        } catch (_: Exception) {
+            // нет разрешения или провайдера: остаётся последняя известная позиция
+        }
+        onDispose { lm?.removeUpdates(listener) }
+    }
+    return state
 }
 
 // ============================================================================
@@ -594,6 +586,121 @@ private fun readExtra(context: Context): CellExtra {
     return CellExtra(rsrq, sinr, roaming, nb)
 }
 
+private enum class TowerSrc { DB, MEASURED, DB_DOUBTFUL }
+
+/** Куда показывать вышку на радаре: азимут (от истинного севера) и расстояние от текущей позиции. */
+private class RadarTarget(
+    val bearing: Float,
+    val distM: Float,
+    val src: TowerSrc,
+    val sigmaM: Float,      // погрешность положения, м (0 — не известна)
+    val doubt: String?      // чем сомнительна запись в базе (null — ничем)
+)
+
+/**
+ * Выбор источника положения вышки. Надёжная запись из базы (больше одного измерения и сходится с Timing Advance)
+ * даёт направление сразу. Иначе берётся найденное по замерам положение. Если нет и его, сомнительная запись
+ * из базы всё равно показывается, но пунктиром.
+ */
+private fun resolveTarget(me: Location?, fix: TowerFix, db: TowerRecord?, taDistM: Double?): RadarTarget? {
+    if (me == null) return null
+    val out = FloatArray(2)
+    var dbTarget: RadarTarget? = null
+    if (db != null) {
+        Location.distanceBetween(me.latitude, me.longitude, db.lat, db.lon, out)
+        val dist = out[0]
+        val bearing = (out[1] + 360f) % 360f
+        val mismatch = taDistM != null && abs(dist - taDistM) > max(300.0, 0.6 * taDistM)
+        val doubt = when {
+            db.doubtful -> "В базе только ${CellularTools.measurementsText(db.samples ?: 1)}: запись сомнительная"
+            mismatch -> "Координаты из базы не сходятся с Timing Advance"
+            else -> null
+        }
+        dbTarget = RadarTarget(bearing, dist, if (doubt == null) TowerSrc.DB else TowerSrc.DB_DOUBTFUL, 0f, doubt)
+        if (doubt == null) return dbTarget
+    }
+    if (fix.state == FixState.FIXED) {
+        Location.distanceBetween(me.latitude, me.longitude, fix.lat, fix.lon, out)
+        return RadarTarget((out[1] + 360f) % 360f, out[0], TowerSrc.MEASURED, fix.sigmaM.toFloat(), dbTarget?.doubt)
+    }
+    return dbTarget
+}
+
+private fun radarStatus(me: Location?, target: RadarTarget?, fix: TowerFix, noTa: Boolean): String {
+    if (me == null) return "Жду GPS: выйдите на открытое место."
+    if (target != null) {
+        return when (target.src) {
+            TowerSrc.DB -> "Положение вышки взято из базы OpenCellID и сходится с Timing Advance."
+            TowerSrc.MEASURED -> {
+                val acc = ((target.sigmaM / 10f).roundToInt() * 10).coerceAtLeast(10)
+                "Положение вышки найдено по вашим замерам (${CellularTools.samplesText(fix.count)}), точность около $acc м." +
+                    (target.doubt?.let { " $it." } ?: "")
+            }
+            TowerSrc.DB_DOUBTFUL ->
+                "${target.doubt}, точка показана пунктиром. Пройдите 100 м по дуге или зигзагом: радар найдёт вышку по замерам."
+        }
+    }
+    return when {
+        noTa -> "У этой соты нет Timing Advance (он есть только в 4G LTE), поэтому по замерам направление не найти. Помогает ключ OpenCellID."
+        fix.state == FixState.AMBIGUOUS ->
+            if (fix.ringM.isNaN()) "С какой стороны вышка, пока неясно. Сверните в сторону: нужна дуга или зигзаг, а не прямая."
+            else "Вышка где-то в ${CellularTools.formatDistanceHuman(fix.ringM)} от вас, но с какой стороны, пока неясно. Сверните в сторону: нужна дуга или зигзаг шириной 40–60 м, а не прямая."
+        else -> "Собираю замеры: ${CellularTools.samplesText(fix.count)}. Пройдите 100 м по дуге или зигзагом шириной 40–60 м, не по прямой. Если стоять на месте, замеры не копятся."
+    }
+}
+
+private val RadarScales = floatArrayOf(150f, 300f, 600f, 1200f, 2500f, 5000f, 10000f, 20000f, 40000f)
+
+/** Внешнее кольцо радара: ближайшая «круглая» дистанция, в которую вышка помещается с запасом. */
+private fun radarScale(distM: Float): Float {
+    for (s in RadarScales) if (distM * 1.1f <= s) return s
+    return RadarScales[RadarScales.size - 1]
+}
+
+/** Разность углов a − b в градусах, приведённая к −180..180. */
+private fun angDiff(a: Float, b: Float): Float {
+    var d = (a - b) % 360f
+    if (d > 180f) d -= 360f
+    if (d < -180f) d += 360f
+    return d
+}
+
+@Suppress("DEPRECATION")
+private fun displayRotation(context: Context): Int = try {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) context.display?.rotation ?: 0
+    else (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.rotation
+} catch (_: Throwable) {
+    0
+}
+
+/** Матрица «экран → мир»: учитывает поворот экрана, чтобы стрелка не уезжала на 90° в альбомной ориентации. */
+private fun screenMatrix(rm: FloatArray, out: FloatArray, rot: Int): FloatArray {
+    val ok = when (rot) {
+        Surface.ROTATION_90 ->
+            SensorManager.remapCoordinateSystem(rm, SensorManager.AXIS_Y, SensorManager.AXIS_MINUS_X, out)
+        Surface.ROTATION_180 ->
+            SensorManager.remapCoordinateSystem(rm, SensorManager.AXIS_MINUS_X, SensorManager.AXIS_MINUS_Y, out)
+        Surface.ROTATION_270 ->
+            SensorManager.remapCoordinateSystem(rm, SensorManager.AXIS_MINUS_Y, SensorManager.AXIS_X, out)
+        else -> return rm
+    }
+    return if (ok) out else rm
+}
+
+/**
+ * Куда смотрит телефон, градусы по магнитному северу. Лежит ровно — по верхнему краю экрана; стоит
+ * вертикально (как при ходьбе с экраном перед собой) — по задней крышке, то есть по камере.
+ * Матрица [r] переводит оси телефона в мир (восток, север, вверх).
+ */
+private fun deviceHeadingDeg(r: FloatArray): Float {
+    val flat = abs(r[8]) > 0.7f
+    val east = if (flat) r[1] else -r[2]
+    val north = if (flat) r[4] else -r[5]
+    var a = Math.toDegrees(atan2(east.toDouble(), north.toDouble())).toFloat()
+    if (a < 0f) a += 360f
+    return a
+}
+
 private val CompassDirs = arrayOf("С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ")
 
 private fun dirName(deg: Float): String {
@@ -601,169 +708,241 @@ private fun dirName(deg: Float): String {
     return CompassDirs[((d / 45f) + 0.5f).toInt() % 8]
 }
 
-/** Куда показывает компас: азимут, расстояние, ширина сектора неопределённости (0 — точно) и подпись источника. */
-private class CompassTarget(
-    val bearing: Float,
-    val distM: Double?,
-    val spreadDeg: Float,
-    val label: String
-)
-
 /**
- * Радиус вышки на компасе как доля радиуса круга. Шкала логарифмическая, чтобы 100 м и 10 км помещались вместе:
- * 50 м почти в центре, 20 км у края. Вышка приближается — маркер идёт к центру, стрелка укорачивается.
- */
-private fun compassFrac(distM: Double?): Float {
-    if (distM == null) return 0.78f
-    val f = (log10(distM.coerceIn(50.0, 20000.0) / 50.0) / log10(400.0)).toFloat()
-    return 0.16f + 0.74f * f
-}
-
-private val TowerBeaconRed = Color(0xFFFF4A4A)
-
-/**
- * Карточка «Направление на вышку». Компас есть всегда: круг, север и поворот вместе с телефоном.
- * Когда направление известно, на круге стоит значок вышки и от центра к нему идёт стрелка; расстояние задаёт
- * положение значка (ближе — к центру). Если направление неточное, вокруг стрелки рисуется сектор неопределённости.
- * Кольца на круге: 100 м, 1 км, 10 км.
+ * Радар-компас. Круг привязан к сторонам света (север вверху, буквы С, В, Ю, З по краю), вышка стоит в точке,
+ * которую определил пеленг: азимут задаёт направление, расстояние задаёт удаление от центра. При повороте телефона
+ * вышка не двигается, поворачивается только стрелка «куда смотрит телефон». Волны радара расходятся от стрелки,
+ * и когда волна проходит через вышку, она вспыхивает, а рядом появляется расстояние. Совпала стрелка с вышкой,
+ * кольцо вспыхивает: можно идти.
  */
 @Composable
-private fun TowerCompassCard(target: CompassTarget?, distHintM: Double?, hint: String, declination: Float) {
+private fun TowerRadarCard(me: Location?, target: RadarTarget?, status: String) {
     val context = LocalContext.current
+    val measurer = rememberTextMeasurer()
+
+    // компас телефона смотрит на магнитный север, а азимут вышки посчитан от истинного
+    val declKey = me?.let { (it.latitude * 10.0).toInt() * 4000 + (it.longitude * 10.0).toInt() } ?: 0
+    val declination = remember(declKey) {
+        me?.let {
+            GeomagneticField(
+                it.latitude.toFloat(), it.longitude.toFloat(), it.altitude.toFloat(), System.currentTimeMillis()
+            ).declination
+        } ?: 0f
+    }
+    val decl by rememberUpdatedState(declination)
+
     var heading by remember { mutableFloatStateOf(Float.NaN) }
-    val decl = rememberUpdatedState(declination)
+    var hasSensor by remember { mutableStateOf(true) }
+    var sensorAcc by remember { mutableIntStateOf(SensorManager.SENSOR_STATUS_ACCURACY_HIGH) }
+
     DisposableEffect(Unit) {
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val sensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        val rm = FloatArray(9)
-        val ori = FloatArray(3)
-        val l = object : SensorEventListener {
-            override fun onSensorChanged(e: SensorEvent) {
-                SensorManager.getRotationMatrixFromVector(rm, e.values)
-                SensorManager.getOrientation(rm, ori)
-                val az = (Math.toDegrees(ori[0].toDouble()).toFloat() + decl.value + 360f) % 360f
-                val cur = heading
-                heading = if (cur.isNaN()) az else {
-                    var dd = az - cur
-                    while (dd > 180f) dd -= 360f
-                    while (dd < -180f) dd += 360f
-                    (cur + dd * 0.18f + 360f) % 360f
+        if (sm == null || sensor == null) {
+            hasSensor = false
+            onDispose { }
+        } else {
+            val rm = FloatArray(9)
+            val rs = FloatArray(9)
+            val rot = displayRotation(context)
+            val l = object : SensorEventListener {
+                override fun onSensorChanged(e: SensorEvent) {
+                    SensorManager.getRotationMatrixFromVector(rm, e.values)
+                    val az = (deviceHeadingDeg(screenMatrix(rm, rs, rot)) + decl + 360f) % 360f
+                    val cur = heading
+                    heading = if (cur.isNaN()) az else {
+                        // сглаживание по кругу: дрожание компаса гасится, переход через 0°/360° без рывка
+                        (cur + angDiff(az, cur) * 0.22f + 360f) % 360f
+                    }
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+                    sensorAcc = accuracy
                 }
             }
-
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-        }
-        if (sm != null && sensor != null) {
             sm.registerListener(l, sensor, SensorManager.SENSOR_DELAY_UI)
+            onDispose { sm.unregisterListener(l) }
         }
-        onDispose { sm?.unregisterListener(l) }
     }
 
-    val fracAnim by animateFloatAsState(compassFrac(target?.distM ?: distHintM), tween(700), label = "cmpFrac")
-    val spreadAnim by animateFloatAsState(target?.spreadDeg ?: 0f, tween(500), label = "cmpSpread")
-    val hdNow = if (heading.isNaN()) 0f else heading
-    var angDiff = if (target == null) 180f else abs(target.bearing - hdNow) % 360f
-    if (angDiff > 180f) angDiff = 360f - angDiff
-    val alignAnim by animateFloatAsState(
-        if (target != null && !heading.isNaN() && angDiff < 10f) 1f else 0f, tween(250), label = "cmpAlign"
+    val inf = rememberInfiniteTransition(label = "radar")
+    val wave by inf.animateFloat(
+        0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "radarWave"
     )
-    val pulse by rememberInfiniteTransition(label = "cmpPulse").animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing)), label = "cmpPulseV"
-    )
+
+    val letterStyle = remember { TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+    val lN = remember(measurer) { measurer.measure(text = "С", style = letterStyle, softWrap = false, maxLines = 1) }
+    val lE = remember(measurer) { measurer.measure(text = "В", style = letterStyle, softWrap = false, maxLines = 1) }
+    val lS = remember(measurer) { measurer.measure(text = "Ю", style = letterStyle, softWrap = false, maxLines = 1) }
+    val lW = remember(measurer) { measurer.measure(text = "З", style = letterStyle, softWrap = false, maxLines = 1) }
+    val distText = target?.let { CellularTools.formatDistanceHuman(it.distM.toDouble()) }
+    val labelStyle = remember { TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+    val labelLayout = remember(distText) {
+        distText?.let { measurer.measure(text = it, style = labelStyle, softWrap = false, maxLines = 1) }
+    }
 
     NeonCard(NeonCyan) {
         SectionTitle("Направление на вышку")
-        if (target != null) {
-            InfoRow("Азимут", "${target.bearing.toInt()}° · ${dirName(target.bearing)}", NeonGreen)
-            if (target.distM != null) InfoRow("До вышки", CellularTools.formatDistance(target.distM), NeonGreen)
-            InfoRow("Источник", target.label, if (target.spreadDeg < 1f) NeonGreen else NeonAmber)
-        }
-        Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.size(150.dp)) {
+        Box(Modifier.fillMaxWidth().height(244.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.size(240.dp)) {
+                val dp = 1.dp.toPx()
                 val c = center
-                val r = size.minDimension / 2f
-                val rad = 0.0174533f
-                val dp1 = 1.dp.toPx()
-                // кольца масштаба: 100 м, 1 км, 10 км и внешний край (20 км)
-                drawCircle(Color.White.copy(alpha = 0.12f), r, c, style = Stroke(1.5f * dp1))
-                drawCircle(Color.White.copy(alpha = 0.06f), r * compassFrac(100.0), c, style = Stroke(dp1))
-                drawCircle(Color.White.copy(alpha = 0.06f), r * compassFrac(1000.0), c, style = Stroke(dp1))
-                drawCircle(Color.White.copy(alpha = 0.06f), r * compassFrac(10000.0), c, style = Stroke(dp1))
-                // север: жёлтая точка на кольце
-                val north = -hdNow * rad
-                drawCircle(NeonAmber, 4.dp.toPx(), Offset(c.x + r * sin(north), c.y - r * cos(north)))
-                if (target == null) {
-                    // направления нет: показываем только кольцо расстояния, если оно известно
-                    if (distHintM != null) {
-                        drawCircle(NeonAmber.copy(alpha = 0.30f), r * fracAnim, c, style = Stroke(1.5f * dp1))
-                    }
-                } else {
-                    val rel = (target.bearing - hdNow) * rad
-                    val dx = sin(rel)
-                    val dy = -cos(rel)
-                    val rr = r * fracAnim
-                    val col = lerp(NeonGreen, NeonAmber, (spreadAnim / 40f).coerceIn(0f, 1f))
-                    // вспышка, когда телефон направлен точно на вышку
-                    if (alignAnim > 0.01f) {
-                        drawCircle(
-                            NeonGreen.copy(alpha = (0.55f * alignAnim * (0.65f + 0.35f * sin(pulse * 6.2831855f))).coerceIn(0f, 1f)),
-                            r, c, style = Stroke(3.dp.toPx())
-                        )
-                    }
-                    // сектор неопределённости: чем неувереннее оценка, тем шире
-                    if (spreadAnim > 1f) {
-                        val wr = rr + 6.dp.toPx()
-                        drawArc(
-                            col.copy(alpha = 0.16f),
-                            startAngle = target.bearing - hdNow - 90f - spreadAnim,
-                            sweepAngle = 2f * spreadAnim,
-                            useCenter = true,
-                            topLeft = Offset(c.x - wr, c.y - wr),
-                            size = Size(2f * wr, 2f * wr)
-                        )
-                    }
-                    // стрелка от центра к значку вышки: короче при меньшем расстоянии
-                    val tower = Offset(c.x + dx * rr, c.y + dy * rr)
-                    val tipLen = (rr - 9.dp.toPx()).coerceAtLeast(6.dp.toPx())
-                    val tip = Offset(c.x + dx * tipLen, c.y + dy * tipLen)
-                    val tail = Offset(c.x - dx * 0.12f * r, c.y - dy * 0.12f * r)
-                    val sw = 3.dp.toPx()
-                    drawLine(col.copy(alpha = 0.30f), tail, tip, strokeWidth = sw * 2.2f, cap = StrokeCap.Round)
-                    drawLine(col, tail, tip, strokeWidth = sw, cap = StrokeCap.Round)
-                    for (sgn in intArrayOf(-1, 1)) {
-                        val a = rel + 2.6f * sgn
-                        drawLine(
-                            col, tip,
-                            Offset(tip.x + sin(a) * 0.14f * r, tip.y - cos(a) * 0.14f * r),
-                            strokeWidth = sw, cap = StrokeCap.Round
-                        )
-                    }
-                    // значок вышки: решётчатая мачта и мигающий маяк
-                    val th = 12.dp.toPx()
-                    val tw = 5.dp.toPx()
-                    val foot = Offset(tower.x, tower.y + 4.dp.toPx())
-                    val top = Offset(tower.x, foot.y - th)
-                    drawLine(Color(0xFFCFE9FF), top, Offset(foot.x - tw, foot.y), strokeWidth = 1.6f * dp1, cap = StrokeCap.Round)
-                    drawLine(Color(0xFFCFE9FF), top, Offset(foot.x + tw, foot.y), strokeWidth = 1.6f * dp1, cap = StrokeCap.Round)
-                    for (k in 1..2) {
-                        val f = k / 3f
-                        val yy = top.y + th * f
-                        drawLine(Color(0xFFCFE9FF), Offset(top.x - tw * f, yy), Offset(top.x + tw * f, yy), strokeWidth = 1.2f * dp1)
-                    }
-                    val bl = 0.5f + 0.5f * sin(pulse * 6.2831855f)
-                    drawCircle(TowerBeaconRed.copy(alpha = 0.25f + 0.25f * bl), (4f + 2.5f * bl) * dp1, top)
-                    drawCircle(TowerBeaconRed, 2.1f * dp1, top)
+                val radius = size.minDimension / 2f - 24f * dp
+                val toRad = 0.0174533f
+                val hd = if (heading.isNaN()) 0f else heading
+                val hdRad = hd * toRad
+                val diff = if (target != null) angDiff(target.bearing, hd) else 180f
+                // совпадение стрелки с вышкой: полностью в пределах 6°, исчезает за 14°
+                val lock = if (target != null) ((14f - abs(diff)) / 8f).coerceIn(0f, 1f) else 0f
+                val pulse = 0.65f + 0.35f * sin(wave * 2f * TW_PI * 2f)
+                val wcol = lerp(NeonCyan, NeonGreen, lock)
+
+                // --- диск, кольца, оси и шкала
+                drawCircle(Color.White.copy(alpha = 0.035f), radius, c)
+                drawCircle(Color.White.copy(alpha = 0.07f), radius * 0.5f, c, style = Stroke(1.dp.toPx()))
+                drawLine(Color.White.copy(alpha = 0.06f), Offset(c.x, c.y - radius), Offset(c.x, c.y + radius), strokeWidth = dp)
+                drawLine(Color.White.copy(alpha = 0.06f), Offset(c.x - radius, c.y), Offset(c.x + radius, c.y), strokeWidth = dp)
+                for (i in 0 until 36) {
+                    val a = i * 10f * toRad
+                    val major = i % 9 == 0
+                    val len = if (major) 9f * dp else if (i % 3 == 0) 6f * dp else 3.5f * dp
+                    val sx = sin(a)
+                    val sy = -cos(a)
+                    val col = if (i == 0) NeonAmber else Color.White.copy(alpha = if (major) 0.55f else 0.22f)
+                    drawLine(
+                        col,
+                        Offset(c.x + sx * (radius - len), c.y + sy * (radius - len)),
+                        Offset(c.x + sx * radius, c.y + sy * radius),
+                        strokeWidth = if (major) 2f * dp else dp
+                    )
                 }
-                drawCircle(Color.White, 3.dp.toPx(), c)
+
+                // --- стороны света по краю: север своей меткой (янтарная буква), остальные белые
+                val lr = radius + 13f * dp
+                drawText(lN, color = NeonAmber, topLeft = Offset(c.x - lN.size.width / 2f, c.y - lr - lN.size.height / 2f))
+                drawText(lE, color = Color.White.copy(alpha = 0.78f), topLeft = Offset(c.x + lr - lE.size.width / 2f, c.y - lE.size.height / 2f))
+                drawText(lS, color = Color.White.copy(alpha = 0.78f), topLeft = Offset(c.x - lS.size.width / 2f, c.y + lr - lS.size.height / 2f))
+                drawText(lW, color = Color.White.copy(alpha = 0.78f), topLeft = Offset(c.x - lr - lW.size.width / 2f, c.y - lW.size.height / 2f))
+
+                // --- волны радара расходятся от стрелки (от направления, куда смотрит телефон)
+                val wedge = 30f
+                val startA = hd - 90f - wedge
+                drawArc(
+                    wcol.copy(alpha = 0.05f + 0.07f * lock), startA, wedge * 2f, true,
+                    Offset(c.x - radius, c.y - radius), Size(radius * 2f, radius * 2f)
+                )
+                for (k in 0..2) {
+                    val p = (wave + k / 3f) % 1f
+                    val rw = radius * p
+                    if (rw < 3f * dp) continue
+                    drawArc(
+                        wcol.copy(alpha = ((1f - p) * 0.60f).coerceIn(0f, 1f)), startA, wedge * 2f, false,
+                        Offset(c.x - rw, c.y - rw), Size(rw * 2f, rw * 2f),
+                        style = Stroke(2.2f * dp, cap = StrokeCap.Round)
+                    )
+                }
+
+                // --- вышка в точке пеленга
+                if (target != null) {
+                    val az = target.bearing * toRad
+                    val scale = radarScale(target.distM)
+                    val rT = (radius * target.distM / scale).coerceIn(radius * 0.10f, radius * 0.95f)
+                    val tp = Offset(c.x + rT * sin(az), c.y - rT * cos(az))
+                    // вспышка: фронт волны прошёл через вышку, пока она в секторе обзора
+                    var flash = 0f
+                    if (abs(diff) <= wedge) {
+                        for (k in 0..2) {
+                            val dtp = (wave + k / 3f) % 1f - rT / radius
+                            if (dtp >= 0f && dtp < 0.30f) flash = max(flash, 1f - dtp / 0.30f)
+                        }
+                    }
+                    if (target.src == TowerSrc.MEASURED && target.sigmaM > 0f) {
+                        val rs = (radius * target.sigmaM / scale).coerceIn(6f * dp, radius * 0.6f)
+                        drawCircle(NeonAmber.copy(alpha = 0.10f), rs, tp)
+                        drawCircle(NeonAmber.copy(alpha = 0.28f), rs, tp, style = Stroke(dp))
+                    }
+                    val doubtful = target.src == TowerSrc.DB_DOUBTFUL
+                    val base = if (doubtful) 0.55f else 1f
+                    drawCircle(NeonAmber.copy(alpha = ((0.16f + 0.50f * flash + 0.25f * lock) * base).coerceIn(0f, 1f)), (14f + 6f * flash) * dp, tp)
+                    if (doubtful) {
+                        drawCircle(
+                            NeonAmber.copy(alpha = 0.85f), 7f * dp, tp,
+                            style = Stroke(1.6f * dp, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f * dp, 3f * dp)))
+                        )
+                    } else {
+                        drawCircle(NeonAmber, 6f * dp, tp)
+                        drawCircle(Color.White, 2.4f * dp, tp)
+                    }
+                    // расстояние рядом с вышкой: появляется, когда её накрыла волна или стрелка смотрит на неё
+                    val la = max(flash, 0.65f * lock)
+                    val ll = labelLayout
+                    if (ll != null && la > 0.02f) {
+                        val lw = ll.size.width.toFloat()
+                        val lh = ll.size.height.toFloat()
+                        val lx = if (tp.x + 12f * dp + lw > size.width - 2f * dp) tp.x - 12f * dp - lw else tp.x + 12f * dp
+                        val ly = tp.y - lh / 2f
+                        drawRoundRect(
+                            Color(0xFF02040C).copy(alpha = 0.78f * la),
+                            Offset(lx - 4f * dp, ly - 2f * dp), Size(lw + 8f * dp, lh + 4f * dp), CornerRadius(6f * dp)
+                        )
+                        drawText(ll, color = Color.White.copy(alpha = la), topLeft = Offset(lx, ly))
+                    }
+                }
+
+                // --- кольцо вспыхивает, когда стрелка попала на вышку
+                drawCircle(
+                    lerp(Color.White.copy(alpha = 0.10f), NeonGreen.copy(alpha = 0.90f), lock),
+                    radius, c, style = Stroke((1.5f + 2.5f * lock) * dp)
+                )
+                if (lock > 0.02f) {
+                    drawCircle(NeonGreen.copy(alpha = 0.22f * lock * pulse), radius, c, style = Stroke(9f * dp))
+                }
+
+                // --- подвижная стрелка: куда смотрит телефон
+                val dx = sin(hdRad)
+                val dy = -cos(hdRad)
+                val tip = Offset(c.x + dx * radius * 0.80f, c.y + dy * radius * 0.80f)
+                val tail = Offset(c.x - dx * radius * 0.20f, c.y - dy * radius * 0.20f)
+                val acol = lerp(NeonCyan, NeonGreen, lock)
+                val sw = 4f * dp
+                drawLine(acol.copy(alpha = 0.30f), tail, tip, strokeWidth = sw * 2.4f, cap = StrokeCap.Round)
+                drawLine(acol, tail, tip, strokeWidth = sw, cap = StrokeCap.Round)
+                for (sgn in intArrayOf(-1, 1)) {
+                    val a = hdRad + 2.6f * sgn
+                    drawLine(
+                        acol, tip,
+                        Offset(tip.x + sin(a) * radius * 0.22f, tip.y - cos(a) * radius * 0.22f),
+                        strokeWidth = sw, cap = StrokeCap.Round
+                    )
+                }
+                drawCircle(Color.White, 3f * dp, c)
             }
         }
-        if (target == null) {
-            HintText(hint)
-        } else {
-            HintText("Телефон держите ровно. Жёлтая точка — север. Значок вышки: чем ближе вышка, тем он ближе к центру, а стрелка короче. Кольца: 100 м, 1 км, 10 км." +
-                if (target.spreadDeg >= 1f) " Жёлтый сектор — неточность оценки." else "")
+        if (target != null) {
+            InfoRow("Азимут", "${target.bearing.toInt()}° · ${dirName(target.bearing)}", NeonGreen)
+            InfoRow("Расстояние", CellularTools.formatDistanceHuman(target.distM.toDouble()), NeonGreen)
+            InfoRow(
+                "Источник",
+                when (target.src) {
+                    TowerSrc.DB -> "база OpenCellID"
+                    TowerSrc.MEASURED -> "ваши замеры"
+                    TowerSrc.DB_DOUBTFUL -> "база OpenCellID, запись сомнительная"
+                },
+                if (target.src == TowerSrc.DB_DOUBTFUL) NeonAmber else NeonCyan
+            )
         }
+        HintText(status)
+        if (!hasSensor) {
+            HintText("В телефоне нет датчика поворота: стрелка недоступна.")
+        } else if (sensorAcc <= SensorManager.SENSOR_STATUS_ACCURACY_LOW) {
+            HintText("Компас сбился: помашите телефоном «восьмёркой».")
+        }
+        HintText(
+            "Круг привязан к сторонам света: С вверху. Вышка стоит на месте, поворачивается только стрелка, куда смотрит телефон. " +
+                "Повернитесь, чтобы стрелка совпала с вышкой (кольцо вспыхнет), и идите. " +
+                (if (target != null) "Внешнее кольцо — ${CellularTools.formatDistance(radarScale(target.distM).toDouble())}. " else "") +
+                "Расстояние меняется ступеньками по 78 м, ближе 80 м пишем «рядом»."
+        )
     }
 }
 
@@ -790,42 +969,6 @@ private fun lastKnown(context: Context): Location? =
         null
     }
 
-/**
- * Свежая позиция телефона: пробуем получить новую (до 8 с), иначе берём последнюю известную.
- * Старая позиция была одной из причин нелепого расстояния «12282 км» до вышки.
- */
-@SuppressLint("MissingPermission")
-private suspend fun freshLocation(context: Context): Location? {
-    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-    val fresh = withTimeoutOrNull(8000L) {
-        suspendCancellableCoroutine<Location?> { cont ->
-            val cs = android.os.CancellationSignal()
-            cont.invokeOnCancellation { cs.cancel() }
-            try {
-                val provider = when {
-                    lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-                    else -> null
-                }
-                if (provider == null) {
-                    cont.resume(null)
-                } else {
-                    lm.getCurrentLocation(provider, cs, context.mainExecutor) { loc ->
-                        if (cont.isActive) cont.resume(loc)
-                    }
-                }
-            } catch (_: Exception) {
-                if (cont.isActive) cont.resume(null)
-            }
-        }
-    }
-    return fresh ?: lastKnown(context)
-}
-
-/** Магнитное склонение в точке [l] для перевода магнитного севера в истинный. */
-private fun declinationAt(l: Location): Float =
-    GeomagneticField(l.latitude.toFloat(), l.longitude.toFloat(), l.altitude.toFloat(), System.currentTimeMillis()).declination
-
 // ============================================================================
 //  Сцена SOTA: вышка (слева) → радиоволна → смартфон (справа)
 // ============================================================================
@@ -850,11 +993,17 @@ private fun SotaScene(
     nq1: Float = -1f,
     nq2: Float = -1f,
     hoToken: Int = 0,
+    sectors: Int = 3,
+    serving: Int = 0,
     failToken: Int = 0
 ) {
     val clock = remember { Animatable(0f) }
-    // постоянные данные сцены для кадра (читаются как обычные числа)
+    // данные соты (число секторов, обслуживающий сектор) — в кадре читаются как обычные числа
     val live = remember { TowerLive() }
+    SideEffect {
+        live.sectors = sectors
+        live.serving = serving
+    }
     // сбой сети: короткое «моргание» всей вышки (0 → 1, 1 = покой)
     val failAnim = remember { Animatable(1f) }
     LaunchedEffect(failToken) {
@@ -1466,6 +1615,8 @@ private class TowerCache(
     var fFlick = 1f         // 1 — норма, меньше — «моргание» вышки при сбое сети
     var cPh = 0f            // фаза импульсов по кабелям шахты
     var cAmt = 0f           // видимость импульсов по кабелям
+    var cBoost = 0f         // 0..1 — усиление электричества по кабелям при передаче в сторону телефона
+    var flowT = 0f          // непрерывные часы потока, с: от них считаются слоты дуг по кабелям
     var sN = 3              // число секторов вышки
     var sServing = 0        // обслуживающий сектор
     var sW = 0f             // наведение секторов на телефон 0..1
@@ -1810,8 +1961,8 @@ private fun DrawScope.drawDeck(tc: TowerCache, gc: SceneCache, lvl: Int, base: F
             )
             for (r in 1..3) {
                 val f = r * 0.25f
-                drawCircle(TwBronzeDeep.copy(alpha = 0.85f), 0.95f * u, Offset(x1 + (x2 - x1) * f, y1 + (y2 - y1) * f + 1.0f * u))
-                drawCircle(TwGoldHi.copy(alpha = 0.95f), 0.62f * u, Offset(x1 + (x2 - x1) * f, y1 + (y2 - y1) * f + 0.8f * u))
+                drawCircle(TwBronzeDeep.copy(alpha = 0.70f), 0.62f * u, Offset(x1 + (x2 - x1) * f, y1 + (y2 - y1) * f + 0.9f * u))
+                drawCircle(TwGoldHi.copy(alpha = 0.90f), 0.38f * u, Offset(x1 + (x2 - x1) * f, y1 + (y2 - y1) * f + 0.7f * u))
             }
             val gd = tc.glint((x1 + x2) * 0.5f, (y1 + y2) * 0.5f)
             if (gd > 0.04f) {
@@ -1826,14 +1977,13 @@ private fun DrawScope.drawDeck(tc: TowerCache, gc: SceneCache, lvl: Int, base: F
         val by = tc.dby[k] + th
         val ex = bx + (tc.tx - bx) * 0.20f
         val ey = by + 8f * u
-        drawLine(TwBronzeDeep, Offset(bx, by), Offset(ex, ey), strokeWidth = 3.4f * u, cap = StrokeCap.Round)
-        drawLine(TwBronze, Offset(bx - 0.4f * u, by), Offset(ex - 0.4f * u, ey), strokeWidth = 1.7f * u, cap = StrokeCap.Round)
-        drawLine(TwGoldPale.copy(alpha = 0.55f), Offset(bx - 0.9f * u, by), Offset(ex - 0.9f * u, ey), strokeWidth = 0.7f * u, cap = StrokeCap.Round)
-        drawCircle(TwBronzeDeep, 2.5f * u, Offset(bx, by + 0.3f * u))
-        drawCircle(TwGoldHi, 1.6f * u, Offset(bx, by))
-        drawCircle(Color.White.copy(alpha = 0.85f), 0.55f * u, Offset(bx - 0.4f * u, by - 0.4f * u))
-        drawCircle(TwBronzeDeep, 1.7f * u, Offset(ex, ey))
-        drawCircle(TwGold, 1.0f * u, Offset(ex, ey))
+        drawLine(TwBronzeDeep, Offset(bx, by), Offset(ex, ey), strokeWidth = 2.3f * u, cap = StrokeCap.Round)
+        drawLine(TwBronze, Offset(bx - 0.3f * u, by), Offset(ex - 0.3f * u, ey), strokeWidth = 1.1f * u, cap = StrokeCap.Round)
+        drawCircle(TwBronzeDeep, 1.8f * u, Offset(bx, by + 0.3f * u))
+        drawCircle(TwGoldHi, 1.1f * u, Offset(bx, by))
+        drawCircle(Color.White.copy(alpha = 0.80f), 0.40f * u, Offset(bx - 0.3f * u, by - 0.3f * u))
+        drawCircle(TwBronzeDeep, 1.2f * u, Offset(ex, ey))
+        drawCircle(TwGold, 0.7f * u, Offset(ex, ey))
     }
 }
 
@@ -2166,7 +2316,7 @@ private fun DrawScope.drawTower(
         )
         drawCircle(tc.beaconCore, 4.2f * u, Offset.Zero)
     }
-    // v7: при очень слабом сигнале вокруг верхушки проскакивают разряды
+    // v9: искры и разряды всегда; при хорошем сигнале огни Эльма, при слабом большие молнии
     drawSparks(tc, flowT, q)
 }
 
@@ -2232,7 +2382,7 @@ private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Flo
         val ang = antAng(tc, k)
         val c = cos(ang)
         if ((c >= 0f) != front) continue
-        val sv = 1f
+        val sv = if (k == tc.sServing) 1f else 0.74f
         val sn = sin(ang)
         val px = tc.tx + rp * sn * (1f + tc.pk * rp * c)
         val py = tc.topY + 8f * u + rp * c * TW_TILT
@@ -2297,7 +2447,7 @@ private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Flo
             )
         }
         drawLine(
-            CONE_COL[k % 3].copy(alpha = ((0.6f + 0.4f * pulse) * side * tc.fFlick).coerceIn(0f, 1f)),
+            CONE_COL[k % 3].copy(alpha = ((0.6f + 0.4f * pulse) * side * (if (k == tc.sServing) 1f else 0.7f) * tc.fFlick).coerceIn(0f, 1f)),
             Offset(px - pw / 2f, py - ph / 2f + 1.2f * u), Offset(px + pw / 2f, py - ph / 2f + 1.2f * u),
             strokeWidth = 1.1f * u, cap = StrokeCap.Round
         )
@@ -3048,10 +3198,14 @@ private fun DrawScope.drawSota(
     val flowSpeed = 0.75f * rate * (0.45f + 0.55f * q)      // проходов луча в секунду
     fs.down = (fs.down + dtF * flowSpeed) % 1f
     fs.up = (fs.up + dtF * flowSpeed * 0.85f) % 1f
-    // импульсы по кабелям шахты: скорость задаёт тип сети и сила сигнала
-    fs.cable = (fs.cable + dtF * (0.30f + 0.95f * rate) * (0.55f + 0.45f * q)) % 1f
+    // электричество по кабелям шахты: скорость задаёт тип сети и сила сигнала, а при передаче в сторону телефона
+    // (первые ~2 с цикла волны) оно разгоняется и вспыхивает ярче; пик и спад плавные, скачков нет
+    val txBoost = smooth01(t / 0.08f) * (1f - smooth01((t - 0.25f) / 0.35f))
+    fs.cable = (fs.cable + dtF * (0.30f + 0.95f * rate) * (0.55f + 0.45f * q) * (1f + 1.6f * txBoost)) % 1f
     tc.cPh = fs.cable
-    tc.cAmt = flowAmt * (0.35f + 0.65f * q)
+    tc.cAmt = flowAmt * (0.60f + 0.40f * q)
+    tc.cBoost = txBoost
+    tc.flowT = flowT
 
     // ---- перспективная радарная сетка земли под фундаментом (слабый сигнал — тусклее) ----
     drawPath(gc.gridPath, gc.gridBrush, alpha = ((0.55f + 0.45f * q) * (1f + 0.3f * night)).coerceIn(0f, 1f), style = gc.stGrid)
@@ -3092,7 +3246,7 @@ private fun DrawScope.drawSota(
     val rm = (ms - SOTA_REPLY_MS) / SOTA_REPLY_DUR
     val rf = if (rm in 0.72f..1.25f) sin((rm - 0.72f) / 0.53f * pi) else 0f
     val send = (1f - t / 0.25f).coerceAtLeast(0f)
-    drawGhostTowers(nb, w, h, u, blink, ho, glowC, target, pc.ringThin, night)
+    drawGhostTowers(nb, w, h, u, blink, ho, glowC, target, pc.ringThin)
     drawTower(tc, gc, fx, ms, blink, color, send, rf, q, flowT)
 
     // ================= РАДИОВОЛНА =================
@@ -3326,10 +3480,9 @@ private fun DrawScope.drawSota(
  * Объекты не создаются: только числа и готовая кисть [thin].
  */
 private fun DrawScope.drawGhostTowers(
-    nb: NbState, w: Float, h: Float, u: Float, blink: Float, ho: Float, glow: Color, target: Offset, thin: Stroke,
-    night: Float
+    nb: NbState, w: Float, h: Float, u: Float, blink: Float, ho: Float, glow: Color, target: Offset, thin: Stroke
 ) {
-    val steel = lerp(Color(0xFF9CC4E4), Color(0xFFD4F1FF), 0.65f * night)
+    val steel = Color(0xFF9CC4E4)
     for (i in 0..2) {
         val q = nb.q(i)
         if (q < 0f) continue
@@ -3341,9 +3494,8 @@ private fun DrawScope.drawGhostTowers(
         val tipY = top - hg * 0.18f
         val flare = ho < 1f && i == 0
         val boost = if (flare) sin(ho * 3.14159f) else 0f
-        // ночью на тёмном небе тонкие линии тонули: делаем их ярче, толще и со свечением маяка
-        val a = ((0.16f + 0.30f * q + 0.45f * boost) * (1f + 1.0f * night)).coerceAtMost(0.95f)
-        val sw = (1.1f + 0.7f * night) * u
+        val a = (0.16f + 0.30f * q + 0.45f * boost).coerceAtMost(0.95f)
+        val sw = 1.1f * u
         val c = steel.copy(alpha = a)
         drawLine(c, Offset(x, top), Offset(x - half, base), strokeWidth = sw)
         drawLine(c, Offset(x, top), Offset(x + half, base), strokeWidth = sw)
@@ -3355,10 +3507,7 @@ private fun DrawScope.drawGhostTowers(
         }
         drawLine(c, Offset(x, top), Offset(x, tipY), strokeWidth = sw)
         val bl = 0.45f + 0.55f * (0.5f + 0.5f * sin(blink * 6.2832f + i * 2.1f))
-        if (night > 0.05f) {
-            drawCircle(glow.copy(alpha = (0.22f * night * (0.4f + 0.6f * q) * bl).coerceIn(0f, 1f)), 6.5f * u, Offset(x, tipY))
-        }
-        drawCircle(glow.copy(alpha = ((0.25f + 0.5f * q) * bl + 0.5f * boost).coerceIn(0f, 1f)), (2.2f + 0.8f * night) * u, Offset(x, tipY))
+        drawCircle(glow.copy(alpha = ((0.25f + 0.5f * q) * bl + 0.5f * boost).coerceIn(0f, 1f)), 2.2f * u, Offset(x, tipY))
         if (flare) {
             drawCircle(glow.copy(alpha = 0.7f * (1f - ho)), (4f + 26f * smooth01(ho)) * u, Offset(x, tipY), style = thin)
             val la = boost * 0.55f
@@ -3447,8 +3596,8 @@ private val BOLT_S = floatArrayOf(-1f, 0.5f, 0.5f)
 
 /** Данные соты и время суток для сцены: выставляются из Compose, читаются в кадре (ничего не создаётся). */
 private class TowerLive {
-    val sectors = 3        // v8: число секторов фиксировано (Android его не сообщает, п. 10 убран)
-    val serving = 0        // сектор, который разворачивается на телефон при передаче
+    var sectors = 3        // число секторов вышки: 3 или 6
+    var serving = 0        // какой сектор обслуживает телефон
 }
 
 /** Кэш дополнительных эффектов вышки: пути, кисти, звёзды. Строится один раз на размер сцены. */
@@ -3534,6 +3683,23 @@ private fun nightAmount(): Float {
         h >= 5f && h < 7f -> 1f - smooth01((h - 5f) / 2f)
         else -> 0f
     }
+}
+
+/**
+ * Число секторов вышки. Android его не сообщает, поэтому оценка по номеру сектора в Cell ID (младший байт
+ * у LTE/5G): последняя цифра 4–6 — шестисекторная площадка, иначе три сектора.
+ */
+private fun sectorCountOf(s: CellSnapshot?): Int {
+    val cid = s?.cidNum ?: return 3
+    if (!(s.tech.startsWith("LTE") || s.tech.startsWith("5G"))) return 3
+    val d = (cid and 0xFFL).toInt() % 10
+    return if (d in 4..6) 6 else 3
+}
+
+/** Обслуживающий сектор по PCI: у площадки из 3 (или 6) секторов PCI mod 3 (mod 6) различает сектора. */
+private fun servingSectorOf(s: CellSnapshot?, sectors: Int): Int {
+    val pci = s?.pci?.toIntOrNull() ?: return 0
+    return pci % sectors
 }
 
 /**
@@ -3674,79 +3840,217 @@ private fun DrawScope.drawMimo(tc: TowerCache, headAng: Float, blink: Float, amt
     }
 }
 
-/** Световые импульсы по фидерам внутри шахты: бегут вверх к антеннам, скорость задаёт тип сети и сигнал. */
+/** Точка вдоль канала шахты [c] на отметке [pos] (0 — верх, TW_N − 1 — низ): интерполяция по проекциям. */
+private fun shaftX(tc: TowerCache, c: Int, pos: Float): Float {
+    val seg = pos.toInt().coerceIn(0, TW_N - 2)
+    val i = c * TW_N + seg
+    return tc.shX[i] + (tc.shX[i + 1] - tc.shX[i]) * (pos - seg)
+}
+
+private fun shaftY(tc: TowerCache, c: Int, pos: Float): Float {
+    val seg = pos.toInt().coerceIn(0, TW_N - 2)
+    val i = c * TW_N + seg
+    return tc.shY[i] + (tc.shY[i + 1] - tc.shY[i]) * (pos - seg)
+}
+
+private fun shaftDepth(tc: TowerCache, c: Int, pos: Float): Float {
+    val seg = pos.toInt().coerceIn(0, TW_N - 2)
+    return (0.65f + 0.9f * tc.shZ[c * TW_N + seg]).coerceIn(0.35f, 1f)
+}
+
+private const val CABLE_PKTS = 3        // пакетов на каждый фидер
+private const val CABLE_TRAIL = 6       // звеньев светящегося следа
+
+/**
+ * Электричество по фидерам: яркие светящиеся пакеты со следом бегут вверх к антеннам, а между проводами
+ * иногда проскакивает дуга. При передаче в сторону телефона ([TowerCache.cBoost]) всё быстрее, ярче и дуги чаще.
+ */
 private fun DrawScope.drawShaftPulses(tc: TowerCache) {
     if (tc.cAmt < 0.02f) return
     val u = tc.u
     val nSeg = (TW_N - 1).toFloat()
+    val boost = tc.cBoost
+    val amt = tc.cAmt.coerceIn(0f, 1f)
+    val gain = (0.80f + 0.55f * boost) * amt * tc.fFlick
     for (c in 2..4) {
         val col = CABLE_PULSE[c - 2]
-        for (p in 0..1) {
-            val ph = (tc.cPh + p * 0.5f + (c - 2) * 0.27f) % 1f
-            val k = if (p == 0) 1f else tc.cAmt
-            val env = sin(ph * TW_PI)
-            for (t in 0..2) {
-                val pos = ((1f - ph) * nSeg + t * 0.34f).coerceIn(0f, nSeg)
-                val seg = pos.toInt().coerceIn(0, TW_N - 2)
-                val fr = pos - seg
-                val i0 = c * TW_N + seg
-                val x = tc.shX[i0] + (tc.shX[i0 + 1] - tc.shX[i0]) * fr
-                val y = tc.shY[i0] + (tc.shY[i0 + 1] - tc.shY[i0]) * fr
-                val zn = tc.shZ[i0]
-                val vis = (0.65f + 0.9f * zn).coerceIn(0.35f, 1f)
-                val e = env * (1f - t * 0.33f) * k * tc.cAmt * vis * tc.fFlick
-                if (t == 0) {
-                    drawCircle(col.copy(alpha = (0.32f * e).coerceIn(0f, 1f)), 3.6f * u, Offset(x, y))
-                    drawCircle(Color.White.copy(alpha = (0.85f * e).coerceIn(0f, 1f)), 1.0f * u, Offset(x, y))
-                } else {
-                    drawCircle(col.copy(alpha = (0.45f * e).coerceIn(0f, 1f)), (1.5f - 0.35f * t) * u, Offset(x, y))
-                }
+        for (p in 0 until CABLE_PKTS) {
+            val s = (tc.cPh + p / CABLE_PKTS.toFloat() + (c - 2) * 0.21f) % 1f
+            // у краёв пути пакет плавно появляется и гаснет, посередине горит ровно
+            val env = smooth01(s / 0.10f) * smooth01((1f - s) / 0.10f)
+            if (env < 0.02f) continue
+            val head = (1f - s) * nSeg
+            val hv = shaftDepth(tc, c, head)
+            var px = shaftX(tc, c, head)
+            var py = shaftY(tc, c, head)
+            // след: звенья позади головы (ниже по кабелю), яркость и толщина падают к хвосту
+            for (j in 1..CABLE_TRAIL) {
+                val pos = head + j * 0.13f
+                if (pos > nSeg) break
+                val qx = shaftX(tc, c, pos)
+                val qy = shaftY(tc, c, pos)
+                val f = 1f - j / (CABLE_TRAIL + 1f)
+                val a = (f * f * 0.85f * env * gain * hv).coerceIn(0f, 1f)
+                drawLine(col.copy(alpha = a), Offset(px, py), Offset(qx, qy), strokeWidth = (0.9f + 2.3f * f) * u, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
+                px = qx
+                py = qy
             }
+            val hx = shaftX(tc, c, head)
+            val hy = shaftY(tc, c, head)
+            val e = (env * gain * hv).coerceIn(0f, 1f)
+            drawCircle(col.copy(alpha = 0.34f * e), (5.4f + 1.8f * boost) * u, Offset(hx, hy), blendMode = BlendMode.Plus)
+            drawCircle(col.copy(alpha = 0.75f * e), 2.6f * u, Offset(hx, hy), blendMode = BlendMode.Plus)
+            drawCircle(Color.White.copy(alpha = 0.95f * e), 1.3f * u, Offset(hx, hy))
         }
+    }
+    // дуга между двумя фидерами: короткая ломаная вспышка в случайном месте шахты
+    val slotF = tc.flowT * (3.2f + 2.4f * boost)
+    val slot = slotF.toInt()
+    val ph = slotF - slot
+    if (ph < 0.42f && hash01(slot * 11 + 5) < 0.22f + 0.45f * boost) {
+        val pair = (hash01(slot * 11 + 7) * 3f).toInt().coerceIn(0, 2)
+        val c0 = if (pair == 2) 2 else pair + 2
+        val c1 = if (pair == 0) 3 else 4
+        val pos = nSeg * (0.12f + 0.76f * hash01(slot * 11 + 6))
+        val ax = shaftX(tc, c0, pos)
+        val ay = shaftY(tc, c0, pos)
+        val bx = shaftX(tc, c1, pos)
+        val byy = shaftY(tc, c1, pos)
+        val fade = (1f - ph / 0.42f) * (if (ph in 0.14f..0.20f) 0.4f else 1f) * amt * tc.fFlick
+        val nx = -(byy - ay)
+        val ny = bx - ax
+        val nl = sqrt(nx * nx + ny * ny).coerceAtLeast(1f)
+        val col = CABLE_PULSE[(slot and 1) + 1]
+        var lx = ax
+        var ly = ay
+        for (sgm in 1..5) {
+            val f = sgm / 5f
+            val jit = if (sgm == 5) 0f else (hash01(slot * 19 + sgm) - 0.5f) * 7f * u
+            val qx = ax + (bx - ax) * f + nx / nl * jit
+            val qy = ay + (byy - ay) * f + ny / nl * jit
+            drawLine(col.copy(alpha = 0.55f * fade), Offset(lx, ly), Offset(qx, qy), strokeWidth = 3.6f * u, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
+            drawLine(Color.White.copy(alpha = 0.95f * fade), Offset(lx, ly), Offset(qx, qy), strokeWidth = 1.1f * u, cap = StrokeCap.Round)
+            lx = qx
+            ly = qy
+        }
+        drawCircle(col.copy(alpha = 0.55f * fade), 4.2f * u, Offset(ax, ay), blendMode = BlendMode.Plus)
+        drawCircle(col.copy(alpha = 0.55f * fade), 4.2f * u, Offset(bx, byy), blendMode = BlendMode.Plus)
+    }
+}
+
+private val ElmoGlow = Color(0xFF3FA9FF)
+private val ElmoCore = Color(0xFFD9F1FF)
+
+/** Ломаный разряд из [x0, y0] в [x1, y1]: [segs] звеньев с боковым разбросом [jit]; [seed] делает каждый разряд своим. */
+private fun DrawScope.drawBolt(
+    x0: Float, y0: Float, x1: Float, y1: Float, seed: Int, segs: Int, jit: Float,
+    glowW: Float, coreW: Float, glow: Color, core: Color, fade: Float
+) {
+    val nx = -(y1 - y0)
+    val ny = x1 - x0
+    val nl = sqrt(nx * nx + ny * ny).coerceAtLeast(1f)
+    var px = x0
+    var py = y0
+    for (s in 1..segs) {
+        val f = s / segs.toFloat()
+        val j = if (s == segs) 0f else (hash01(seed * 17 + s) - 0.5f) * 2f * jit
+        val qx = x0 + (x1 - x0) * f + nx / nl * j
+        val qy = y0 + (y1 - y0) * f + ny / nl * j
+        drawLine(glow.copy(alpha = 0.40f * fade), Offset(px, py), Offset(qx, qy), strokeWidth = glowW, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
+        drawLine(core.copy(alpha = 0.95f * fade), Offset(px, py), Offset(qx, qy), strokeWidth = coreW, cap = StrokeCap.Round)
+        px = qx
+        py = qy
     }
 }
 
 /**
- * Грозовое состояние: при очень слабом сигнале вокруг верхушки изредка проскакивают короткие разряды
- * (ломаная между двумя точками вокруг оголовка). Чем слабее сигнал, тем чаще.
+ * Молнии и искры теперь всегда. Хороший сигнал: редкие маленькие голубые искры на громоотводе и на антеннах
+ * (огни Эльма). Чем слабее сигнал, тем чаще и крупнее ломаные разряды вокруг верхушки, иногда они бьют в громоотвод.
  */
 private fun DrawScope.drawSparks(tc: TowerCache, flowT: Float, q: Float) {
-    val weak = ((0.34f - q) / 0.34f).coerceIn(0f, 1f)
-    if (weak < 0.02f) return
+    val u = tc.u
+    val weak = ((0.80f - q) / 0.80f).coerceIn(0f, 1f)
+    val fl = tc.fFlick
+    val cx = tc.tx
+    val cy = tc.topY - 21f * u
+
+    // ---- огни Эльма: точки на кончике громоотвода и на верхушках антенн ----
+    val rp = tc.tw * TW_SQRT2 + 3f * u
+    val big = 1f + 0.5f * weak
+    for (m in 0..tc.sN) {
+        val ex: Float
+        val ey: Float
+        var vis = 1f
+        if (m == 0) {
+            ex = cx
+            ey = tc.spireTop - 1f * u
+        } else {
+            val ang = antAng(tc, m - 1)
+            val c = cos(ang)
+            ex = tc.tx + rp * sin(ang) * (1f + tc.pk * rp * c)
+            ey = tc.topY + 8f * u + rp * c * TW_TILT - 7.5f * u
+            vis = if (c >= 0f) 1f else 0.6f
+        }
+        val slotF = flowT * 5.5f + m * 0.37f
+        val slot = slotF.toInt()
+        val ph = slotF - slot
+        if (ph > 0.60f) continue
+        if (hash01(slot * 13 + m * 101 + 7) > (if (m == 0) 0.16f else 0.10f)) continue
+        val fade = (1f - ph / 0.60f) * (if (ph in 0.22f..0.32f) 0.45f else 1f) * vis * fl
+        val rays = 3 + (hash01(slot * 5 + m) * 2.99f).toInt()
+        for (r in 0 until rays) {
+            // лучи только вверх и в стороны: от −160° до −20° (вверх по экрану)
+            val a = (-2.79f + 2.44f * hash01(slot * 23 + m * 7 + r))
+            val len = (3.0f + 4.5f * hash01(slot * 29 + m * 11 + r)) * u * big
+            val x1 = ex + cos(a) * len
+            val y1 = ey + sin(a) * len
+            drawBolt(ex, ey, x1, y1, slot * 3 + m * 5 + r, 2, 1.2f * u, 2.6f * u, 0.8f * u, ElmoGlow, ElmoCore, fade)
+        }
+        drawCircle(ElmoGlow.copy(alpha = 0.55f * fade), 3.6f * u * big, Offset(ex, ey), blendMode = BlendMode.Plus)
+        drawCircle(Color.White.copy(alpha = 0.90f * fade), 1.1f * u, Offset(ex, ey))
+    }
+
+    // ---- ломаные разряды вокруг верхушки: при хорошем сигнале их нет, при слабом большие и частые ----
+    val pBolt = 0.62f * weak * (0.35f + 0.65f * weak)
+    if (pBolt < 0.01f) return
     val slotF = flowT / 0.22f
     val slot = slotF.toInt()
     val ph = slotF - slot
     if (ph > 0.55f) return
-    if (hash01(slot * 3 + 1) > 0.06f + 0.30f * weak) return
-    val u = tc.u
-    val cx = tc.tx
-    val cy = tc.topY - 21f * u
-    val rr = (20f + 12f * hash01(slot * 3 + 2)) * u
-    val dir = if (hash01(slot * 3 + 3) > 0.5f) 1f else -1f
-    val a0 = hash01(slot * 5 + 4) * 6.2831855f
-    val a1 = a0 + dir * (0.7f + 0.9f * hash01(slot * 5 + 5))
-    val fade = (1f - ph / 0.55f) * (if (ph in 0.20f..0.30f) 0.35f else 1f)
-    val sx0 = cx + rr * cos(a0)
-    val sy0 = cy + rr * sin(a0) * 0.8f
-    val ex = cx + rr * cos(a1)
-    val ey = cy + rr * sin(a1) * 0.8f
-    val nx = -(ey - sy0)
-    val ny = ex - sx0
-    val nl = sqrt(nx * nx + ny * ny).coerceAtLeast(1f)
-    var px = sx0
-    var py = sy0
-    for (s in 1..4) {
-        val f = s / 4f
-        val jit = if (s == 4) 0f else (hash01(slot * 17 + s) - 0.5f) * 9f * u
-        val qx = sx0 + (ex - sx0) * f + nx / nl * jit
-        val qy = sy0 + (ey - sy0) * f + ny / nl * jit
-        drawLine(SparkGlow.copy(alpha = 0.35f * fade), Offset(px, py), Offset(qx, qy), strokeWidth = 3.6f * u, cap = StrokeCap.Round)
-        drawLine(SparkCore.copy(alpha = 0.95f * fade), Offset(px, py), Offset(qx, qy), strokeWidth = 1.0f * u, cap = StrokeCap.Round)
-        px = qx
-        py = qy
+    val fade = (1f - ph / 0.55f) * (if (ph in 0.20f..0.30f) 0.35f else 1f) * fl
+    val nb = if (weak > 0.6f) 2 else 1
+    var any = false
+    for (b in 0 until nb) {
+        val sd = slot * 7 + b * 131
+        if (hash01(sd + 1) > pBolt) continue
+        any = true
+        val rr = (18f + 16f * hash01(sd + 2)) * u * (0.8f + 0.5f * weak)
+        val dir = if (hash01(sd + 3) > 0.5f) 1f else -1f
+        val a0 = hash01(sd + 4) * 6.2831855f
+        val a1 = a0 + dir * (0.7f + 0.9f * hash01(sd + 5))
+        val sx0 = cx + rr * cos(a0)
+        val sy0 = cy + rr * sin(a0) * 0.8f
+        // часть разрядов бьёт в громоотвод
+        val toRod = hash01(sd + 6) < 0.40f
+        val ex = if (toRod) cx else cx + rr * cos(a1)
+        val ey = if (toRod) tc.spireTop else cy + rr * sin(a1) * 0.8f
+        val segs = if (weak > 0.5f) 6 else 4
+        val gw = (3.2f + 2.0f * weak) * u
+        drawBolt(sx0, sy0, ex, ey, sd, segs, (7f + 5f * weak) * u, gw, (0.9f + 0.5f * weak) * u, SparkGlow, SparkCore, fade)
+        // боковая ветка из середины разряда
+        if (weak > 0.45f && hash01(sd + 8) < 0.6f) {
+            val mx = (sx0 + ex) / 2f
+            val my = (sy0 + ey) / 2f
+            val ba = hash01(sd + 9) * 6.2831855f
+            drawBolt(mx, my, mx + cos(ba) * 11f * u, my + sin(ba) * 11f * u, sd + 40, 3, 4f * u, gw * 0.7f, 0.8f * u, SparkGlow, SparkCore, fade * 0.8f)
+        }
+        drawCircle(SparkGlow.copy(alpha = 0.45f * fade), 5f * u, Offset(ex, ey), blendMode = BlendMode.Plus)
+        drawCircle(Color.White.copy(alpha = 0.85f * fade), 1.3f * u, Offset(ex, ey))
     }
-    drawCircle(SparkGlow.copy(alpha = 0.40f * fade), 4.5f * u, Offset(ex, ey))
-    drawCircle(Color.White.copy(alpha = 0.8f * fade), 1.2f * u, Offset(ex, ey))
+    if (any) {
+        // вспышка: на мгновение подсвечивается вся верхушка
+        drawCircle(SparkGlow.copy(alpha = 0.16f * fade * weak), 30f * u, Offset(cx, cy), blendMode = BlendMode.Plus)
+    }
 }
 
 /** «Моргание» вышки при сбое сети: [fa] идёт 0 → 1; сначала тёмный провал, потом частые вспышки и плавный возврат. */
@@ -3759,16 +4063,15 @@ private fun flickOf(fa: Float): Float {
 /** Объёмный узел фермы: тень, выпуклая пластина с бликом и три болта (тёмное кольцо + светлая шляпка). */
 private fun DrawScope.drawNode(tc: TowerCache, x: Float, y: Float, sc: Float, ll: Float, vis: Float, gl: Float) {
     val u = tc.u
-    val r = 4.1f * u * sc
+    val r = 3.1f * u * sc
     drawCircle(TwBronzeDeep.copy(alpha = 0.90f * vis), r + 0.5f * u, Offset(x + 0.3f * u, y + 0.5f * u))
     drawCircle(lerp(TwBronze, TwGoldHi, ll).copy(alpha = vis), r, Offset(x, y))
     drawCircle(lerp(TwGold, TwGoldPale, ll).copy(alpha = 0.85f * vis), r * 0.62f, Offset(x - 0.35f * u, y - 0.4f * u))
     for (b in 0..2) {
-        val bx = x + BOLT_C[b] * r * 0.64f
-        val by = y + BOLT_S[b] * r * 0.64f
-        drawCircle(TwBronzeDeep.copy(alpha = 0.95f * vis), 1.15f * u * sc, Offset(bx, by + 0.2f * u))
-        drawCircle(TwGoldHi.copy(alpha = vis), 0.78f * u * sc, Offset(bx - 0.1f * u, by - 0.12f * u))
-        drawCircle(Color.White.copy(alpha = 0.70f * vis), 0.28f * u * sc, Offset(bx - 0.25f * u, by - 0.3f * u))
+        val bx = x + BOLT_C[b] * r * 0.62f
+        val by = y + BOLT_S[b] * r * 0.62f
+        drawCircle(TwBronzeDeep.copy(alpha = 0.90f * vis), 0.74f * u * sc, Offset(bx, by + 0.15f * u))
+        drawCircle(TwGoldHi.copy(alpha = vis), 0.48f * u * sc, Offset(bx - 0.08f * u, by - 0.1f * u))
     }
     if (gl > 0.04f) drawCircle(Color.White.copy(alpha = (0.75f * gl * vis).coerceIn(0f, 1f)), r * 0.9f, Offset(x, y))
 }
