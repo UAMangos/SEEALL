@@ -75,6 +75,16 @@ object SettingsRepository {
         context.applicationContext.invisibleDataStore.edit { prefs -> prefs[TOWER_SFX] = enabled }
     }
 
+    private val SPLASH_SOUND_ENABLED = booleanPreferencesKey("splash_sound_enabled")
+
+    /** Звук при запуске приложения (по умолчанию включен). */
+    fun isSplashSoundEnabled(context: Context): Flow<Boolean> =
+        context.applicationContext.invisibleDataStore.data.map { prefs -> prefs[SPLASH_SOUND_ENABLED] ?: true }
+
+    suspend fun setSplashSoundEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.invisibleDataStore.edit { prefs -> prefs[SPLASH_SOUND_ENABLED] = enabled }
+    }
+
     suspend fun getOpenCellIdKey(context: Context): String? =
         context.applicationContext.invisibleDataStore.data.first()[OPENCELLID_API_KEY]
 
