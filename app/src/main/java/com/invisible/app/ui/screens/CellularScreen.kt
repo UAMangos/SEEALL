@@ -1811,13 +1811,13 @@ private class TowerCache(
 
 private fun Density.buildTowerCache(w: Float, h: Float, color: Color): TowerCache {
     val u = 1.dp.toPx()
-    val tx = w * 0.24f
+    val tx = w * 0.245f
     val ground = h * 0.84f
     val topY = h * 0.26f
-    val bw = w * 0.096f
-    val tw = w * 0.029f
-    val pedHalf = bw + 8f * u
-    val pedH = 8f * u
+    val bw = w * 0.124f      // массивное основание (было 0.096)
+    val tw = w * 0.040f      // шире верх: меньше «иголка» (было 0.029)
+    val pedHalf = bw + 11f * u
+    val pedH = 13f * u       // тяжёлый фундамент (было 8)
     val fr = floatArrayOf(0f, 0.14f, 0.30f, 0.46f, 0.62f, 0.78f, 0.92f, 1f)
     val ys = FloatArray(TW_N) { topY + (ground - topY) * fr[it] }
     val spireTop = topY - 44f * u
@@ -1920,36 +1920,36 @@ private fun DrawScope.drawFaceSeg(tc: TowerCache, k: Int, i: Int, front: Boolean
         drawPath(q, TwSteelFill.copy(alpha = 0.05f + 0.10f * vis))
         drawLine(
             color = lerp(TwBronze, TwGold, lit).copy(alpha = 0.85f * vis),
-            start = pa1, end = pb2, strokeWidth = 1.3f * u
+            start = pa1, end = pb2, strokeWidth = 1.9f * u
         )
         drawLine(
             color = lerp(TwBronzeDark, TwBronze, lit).copy(alpha = 0.90f * vis),
-            start = pa2, end = pb1, strokeWidth = 1.3f * u
+            start = pa2, end = pb1, strokeWidth = 1.9f * u
         )
         val tie = lerp(TwGold, TwGoldHi, lit).copy(alpha = 0.90f * vis)
-        drawLine(color = tie, start = pa1, end = pa2, strokeWidth = 1.9f * u)
+        drawLine(color = tie, start = pa1, end = pa2, strokeWidth = 2.6f * u)
         if (i == TW_N - 2) {
-            drawLine(color = tie, start = pb1, end = pb2, strokeWidth = 2.2f * u)
+            drawLine(color = tie, start = pb1, end = pb2, strokeWidth = 3.0f * u)
         }
         // бегущий блик по раскосам и поясам
         val gm = tc.glint((pa1.x + pb2.x) * 0.5f, (pa1.y + pb2.y) * 0.5f)
         if (gm > 0.04f) {
             drawPath(q, Color.White.copy(alpha = (0.10f * gm * vis).coerceIn(0f, 1f)))
-            drawLine(Color.White.copy(alpha = (0.85f * gm * vis).coerceIn(0f, 1f)), pa1, pb2, strokeWidth = 1.5f * u, cap = StrokeCap.Round)
-            drawLine(Color.White.copy(alpha = (0.65f * gm * vis).coerceIn(0f, 1f)), pa2, pb1, strokeWidth = 1.2f * u, cap = StrokeCap.Round)
+            drawLine(Color.White.copy(alpha = (0.85f * gm * vis).coerceIn(0f, 1f)), pa1, pb2, strokeWidth = 2.1f * u, cap = StrokeCap.Round)
+            drawLine(Color.White.copy(alpha = (0.65f * gm * vis).coerceIn(0f, 1f)), pa2, pb1, strokeWidth = 1.7f * u, cap = StrokeCap.Round)
         }
         val gt = tc.glint((pa1.x + pa2.x) * 0.5f, (pa1.y + pa2.y) * 0.5f)
         if (gt > 0.04f) {
-            drawLine(Color.White.copy(alpha = (0.90f * gt * vis).coerceIn(0f, 1f)), pa1, pa2, strokeWidth = 2.2f * u, cap = StrokeCap.Round)
+            drawLine(Color.White.copy(alpha = (0.90f * gt * vis).coerceIn(0f, 1f)), pa1, pa2, strokeWidth = 3.0f * u, cap = StrokeCap.Round)
         }
     } else {
         val a = 0.45f - 0.25f * z
         drawPath(q, TwBronzeDeep.copy(alpha = 0.10f))
-        drawLine(color = TwBronzeDark.copy(alpha = a), start = pa1, end = pb2, strokeWidth = 1.0f * u)
-        drawLine(color = TwBronzeDeep.copy(alpha = a), start = pa2, end = pb1, strokeWidth = 1.0f * u)
-        drawLine(color = TwBronzeDark.copy(alpha = a + 0.1f), start = pa1, end = pa2, strokeWidth = 1.4f * u)
+        drawLine(color = TwBronzeDark.copy(alpha = a), start = pa1, end = pb2, strokeWidth = 1.5f * u)
+        drawLine(color = TwBronzeDeep.copy(alpha = a), start = pa2, end = pb1, strokeWidth = 1.5f * u)
+        drawLine(color = TwBronzeDark.copy(alpha = a + 0.1f), start = pa1, end = pa2, strokeWidth = 2.0f * u)
         if (i == TW_N - 2) {
-            drawLine(color = TwBronzeDark.copy(alpha = a + 0.1f), start = pb1, end = pb2, strokeWidth = 1.6f * u)
+            drawLine(color = TwBronzeDark.copy(alpha = a + 0.1f), start = pb1, end = pb2, strokeWidth = 2.2f * u)
         }
     }
 }
@@ -1972,16 +1972,16 @@ private fun DrawScope.drawLegSeg(tc: TowerCache, k: Int, i: Int, front: Boolean)
         val vis = 0.55f + 0.45f * z
         drawLine(
             color = TwBronzeDeep.copy(alpha = 0.90f * vis), start = p1, end = p2,
-            strokeWidth = 5.4f * u * wm, cap = StrokeCap.Round
+            strokeWidth = 7.6f * u * wm, cap = StrokeCap.Round
         )
         drawLine(
             color = lerp(TwBronze, TwGoldHi, ll).copy(alpha = vis), start = p1, end = p2,
-            strokeWidth = 3.6f * u * wm, cap = StrokeCap.Round
+            strokeWidth = 5.0f * u * wm, cap = StrokeCap.Round
         )
         drawLine(
             color = TwGoldPale.copy(alpha = (0.25f + 0.55f * ll) * vis),
             start = Offset(p1.x - 0.9f * u, p1.y), end = Offset(p2.x - 0.9f * u, p2.y),
-            strokeWidth = 1.3f * u * wm
+            strokeWidth = 1.8f * u * wm
         )
         // бегущий зеркальный блик на металле
         val spec = ((ll - 0.62f) / 0.38f).coerceIn(0f, 1f)
@@ -1992,7 +1992,7 @@ private fun DrawScope.drawLegSeg(tc: TowerCache, k: Int, i: Int, front: Boolean)
                 color = Color.White.copy(alpha = 0.90f * spec * spec * vis),
                 start = Offset(p1.x + dx * 0.20f, p1.y + dy * 0.20f),
                 end = Offset(p1.x + dx * 0.62f, p1.y + dy * 0.62f),
-                strokeWidth = 1.5f * u * wm, cap = StrokeCap.Round
+                strokeWidth = 2.0f * u * wm, cap = StrokeCap.Round
             )
         }
         // бегущий блик по опоре: две половины, чтобы полоса не была «ступенькой»
@@ -2003,13 +2003,13 @@ private fun DrawScope.drawLegSeg(tc: TowerCache, k: Int, i: Int, front: Boolean)
         if (gA > 0.04f) {
             drawLine(
                 Color.White.copy(alpha = (0.90f * gA * vis).coerceIn(0f, 1f)), p1, Offset(mx, my),
-                strokeWidth = 2.2f * u * wm, cap = StrokeCap.Round
+                strokeWidth = 3.0f * u * wm, cap = StrokeCap.Round
             )
         }
         if (gB > 0.04f) {
             drawLine(
                 Color.White.copy(alpha = (0.90f * gB * vis).coerceIn(0f, 1f)), Offset(mx, my), p2,
-                strokeWidth = 2.2f * u * wm, cap = StrokeCap.Round
+                strokeWidth = 3.0f * u * wm, cap = StrokeCap.Round
             )
         }
         // объёмные узловые пластины с болтами
@@ -2019,14 +2019,14 @@ private fun DrawScope.drawLegSeg(tc: TowerCache, k: Int, i: Int, front: Boolean)
         val vis = 0.45f - 0.45f * z
         drawLine(
             color = TwBronzeDeep.copy(alpha = 0.85f * vis), start = p1, end = p2,
-            strokeWidth = 4.2f * u, cap = StrokeCap.Round
+            strokeWidth = 5.9f * u, cap = StrokeCap.Round
         )
         drawLine(
             color = TwBronzeDark.copy(alpha = 0.95f * vis), start = p1, end = p2,
-            strokeWidth = 2.7f * u, cap = StrokeCap.Round
+            strokeWidth = 3.8f * u, cap = StrokeCap.Round
         )
-        drawLine(color = TwBronze.copy(alpha = 0.35f * vis), start = p1, end = p2, strokeWidth = 0.9f * u)
-        drawCircle(TwBronzeDeep.copy(alpha = 0.7f * vis), 2.2f * u, p1)
+        drawLine(color = TwBronze.copy(alpha = 0.35f * vis), start = p1, end = p2, strokeWidth = 1.3f * u)
+        drawCircle(TwBronzeDeep.copy(alpha = 0.7f * vis), 3.0f * u, p1)
     }
 }
 
@@ -2413,14 +2413,14 @@ private fun DrawScope.drawTower(
         val ang = headAng + m * (TW_PI / 3f) + dishScan(m, ms)
         if (cos(ang) < 0f) {
             val fl = if (m == flashM) rf else 0f
-            if ((m and 1) == 0) drawDish(tc, ang, deckTop - 10f * u, 13.5f * u, 8.85f * u, 6.3f * u, fl, scanA + m * 1.1f)
-            else drawDish(tc, ang, deckTop - 26f * u, 12.5f * u, 7.5f * u, 5.4f * u, fl, scanA + m * 1.1f)
+            if ((m and 1) == 0) drawDish(tc, ang, deckTop - 12f * u, 16.2f * u, 10.6f * u, 7.6f * u, fl, scanA + m * 1.1f)
+            else drawDish(tc, ang, deckTop - 31f * u, 15.0f * u, 9.0f * u, 6.5f * u, fl, scanA + m * 1.1f)
         }
     }
     val beacon = tc.beacon
     val mastBase = Offset(tx, deckTop)
-    drawLine(color = TwBronzeDeep, start = mastBase, end = beacon, strokeWidth = 3.4f * u, cap = StrokeCap.Round)
-    drawLine(color = TwGold, start = mastBase, end = beacon, strokeWidth = 2.2f * u, cap = StrokeCap.Round)
+    drawLine(color = TwBronzeDeep, start = mastBase, end = beacon, strokeWidth = 4.4f * u, cap = StrokeCap.Round)
+    drawLine(color = TwGold, start = mastBase, end = beacon, strokeWidth = 3.0f * u, cap = StrokeCap.Round)
     drawLine(
         color = TwGoldPale.copy(alpha = 0.6f),
         start = Offset(tx - 0.7f * u, deckTop), end = Offset(tx - 0.7f * u, beacon.y),
@@ -2439,8 +2439,8 @@ private fun DrawScope.drawTower(
         val ang = headAng + m * (TW_PI / 3f) + dishScan(m, ms)
         if (cos(ang) >= 0f) {
             val fl = if (m == flashM) rf else 0f
-            if ((m and 1) == 0) drawDish(tc, ang, deckTop - 10f * u, 13.5f * u, 8.85f * u, 6.3f * u, fl, scanA + m * 1.1f)
-            else drawDish(tc, ang, deckTop - 26f * u, 12.5f * u, 7.5f * u, 5.4f * u, fl, scanA + m * 1.1f)
+            if ((m and 1) == 0) drawDish(tc, ang, deckTop - 12f * u, 16.2f * u, 10.6f * u, 7.6f * u, fl, scanA + m * 1.1f)
+            else drawDish(tc, ang, deckTop - 31f * u, 15.0f * u, 9.0f * u, 6.5f * u, fl, scanA + m * 1.1f)
         }
     }
 
@@ -2550,7 +2550,7 @@ private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Flo
     // реальный сигнал ведёт конусы: слабый — короче, уже и тусклее; хороший — длиннее, шире и с мятным свечением
     val qs = 0.62f + 0.38f * q
     val spread = CONE_SPREAD * (0.70f + 0.30f * q) * (if (n > 3) 0.62f else 1f)
-    val rf = (tc.tw * 1.4f + tc.bw * 1.7f) * qs
+    val rf = (tc.tw * 1.0f + tc.bw * 1.35f) * qs
     val mr = rf * 1.14f
     val side = if (front) 1f else 0.62f
     val nk = (1f + 0.25f * tc.night) * tc.fFlick
@@ -2607,8 +2607,8 @@ private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Flo
             )
         }
         // сама панельная антенна: корпус, кант и цветной индикатор сектора
-        val pw = 1.4f * u + 3.6f * u * abs(c)
-        val ph = 15f * u
+        val pw = 1.8f * u + 4.6f * u * abs(c)
+        val ph = 19f * u
         drawRoundRect(
             Color(0xFF2B323B).copy(alpha = side), Offset(px - pw / 2f - 0.5f * u, py - ph / 2f - 0.5f * u),
             Size(pw + 1f * u, ph + 1f * u), CornerRadius(1.2f * u)
@@ -3985,7 +3985,7 @@ private fun DrawScope.drawMimo(tc: TowerCache, headAng: Float, blink: Float, amt
     val yc = tc.topY + 24f * u
     val f = (yc - tc.topY) / (tc.ground - tc.topY)
     val r = (tc.tw + (tc.bw - tc.tw) * f) * TW_SQRT2 + 3.6f * u
-    val hP = 12f * u * (0.35f + 0.65f * amt)
+    val hP = 15f * u * (0.35f + 0.65f * amt)
     val side = if (front) 1f else 0.55f
     for (j in 0 until MIMO_N) {
         val a = headAng + TW_PI / MIMO_N + j * (2f * TW_PI / MIMO_N)
@@ -3993,7 +3993,7 @@ private fun DrawScope.drawMimo(tc: TowerCache, headAng: Float, blink: Float, amt
         if ((c >= 0f) != front) continue
         val x = tc.tx + r * sin(a) * (1f + tc.pk * r * c)
         val y = yc + r * c * TW_TILT
-        val pw = 0.9f * u + 2.3f * u * abs(c)
+        val pw = 1.2f * u + 3.0f * u * abs(c)
         val al = (amt * side * tc.fFlick).coerceIn(0f, 1f)
         drawRoundRect(
             Color(0xFF232A33).copy(alpha = al), Offset(x - pw / 2f - 0.5f * u, y - hP / 2f - 0.5f * u),
@@ -4202,15 +4202,15 @@ private fun flickOf(fa: Float): Float {
 /** Объёмный узел фермы: тень, выпуклая пластина с бликом и три болта (тёмное кольцо + светлая шляпка). */
 private fun DrawScope.drawNode(tc: TowerCache, x: Float, y: Float, sc: Float, ll: Float, vis: Float, gl: Float) {
     val u = tc.u
-    val r = 3.1f * u * sc
+    val r = 4.2f * u * sc
     drawCircle(TwBronzeDeep.copy(alpha = 0.90f * vis), r + 0.5f * u, Offset(x + 0.3f * u, y + 0.5f * u))
     drawCircle(lerp(TwBronze, TwGoldHi, ll).copy(alpha = vis), r, Offset(x, y))
     drawCircle(lerp(TwGold, TwGoldPale, ll).copy(alpha = 0.85f * vis), r * 0.62f, Offset(x - 0.35f * u, y - 0.4f * u))
     for (b in 0..2) {
         val bx = x + BOLT_C[b] * r * 0.62f
         val by = y + BOLT_S[b] * r * 0.62f
-        drawCircle(TwBronzeDeep.copy(alpha = 0.90f * vis), 0.74f * u * sc, Offset(bx, by + 0.15f * u))
-        drawCircle(TwGoldHi.copy(alpha = vis), 0.48f * u * sc, Offset(bx - 0.08f * u, by - 0.1f * u))
+        drawCircle(TwBronzeDeep.copy(alpha = 0.90f * vis), 1.0f * u * sc, Offset(bx, by + 0.15f * u))
+        drawCircle(TwGoldHi.copy(alpha = vis), 0.65f * u * sc, Offset(bx - 0.08f * u, by - 0.1f * u))
     }
     if (gl > 0.04f) drawCircle(Color.White.copy(alpha = (0.75f * gl * vis).coerceIn(0f, 1f)), r * 0.9f, Offset(x, y))
 }

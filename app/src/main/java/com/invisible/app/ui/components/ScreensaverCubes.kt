@@ -72,18 +72,17 @@ private val CB_PALS = arrayOf(
  * Шейдер «Неоновые кубики» (120 FPS, Zero-GC):
  *
  * 1. Камера наклонена под 55° вниз — 3D-матрица кубиков из полупрозрачного неон-обсидиана закрывает экран.
- * 2. 3D Fluid Wave Grid: соседи сливаются в непрерывное волновое поле. Бас задаёт макро-купола,
- *    средние/высокие частоты — плавно бегущие волны и микро-рябь.
+ * 2. 3D Fluid Wave Grid (3-полосный MusicPulse bass/mid/treb): плавный синергетический рельеф,
+ *    электрические импульсы и искры на рёбрах в такт музыке.
  * 3. Оптика «Дорогой Кристалл»: матовое внутреннее свечение (Subsurface Glow), ювелирные фаски,
  *    двойной преломляющий Френель и межплиточное затенение (Ambient Occlusion).
- * 4. Упругие круговые волны от касаний и свайпов ([iW0]..[iW2]).
+ * 4. Упругие круговые волны от касаний и свайпов.
  */
 private const val CUBES_AGSL = """
 uniform float2 iR;    // размер буфера в пикселях
 uniform float4 iA;    // x = фаза спокойного дыхания, y = живой пульс музыки 0..1, z = дрейф палитры 0..1, w = резерв
 uniform float3 iC;    // x = курс камеры (рад), y = высота камеры, z = дрейф по Z
-uniform float4 iB0;   // 4 низкие/средние частотные полосы музыки (0..1)
-uniform float4 iB1;   // 4 средне-высокие/высокие частотные полосы музыки (0..1)
+uniform float3 iB;    // x = bass, y = mid, z = treb (3-полосный MusicPulse)
 uniform float4 iW0;   // мягкие волны от пальца (максимум 3): xy = центр, z = возраст (<0 выкл), w = сила
 uniform float4 iW1;
 uniform float4 iW2;
@@ -94,7 +93,7 @@ uniform float3 iP3;
 uniform float3 iP4;
 
 const float CS = 0.26;     // шаг сетки кубиков
-const float BHX = 0.114;   // полуширина колонны (крупные кубики с аккуратным зазором)
+const float BHX = 0.114;   // полуширина колонны
 const float BHH = 1.90;    // глубина колонн
 const float MAX_T = 10.5;  // дистанция растворения у верхнего края
 const float3 BG = float3(0.012, 0.015, 0.042);
@@ -112,25 +111,20 @@ float wave1(float2 c, float4 w) {
     return cos(dr * 2.7) * env * w.w;
 }
 
-// Непрерывное пространственное волновое поле (3D Fluid Landscape, 100% плавность без рывков)
+// Непрерывное пространственное волновое поле (3D Fluid Landscape на базе bass, mid, treb)
 float fluidWave(float2 cw) {
-    // Низкие частоты (бас/бочка): мягкие 3D-купола в центре сцены
-    float bassVal = iB0.x * 0.55 + iB0.y * 0.45;
+    float bassVal = iB.x;
     float distCenter = dot(cw - float2(0.0, 1.8), cw - float2(0.0, 1.8));
-    float bassWave = bassVal * (1.0 / (1.0 + distCenter * 0.45)) * 0.42;
+    float bassWave = bassVal * (1.0 / (1.0 + distCenter * 0.45)) * 0.45;
 
-    // Средние частоты: упругие переливы по бокам
-    float midVal = iB0.z * 0.35 + iB0.w * 0.35 + iB1.x * 0.30;
-    float midWave = midVal * sin(cw.x * 0.95 + cw.y * 0.75 + iA.x * 0.50) * 0.35;
+    float midVal = iB.y;
+    float midWave = midVal * sin(cw.x * 0.95 + cw.y * 0.75 + iA.x * 0.50) * 0.38;
 
-    // Высокие частоты (тарелки/хэт): изящная микро-подсветка
-    float highVal = iB1.z * 0.50 + iB1.w * 0.50;
-    float highWave = highVal * sin(cw.x * 1.8 - cw.y * 1.5 + iA.x * 0.9) * 0.14;
+    float highVal = iB.z;
+    float highWave = highVal * sin(cw.x * 1.8 - cw.y * 1.5 + iA.x * 0.9) * 0.16;
 
-    // Тихая спокойная гармония
     float calm = 0.04 * sin(cw.x * 0.65 + cw.y * 0.52 - iA.x);
 
-    // Волны от пальца
     float s = wave1(cw, iW0) + wave1(cw, iW1) + wave1(cw, iW2);
     float touchWave = 0.35 * s / (1.0 + 0.35 * abs(s));
 
@@ -270,7 +264,7 @@ half4 main(float2 fc) {
         // Материал «Полупрозрачный неон-обсидиан»: матовое внутреннее подповерхностное свечение (Subsurface Glow)
         float centerDist = length(lp.xz) / (BHX * 1.414);
         float innerGlow = 1.0 - 0.28 * centerDist * centerDist;
-        float topPower = 0.42 + 0.38 * lift + 0.12 * iA.y;
+        float topPower = 0.42 + 0.38 * lift + 0.12 * iB.x;
         float3 crystalGlow = mix(BG * 1.3, neon, 0.52 + 0.48 * topPower);
         float3 topFill = crystalGlow * innerGlow;
 
@@ -288,13 +282,14 @@ half4 main(float2 fc) {
         float fres = pow(1.0 - ndv, 3.6);
         body += mix(neon, float3(1.0), 0.35) * fres * (0.22 + 0.28 * lift);
 
-        // Чёткие ювелирные фаски по верхним рёбрам
+        // Электрические искры на рёбрах в такт высоким частотам (treb / iB.z)
+        float spark = sin(cc.x * 12.0 + cc.y * 12.0 - iA.x * 3.5) * 0.5 + 0.5;
         float distAA = smoothstep(MAX_T - 0.6, 3.5, hitT);
         float topRim = (1.0 - smoothstep(0.002, 0.024, topMin)) * isTop;
         float sideTopRim = (1.0 - smoothstep(0.002, 0.024, dyTop)) * (1.0 - isTop);
         float vertRim = (1.0 - smoothstep(0.001, 0.016, sideEdge)) * (1.0 - isTop) * exp(-dyTop * 1.8);
         float rim = max(max(topRim, sideTopRim), vertRim * 0.65);
-        body += mix(neon, float3(1.0), 0.25) * rim * (0.45 + 0.35 * lift) * distAA;
+        body += mix(neon, float3(1.0), 0.30) * rim * (0.45 + 0.55 * spark * iB.z) * distAA;
 
         // Дымка на заднем плане для глубины сцены
         float fog = exp(-max(hitT - 4.5, 0.0) * 0.22) * smoothstep(MAX_T, 6.8, hitT);
@@ -514,10 +509,12 @@ private fun DrawScope.drawCubes(st: CubesState, t: Float, w: Float, h: Float, fa
         st.pal[j] = pa[j] + (pb[j] - pa[j]) * kb
     }
 
-    // ---- музыка: читаем живой пульс и все 8 частотных полос («инструментов»)
+    // ---- музыка: 3-полосная схема (bass, mid, treb) + общий пульс
     val live = MusicPulse.isLive
     val pulse = if (live) MusicPulse.pulse.floatValue.coerceIn(0f, 1f) else 0f
-    val b = MusicPulse.bands
+    val bass = MusicPulse.bass.floatValue
+    val mid = MusicPulse.mid.floatValue
+    val treb = MusicPulse.treb.floatValue
 
     st.ph1 = (st.ph1 + dt * CB_WAVE_SPEED * (1f + 0.25f * pulse)) % CB_TAU
     st.hueT += dt * 0.025f
@@ -567,8 +564,7 @@ private fun DrawScope.drawCubes(st: CubesState, t: Float, w: Float, h: Float, fa
             sh.setFloatUniform("iR", w, h)
             sh.setFloatUniform("iA", st.ph1, pulse, hd, 0f)
             sh.setFloatUniform("iC", st.sway, st.camY, st.drift)
-            sh.setFloatUniform("iB0", b[0], b[1], b[2], b[3])
-            sh.setFloatUniform("iB1", b[4], b[5], b[6], b[7])
+            sh.setFloatUniform("iB", bass, mid, treb)
             sh.setFloatUniform("iW0", st.wx[0], st.wz[0], st.wage[0], st.wamp[0])
             sh.setFloatUniform("iW1", st.wx[1], st.wz[1], st.wage[1], st.wamp[1])
             sh.setFloatUniform("iW2", st.wx[2], st.wz[2], st.wage[2], st.wamp[2])
