@@ -241,6 +241,7 @@ private fun CellularContent(onArrive: () -> Unit) {
     var looking by remember { mutableStateOf(false) }
     var extra by remember { mutableStateOf<CellExtra?>(null) }
     var hoToken by remember { mutableIntStateOf(0) }
+    var failToken by remember { mutableIntStateOf(0) }
     var towerBearing by remember { mutableStateOf<Float?>(null) }
     var declination by remember { mutableFloatStateOf(0f) }
 
@@ -253,6 +254,7 @@ private fun CellularContent(onArrive: () -> Unit) {
     // Обновляем данные вышки каждые 3 секунды
     LaunchedEffect(Unit) {
         var prevKey = ""
+        var prevDbm: Int? = null
         while (true) {
             val r = withContext(Dispatchers.Default) { CellularTools.read(context) to readExtra(context) }
             val ns = r.first
@@ -264,12 +266,18 @@ private fun CellularContent(onArrive: () -> Unit) {
                 hoToken++
             }
             prevKey = key
+            // сбой сети: сигнал пропал или резко упал (на 20 dB и больше) — вышка коротко «моргнёт»
+            val pd = prevDbm
+            val nd = ns.dbm
+            if (pd != null && ((nd == null && ns.level == 0) || (nd != null && nd < pd - 20))) failToken++
+            prevDbm = nd
             delay(3000)
         }
     }
 
     val s = snap
     val nbs = extra?.neighbors.orEmpty()
+    val secCount = sectorCountOf(s)
     SotaScene(
         level = s?.level ?: 0,
         dbm = s?.dbm,
@@ -282,7 +290,10 @@ private fun CellularContent(onArrive: () -> Unit) {
         nq0 = if (nbs.size > 0) ((nbs[0].dbm + 120f) / 45f).coerceIn(0.15f, 1f) else -1f,
         nq1 = if (nbs.size > 1) ((nbs[1].dbm + 120f) / 45f).coerceIn(0.15f, 1f) else -1f,
         nq2 = if (nbs.size > 2) ((nbs[2].dbm + 120f) / 45f).coerceIn(0.15f, 1f) else -1f,
-        hoToken = hoToken
+        hoToken = hoToken,
+        sectors = secCount,
+        serving = servingSectorOf(s, secCount),
+        failToken = failToken
     )
 
     if (s == null) {
@@ -589,9 +600,35 @@ private fun SotaScene(
     nq0: Float = -1f,
     nq1: Float = -1f,
     nq2: Float = -1f,
-    hoToken: Int = 0
+    hoToken: Int = 0,
+    sectors: Int = 3,
+    serving: Int = 0,
+    failToken: Int = 0
 ) {
     val clock = remember { Animatable(0f) }
+    // данные соты (число секторов, обслуживающий сектор) — в кадре читаются как обычные числа
+    val live = remember { TowerLive() }
+    SideEffect {
+        live.sectors = sectors
+        live.serving = serving
+    }
+    // сбой сети: короткое «моргание» всей вышки (0 → 1, 1 = покой)
+    val failAnim = remember { Animatable(1f) }
+    LaunchedEffect(failToken) {
+        if (failToken > 0) {
+            failAnim.snapTo(0f)
+            failAnim.animateTo(1f, tween(1500, easing = LinearEasing))
+        }
+    }
+    // время суток: ночной режим, обновляется раз в минуту и плавно переходит
+    var nightTarget by remember { mutableFloatStateOf(nightAmount()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nightTarget = nightAmount()
+            delay(60_000L)
+        }
+    }
+    val nightAnim by animateFloatAsState(nightTarget, tween(2500, easing = LinearEasing), label = "sotaNight")
     // соседние вышки (призрачные силуэты) и анимация переключения на другую вышку (0..1, 1 = нет)
     val nb = remember { NbState() }
     SideEffect {
@@ -649,7 +686,13 @@ private fun SotaScene(
                 val pc = buildPhoneCache(size.width, size.height, operator, measurer)
                 val tc = buildTowerCache(size.width, size.height, color)
                 val gc = SceneCache(size.width, size.height, tc)
-                onDrawBehind { drawSota(clock.value, blink, barsAnim, qAnim, color, pc, tc, gc, fs, flowT, rateAnim, flowAmt, nb, hoAnim.value) }
+                val fx = TowerFx(size.width, size.height, tc)
+                onDrawBehind {
+                    drawSota(
+                        clock.value, blink, barsAnim, qAnim, color, pc, tc, gc, fs, flowT, rateAnim, flowAmt, nb,
+                        hoAnim.value, fx, live, nightAnim, failAnim.value
+                    )
+                }
             }
     )
 }
@@ -659,6 +702,7 @@ private class FlowState {
     var last = -1f
     var down = 0f    // вышка → телефон, 0..1
     var up = 0f      // телефон → вышка, 0..1
+    var cable = 0f   // импульсы по кабелям шахты, 0..1
 }
 
 /** Скорость потока пакетов по типу сети: 5G быстрее всего, 2G медленнее всего. */
@@ -1168,6 +1212,30 @@ private class TowerCache(
     val shX = FloatArray(SH_CH * TW_N)
     val shY = FloatArray(SH_CH * TW_N)
     val shZ = FloatArray(SH_CH * TW_N)
+
+    // v7: живое состояние кадра (выставляется в drawSota/drawTower; в кадре ничего не создаётся)
+    var gPos = -1e6f        // положение бегущего блика вдоль его оси, px
+    val gW = 15f * u        // ширина блика
+    var lk = 1f             // яркость огней: сигнал, ночь, «моргание»
+    var steady = 0f         // ровность огней (хороший сигнал горит ровнее)
+    var ledDecay = 5f       // скорость затухания вспышки огня (слабый сигнал — вспышка короче)
+    var night = 0f          // 0..1 — ночной режим
+    var fFlick = 1f         // 1 — норма, меньше — «моргание» вышки при сбое сети
+    var cPh = 0f            // фаза импульсов по кабелям шахты
+    var cAmt = 0f           // видимость импульсов по кабелям
+    var sN = 3              // число секторов вышки
+    var sServing = 0        // обслуживающий сектор
+    var sW = 0f             // наведение секторов на телефон 0..1
+    var sS = 0f             // угол вращения вышки для секторов
+    var sLock = 0f          // доворот, при котором обслуживающий сектор смотрит на телефон
+    var mimo = 0f           // появление панелей massive MIMO (5G)
+
+    /** Яркость бегущего блика в точке экрана (0..1). */
+    fun glint(x: Float, y: Float): Float {
+        val d = ((x - tx) * G_DX + (y - spireTop) * G_DY - gPos) / gW
+        val a = d * d
+        return if (a > 4f) 0f else exp(-a)
+    }
 }
 
 private fun Density.buildTowerCache(w: Float, h: Float, color: Color): TowerCache {
@@ -1292,6 +1360,17 @@ private fun DrawScope.drawFaceSeg(tc: TowerCache, k: Int, i: Int, front: Boolean
         if (i == TW_N - 2) {
             drawLine(color = tie, start = pb1, end = pb2, strokeWidth = 2.2f * u)
         }
+        // бегущий блик по раскосам и поясам
+        val gm = tc.glint((pa1.x + pb2.x) * 0.5f, (pa1.y + pb2.y) * 0.5f)
+        if (gm > 0.04f) {
+            drawPath(q, Color.White.copy(alpha = (0.10f * gm * vis).coerceIn(0f, 1f)))
+            drawLine(Color.White.copy(alpha = (0.85f * gm * vis).coerceIn(0f, 1f)), pa1, pb2, strokeWidth = 1.5f * u, cap = StrokeCap.Round)
+            drawLine(Color.White.copy(alpha = (0.65f * gm * vis).coerceIn(0f, 1f)), pa2, pb1, strokeWidth = 1.2f * u, cap = StrokeCap.Round)
+        }
+        val gt = tc.glint((pa1.x + pa2.x) * 0.5f, (pa1.y + pa2.y) * 0.5f)
+        if (gt > 0.04f) {
+            drawLine(Color.White.copy(alpha = (0.90f * gt * vis).coerceIn(0f, 1f)), pa1, pa2, strokeWidth = 2.2f * u, cap = StrokeCap.Round)
+        }
     } else {
         val a = 0.45f - 0.25f * z
         drawPath(q, TwBronzeDeep.copy(alpha = 0.10f))
@@ -1345,13 +1424,26 @@ private fun DrawScope.drawLegSeg(tc: TowerCache, k: Int, i: Int, front: Boolean)
                 strokeWidth = 1.5f * u * wm, cap = StrokeCap.Round
             )
         }
-        // узловая пластина
-        drawCircle(TwBronzeDeep.copy(alpha = 0.85f * vis), 2.5f * u * wm, p1)
-        drawCircle(lerp(TwGold, TwGoldHi, ll).copy(alpha = vis), 1.6f * u * wm, p1)
-        if (i == TW_N - 2) {
-            drawCircle(TwBronzeDeep.copy(alpha = 0.90f * vis), 3.4f * u * wm, p2)
-            drawCircle(lerp(TwBronze, TwGoldHi, ll).copy(alpha = vis), 2.2f * u * wm, p2)
+        // бегущий блик по опоре: две половины, чтобы полоса не была «ступенькой»
+        val mx = (p1.x + p2.x) * 0.5f
+        val my = (p1.y + p2.y) * 0.5f
+        val gA = tc.glint((p1.x + mx) * 0.5f, (p1.y + my) * 0.5f)
+        val gB = tc.glint((mx + p2.x) * 0.5f, (my + p2.y) * 0.5f)
+        if (gA > 0.04f) {
+            drawLine(
+                Color.White.copy(alpha = (0.90f * gA * vis).coerceIn(0f, 1f)), p1, Offset(mx, my),
+                strokeWidth = 2.2f * u * wm, cap = StrokeCap.Round
+            )
         }
+        if (gB > 0.04f) {
+            drawLine(
+                Color.White.copy(alpha = (0.90f * gB * vis).coerceIn(0f, 1f)), Offset(mx, my), p2,
+                strokeWidth = 2.2f * u * wm, cap = StrokeCap.Round
+            )
+        }
+        // объёмные узловые пластины с болтами
+        drawNode(tc, p1.x, p1.y, wm, ll, vis, tc.glint(p1.x, p1.y))
+        if (i == TW_N - 2) drawNode(tc, p2.x, p2.y, wm * 1.3f, ll, vis, tc.glint(p2.x, p2.y))
     } else {
         val vis = 0.45f - 0.45f * z
         drawLine(
@@ -1460,16 +1552,44 @@ private fun DrawScope.drawDeck(tc: TowerCache, gc: SceneCache, lvl: Int, base: F
     }
     g.close()
     drawPath(g, Color(0xFF1B2128).copy(alpha = 0.55f))
-    // светлая кромка ближних сторон
+    // светлая кромка ближних сторон, заклёпки по ней и бегущий блик
     for (k in 0..3) {
         val k2 = (k + 1) and 3
         if (tc.dbz[k] + tc.dbz[k2] >= 0f) {
+            val x1 = tc.dbx[k]
+            val y1 = tc.dby[k]
+            val x2 = tc.dbx[k2]
+            val y2 = tc.dby[k2]
             drawLine(
                 color = TwGoldPale.copy(alpha = 0.85f),
-                start = Offset(tc.dbx[k], tc.dby[k]), end = Offset(tc.dbx[k2], tc.dby[k2]),
+                start = Offset(x1, y1), end = Offset(x2, y2),
                 strokeWidth = 1.2f * u
             )
+            for (r in 1..3) {
+                val f = r * 0.25f
+                drawCircle(TwBronzeDeep.copy(alpha = 0.70f), 0.62f * u, Offset(x1 + (x2 - x1) * f, y1 + (y2 - y1) * f + 0.9f * u))
+                drawCircle(TwGoldHi.copy(alpha = 0.90f), 0.38f * u, Offset(x1 + (x2 - x1) * f, y1 + (y2 - y1) * f + 0.7f * u))
+            }
+            val gd = tc.glint((x1 + x2) * 0.5f, (y1 + y2) * 0.5f)
+            if (gd > 0.04f) {
+                drawLine(Color.White.copy(alpha = (0.95f * gd).coerceIn(0f, 1f)), Offset(x1, y1), Offset(x2, y2), strokeWidth = 1.9f * u, cap = StrokeCap.Round)
+            }
         }
+    }
+    // кронштейны-подкосы под углами настила с болтами
+    for (k in 0..3) {
+        if (tc.dbz[k] < -0.25f) continue
+        val bx = tc.dbx[k]
+        val by = tc.dby[k] + th
+        val ex = bx + (tc.tx - bx) * 0.20f
+        val ey = by + 8f * u
+        drawLine(TwBronzeDeep, Offset(bx, by), Offset(ex, ey), strokeWidth = 2.3f * u, cap = StrokeCap.Round)
+        drawLine(TwBronze, Offset(bx - 0.3f * u, by), Offset(ex - 0.3f * u, ey), strokeWidth = 1.1f * u, cap = StrokeCap.Round)
+        drawCircle(TwBronzeDeep, 1.8f * u, Offset(bx, by + 0.3f * u))
+        drawCircle(TwGoldHi, 1.1f * u, Offset(bx, by))
+        drawCircle(Color.White.copy(alpha = 0.80f), 0.40f * u, Offset(bx - 0.3f * u, by - 0.3f * u))
+        drawCircle(TwBronzeDeep, 1.2f * u, Offset(ex, ey))
+        drawCircle(TwGold, 0.7f * u, Offset(ex, ey))
     }
 }
 
@@ -1587,7 +1707,10 @@ private fun DrawScope.drawPrism(
  * Вся вышка: вращение с закруткой при передаче, постамент, ферма, площадки, антенны, индикаторы и маяк.
  * [send] — вспышка в момент отправки, [rf] — вспышка при приходе ответа телефона.
  */
-private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink: Float, color: Color, send: Float, rf: Float, q: Float) {
+private fun DrawScope.drawTower(
+    tc: TowerCache, gc: SceneCache, fx: TowerFx, ms: Float, blink: Float, color: Color,
+    send: Float, rf: Float, q: Float, flowT: Float
+) {
     val u = tc.u
     val pi = TW_PI
     val tx = tc.tx
@@ -1603,6 +1726,32 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
         val an = base + (k + 1) * (pi / 2f) + twist * 0.5f
         tc.fl[k] = (0.5f + 0.5f * (-0.7f * sin(an) + 0.55f * cos(an))).coerceIn(0.05f, 1f)
     }
+    val headAng = base + twist
+
+    // ---- v7: огни по сигналу (слабый — тусклее и вспышки короче, хороший — ярче и ровнее), ночь и «моргание» ----
+    tc.lk = (0.38f + 0.62f * q) * (1f + 0.45f * tc.night) * tc.fFlick
+    tc.steady = smooth01((q - 0.55f) / 0.45f) * 0.65f
+    tc.ledDecay = 5f + 9f * (1f - q)
+    // ---- v7: бегущий блик (два прохода за цикл, потом пауза) ----
+    val gLo = -tc.bw * 1.5f * G_DX - tc.gW * 2f
+    val gHi = (ground + tc.pedH - tc.spireTop) * G_DY + tc.bw * 1.5f * G_DX + tc.gW * 2f
+    tc.gPos = gLo + (gHi - gLo) * ((ms / 3000f) % 1f / 0.78f).coerceIn(0f, 1f)
+    // ---- v7: наведение секторов на телефон: обслуживающий сектор разворачивается к телефону ----
+    tc.sW = steerEnv(ms)
+    tc.sS = if (ms < 3400f) headAng else headAng - 4f * pi
+    tc.sLock = pi / 3f - tc.sServing * (2f * pi / tc.sN)
+    // ---- v7: какой барабан РРЛ смотрит на телефон (он вспыхивает при ответе) ----
+    var flashM = 0
+    var bestS = -2f
+    for (m in 0..5) {
+        val sm = sin(headAng + m * (pi / 3f) + dishScan(m, ms))
+        if (sm > bestS) {
+            bestS = sm
+            flashM = m
+        }
+    }
+    val scanA = ms / SOTA_PERIOD_MS * 4f * pi
+    val pulse = abs(sin(blink * pi))
 
     // ---- земля: тёплое свечение и мягкая тень постамента ----
     val gw = size.width * 0.2f
@@ -1617,6 +1766,9 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
     scale(scaleX = 1f, scaleY = 0.30f, pivot = gc.shelterShadowC) {
         drawCircle(gc.shelterShadow, gc.shelterShadowR, gc.shelterShadowC)
     }
+    // v7: длинная тень вышки, отражения маяка и барабанов в «стеклянном» полу, дальняя дымка у основания
+    drawFloorFx(tc, fx, ms, headAng, (0.45f + 0.25f * pulse + 0.5f * send + 0.5f * rf) * tc.fFlick, flashM, rf)
+    drawBaseHaze(tc, fx, ms, q, false)
 
     // ---- бетонный постамент: фундаментная плита и тумба, вращаются вместе с вышкой ----
     val footR = tc.pedHalf * 1.10f
@@ -1631,9 +1783,11 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
 
     // ---- контейнер базовой станции и кабель-мост, входящий в основание вышки ----
     drawShelter(gc, tc, blink)
+    drawBaseHaze(tc, fx, ms, q, true)
 
-    // ---- задние конусы секторных антенн (за фермой) ----
-    drawSectorAntennas(tc, blink, send, base + twist, false, q)
+    // ---- задние конусы секторных антенн (за фермой) и задние панели massive MIMO ----
+    drawSectorAntennas(tc, blink, send, false, q)
+    drawMimo(tc, headAng, blink, tc.mimo, false, send)
 
     // ---- задняя половина: дальние грани и опоры, затем площадки ----
     for (i in 0 until TW_N - 1) for (k in 0..3) drawFaceSeg(tc, k, i, false, color)
@@ -1652,8 +1806,9 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
     for (i in 0 until TW_N - 1) for (k in 0..3) drawLegSeg(tc, k, i, true)
     for (d in TW_DECKS) drawDeck(tc, gc, d, base, twist, 2, blink)
 
-    // ---- передние конусы секторных антенн (перед фермой) ----
-    drawSectorAntennas(tc, blink, send, base + twist, true, q)
+    // ---- передние конусы секторных антенн (перед фермой) и передние панели massive MIMO ----
+    drawSectorAntennas(tc, blink, send, true, q)
+    drawMimo(tc, headAng, blink, tc.mimo, true, send)
 
     // ---- цветные микро-диоды на узлах граней ----
     drawMicroLeds(tc, blink)
@@ -1664,18 +1819,17 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
         val z = tc.pz[idx]
         val vis = 0.45f + 0.55f * (0.5f + 0.5f * z)
         val ph = (blink - (5 - j) * 0.12f + 1f) % 1f
-        val b = (0.25f + 0.75f * exp(-ph * 5f)) * vis
+        val b = mixF(0.25f + 0.75f * exp(-ph * tc.ledDecay), 0.85f, tc.steady) * vis
         val lx = tc.px[idx]
         val ly = tc.py[idx]
         val ci = TW_LED_MAP[j]
         translate(lx, ly) {
-            drawCircle(tc.ledGlow[ci], 4.5f * u, Offset.Zero, alpha = (0.75f * b).coerceIn(0f, 1f))
+            drawCircle(tc.ledGlow[ci], 4.5f * u, Offset.Zero, alpha = (0.75f * b * tc.lk).coerceIn(0f, 1f))
         }
-        drawCircle(tc.ledCols[ci].copy(alpha = (0.5f + 0.5f * b).coerceAtMost(1f)), 1.15f * u, Offset(lx, ly))
+        drawCircle(tc.ledCols[ci].copy(alpha = ((0.5f + 0.5f * b) * tc.lk.coerceAtMost(1f)).coerceIn(0f, 1f)), 1.15f * u, Offset(lx, ly))
     }
 
     // ---- оголовок: площадка и массив из шести белых барабанов РРЛ вокруг мачты ----
-    val headAng = base + twist
     val deckTop = topY - 3f * u
     drawPrism(
         tc, 0f, 0f, headAng, tc.tw + 3f * u, tc.tw + 3f * u, topY + 1f * u, 4f * u,
@@ -1685,10 +1839,11 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
     drawArmillary(tc, ms, false)
     // m чётные — нижний ярус (крупнее), нечётные — верхний, сдвинут на 60°; дальние рисуются до мачты, ближние после
     for (m in 0..5) {
-        val ang = headAng + m * (TW_PI / 3f)
+        val ang = headAng + m * (TW_PI / 3f) + dishScan(m, ms)
         if (cos(ang) < 0f) {
-            if ((m and 1) == 0) drawDish(tc, ang, deckTop - 10f * u, 13.5f * u, 8.85f * u, 6.3f * u)
-            else drawDish(tc, ang, deckTop - 26f * u, 12.5f * u, 7.5f * u, 5.4f * u)
+            val fl = if (m == flashM) rf else 0f
+            if ((m and 1) == 0) drawDish(tc, ang, deckTop - 10f * u, 13.5f * u, 8.85f * u, 6.3f * u, fl, scanA + m * 1.1f)
+            else drawDish(tc, ang, deckTop - 26f * u, 12.5f * u, 7.5f * u, 5.4f * u, fl, scanA + m * 1.1f)
         }
     }
     val beacon = tc.beacon
@@ -1700,11 +1855,21 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
         start = Offset(tx - 0.7f * u, deckTop), end = Offset(tx - 0.7f * u, beacon.y),
         strokeWidth = 0.8f * u
     )
+    // бегущий блик по мачте
+    for (sg in 0..2) {
+        val ya = deckTop + (beacon.y - deckTop) * (sg / 3f)
+        val yb = deckTop + (beacon.y - deckTop) * ((sg + 1) / 3f)
+        val gm = tc.glint(tx, (ya + yb) * 0.5f)
+        if (gm > 0.04f) {
+            drawLine(Color.White.copy(alpha = (0.90f * gm).coerceIn(0f, 1f)), Offset(tx, ya), Offset(tx, yb), strokeWidth = 1.5f * u, cap = StrokeCap.Round)
+        }
+    }
     for (m in 0..5) {
-        val ang = headAng + m * (TW_PI / 3f)
+        val ang = headAng + m * (TW_PI / 3f) + dishScan(m, ms)
         if (cos(ang) >= 0f) {
-            if ((m and 1) == 0) drawDish(tc, ang, deckTop - 10f * u, 13.5f * u, 8.85f * u, 6.3f * u)
-            else drawDish(tc, ang, deckTop - 26f * u, 12.5f * u, 7.5f * u, 5.4f * u)
+            val fl = if (m == flashM) rf else 0f
+            if ((m and 1) == 0) drawDish(tc, ang, deckTop - 10f * u, 13.5f * u, 8.85f * u, 6.3f * u, fl, scanA + m * 1.1f)
+            else drawDish(tc, ang, deckTop - 26f * u, 12.5f * u, 7.5f * u, 5.4f * u, fl, scanA + m * 1.1f)
         }
     }
 
@@ -1713,8 +1878,7 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
 
     // ---- маяк на шпиле ----
     val spin = base * 1.25f + ms / SOTA_PERIOD_MS * pi
-    val pulse = abs(sin(blink * pi))
-    val beaconPulse = 0.45f + 0.25f * pulse + 0.5f * send + 0.5f * rf
+    val beaconPulse = (0.45f + 0.25f * pulse + 0.5f * send + 0.5f * rf) * (0.55f + 0.45f * tc.lk.coerceAtMost(1.4f)) * tc.fFlick
     // тонкий стальной шпиль громоотвода над маяком
     val tip = Offset(tx, beacon.y - 14f * u)
     drawLine(Color(0xFF2B323B), Offset(tx, beacon.y - 2f * u), tip, strokeWidth = 1.8f * u, cap = StrokeCap.Round)
@@ -1747,7 +1911,7 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
         scale(sc, Offset.Zero) {
             drawCircle(tc.beaconGlow, 28f * u, Offset.Zero, alpha = beaconPulse.coerceIn(0f, 1f))
         }
-        val fl = (0.35f + 0.25f * pulse + 0.5f * send + 0.5f * rf).coerceIn(0f, 1f)
+        val fl = ((0.35f + 0.25f * pulse + 0.5f * send + 0.5f * rf) * tc.fFlick).coerceIn(0f, 1f)
         drawLine(
             color = Color.White.copy(alpha = 0.6f * fl), start = Offset(-13f * u, 0f), end = Offset(13f * u, 0f),
             strokeWidth = 1.1f * u, cap = StrokeCap.Round
@@ -1758,6 +1922,8 @@ private fun DrawScope.drawTower(tc: TowerCache, gc: SceneCache, ms: Float, blink
         )
         drawCircle(tc.beaconCore, 4.2f * u, Offset.Zero)
     }
+    // v7: при очень слабом сигнале вокруг верхушки проскакивают разряды
+    drawSparks(tc, flowT, q)
 }
 
 /** Мелкие цветные диоды (красные, зелёные, золотые) на узлах ближних граней: мерцают со сдвигом фаз. */
@@ -1769,7 +1935,7 @@ private fun DrawScope.drawMicroLeds(tc: TowerCache, blink: Float) {
             val z = tc.pz[idx]
             if (z < -0.15f) continue
             val vis = (0.35f + 0.65f * (0.5f + 0.5f * z)).coerceIn(0f, 1f)
-            val b = 0.35f + 0.65f * abs(sin((blink + (k * 7 + i) * 0.173f) * TW_PI))
+            val b = mixF(0.35f + 0.65f * abs(sin((blink + (k * 7 + i) * 0.173f) * TW_PI)), 0.80f, tc.steady)
             val col = when ((k * 3 + i) % 3) {
                 0 -> TwRed
                 1 -> TwGreen
@@ -1777,8 +1943,8 @@ private fun DrawScope.drawMicroLeds(tc: TowerCache, blink: Float) {
             }
             val x = tc.px[idx]
             val y = tc.py[idx]
-            drawCircle(col.copy(alpha = 0.22f * b * vis), 1.7f * u, Offset(x, y))
-            drawCircle(col.copy(alpha = (0.55f + 0.45f * b) * vis), 0.6f * u, Offset(x, y))
+            drawCircle(col.copy(alpha = (0.22f * b * vis * tc.lk).coerceIn(0f, 1f)), 1.7f * u, Offset(x, y))
+            drawCircle(col.copy(alpha = ((0.55f + 0.45f * b) * vis * tc.lk.coerceAtMost(1f)).coerceIn(0f, 1f)), 0.6f * u, Offset(x, y))
         }
     }
 }
@@ -1804,21 +1970,25 @@ private val AR_COL = arrayOf(Color(0xFF4FE8F5), Color(0xFFFFC857), Color(0xFFFF5
  * наружу; по конусу к основанию бегут волны. Антенны вращаются вместе с вышкой. [front] — только ближняя половина
  * (после фермы), иначе дальняя (до фермы).
  */
-private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Float, headAng: Float, front: Boolean, q: Float) {
+private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Float, front: Boolean, q: Float) {
     val u = tc.u
     val span = tc.ground - tc.topY
     val pulse = 0.5f + 0.5f * sin(blink * 2f * TW_PI)
     val rp = tc.tw * TW_SQRT2 + 3f * u
+    val n = tc.sN
     // реальный сигнал ведёт конусы: слабый — короче, уже и тусклее; хороший — длиннее, шире и с мятным свечением
     val qs = 0.62f + 0.38f * q
-    val spread = CONE_SPREAD * (0.70f + 0.30f * q)
+    val spread = CONE_SPREAD * (0.70f + 0.30f * q) * (if (n > 3) 0.62f else 1f)
     val rf = (tc.tw * 1.4f + tc.bw * 1.7f) * qs
     val mr = rf * 1.14f
     val side = if (front) 1f else 0.62f
-    for (k in 0..2) {
-        val ang = headAng + TW_PI / 6f + k * (2f * TW_PI / 3f)
+    val nk = (1f + 0.25f * tc.night) * tc.fFlick
+    for (k in 0 until n) {
+        // азимут сектора: вращается с вышкой, а при наведении обслуживающий сектор смотрит на телефон
+        val ang = antAng(tc, k)
         val c = cos(ang)
         if ((c >= 0f) != front) continue
+        val sv = if (k == tc.sServing) 1f else 0.74f
         val sn = sin(ang)
         val px = tc.tx + rp * sn * (1f + tc.pk * rp * c)
         val py = tc.topY + 8f * u + rp * c * TW_TILT
@@ -1849,17 +2019,17 @@ private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Flo
             q2x, q2y
         )
         path.close()
-        val a = ((0.42f + 0.30f * pulse + 0.35f * send) * (0.60f + 0.40f * q) * side).coerceIn(0f, 1f)
-        val mintA = (((q - 0.55f) / 0.45f).coerceIn(0f, 1f) * (0.50f + 0.30f * pulse + 0.25f * send) * side).coerceIn(0f, 1f)
+        val a = ((0.42f + 0.30f * pulse + 0.35f * send) * (0.60f + 0.40f * q) * side * sv * nk).coerceIn(0f, 1f)
+        val mintA = (((q - 0.55f) / 0.45f).coerceIn(0f, 1f) * (0.50f + 0.30f * pulse + 0.25f * send) * side * sv * nk).coerceIn(0f, 1f)
         translate(px, ay) {
-            drawPath(path, tc.coneBrush[k], alpha = a)
+            drawPath(path, tc.coneBrush[k % 3], alpha = a)
             if (mintA > 0.01f) drawPath(path, tc.coneMint, alpha = mintA)
         }
         // волны бегут от антенны к краю конуса
         for (j in 0..2) {
             val f = (blink + j / 3f) % 1f
             drawLine(
-                CONE_COL[k].copy(alpha = ((1f - f) * 0.75f * side).coerceIn(0f, 1f)),
+                CONE_COL[k % 3].copy(alpha = ((1f - f) * 0.75f * side * sv * tc.fFlick).coerceIn(0f, 1f)),
                 Offset(px + (lx - px) * f, ay + (ly - ay) * f),
                 Offset(px + (rx - px) * f, ay + (ry - ay) * f),
                 strokeWidth = 1.2f * u, cap = StrokeCap.Round
@@ -1875,8 +2045,15 @@ private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Flo
         drawRoundRect(
             Color(0xFFD3DAE3).copy(alpha = side), Offset(px - pw / 2f, py - ph / 2f), Size(pw, ph), CornerRadius(1f * u)
         )
+        val gl = tc.glint(px, py)
+        if (gl > 0.04f) {
+            drawRoundRect(
+                Color.White.copy(alpha = (0.65f * gl * side).coerceIn(0f, 1f)), Offset(px - pw / 2f, py - ph / 2f),
+                Size(pw, ph), CornerRadius(1f * u)
+            )
+        }
         drawLine(
-            CONE_COL[k].copy(alpha = (0.6f + 0.4f * pulse) * side),
+            CONE_COL[k % 3].copy(alpha = ((0.6f + 0.4f * pulse) * side * (if (k == tc.sServing) 1f else 0.7f) * tc.fFlick).coerceIn(0f, 1f)),
             Offset(px - pw / 2f, py - ph / 2f + 1.2f * u), Offset(px + pw / 2f, py - ph / 2f + 1.2f * u),
             strokeWidth = 1.1f * u, cap = StrokeCap.Round
         )
@@ -1891,6 +2068,7 @@ private fun DrawScope.drawSectorAntennas(tc: TowerCache, blink: Float, send: Flo
 private fun DrawScope.drawArmillary(tc: TowerCache, ms: Float, front: Boolean) {
     val u = tc.u
     val cyc = ms / SOTA_PERIOD_MS * (2f * TW_PI)
+    val rn = 1f + 0.6f * tc.night      // ночью кольца дымки ярче
     val cy = tc.topY - 21f * u
     val n1 = AR_SEG + 1
     for (r in 0..2) {
@@ -1920,8 +2098,8 @@ private fun DrawScope.drawArmillary(tc: TowerCache, ms: Float, front: Boolean) {
             val k = if (front) 0.55f + 0.45f * (z / rad).coerceIn(0f, 1f) else 0.32f
             val p1 = Offset(tc.arX[a], tc.arY[a])
             val p2 = Offset(tc.arX[a + 1], tc.arY[a + 1])
-            if (front) drawLine(col.copy(alpha = 0.16f * k), p1, p2, strokeWidth = 3.4f * u, cap = StrokeCap.Round)
-            drawLine(col.copy(alpha = 0.9f * k), p1, p2, strokeWidth = 1.1f * u, cap = StrokeCap.Round)
+            if (front) drawLine(col.copy(alpha = (0.16f * k * rn).coerceIn(0f, 1f)), p1, p2, strokeWidth = (3.4f + 1.2f * tc.night) * u, cap = StrokeCap.Round)
+            drawLine(col.copy(alpha = (0.9f * k * rn).coerceIn(0f, 1f)), p1, p2, strokeWidth = 1.1f * u, cap = StrokeCap.Round)
         }
         // бусина с хвостом
         for (j in 0..2) {
@@ -1935,7 +2113,7 @@ private fun DrawScope.drawArmillary(tc: TowerCache, ms: Float, front: Boolean) {
             val x2 = bx * cp + z1 * sp
             val o = Offset(tc.tx + x2 * (1f + tc.pk * z2), cy + y1 + z2 * TW_TILT)
             val f = 1f - j * 0.32f
-            drawCircle(col.copy(alpha = 0.28f * f), 4.6f * u * f, o)
+            drawCircle(col.copy(alpha = (0.28f * f * rn).coerceIn(0f, 1f)), 4.6f * u * f, o)
             drawCircle(Color.White.copy(alpha = 0.95f * f), 1.5f * u * f, o)
         }
     }
@@ -2063,6 +2241,8 @@ private fun DrawScope.drawShaftCables(tc: TowerCache) {
             strokeWidth = 1.3f * u, cap = StrokeCap.Round
         )
     }
+    // световые импульсы бегут вверх по фидерам к антеннам
+    drawShaftPulses(tc)
 }
 
 /** Вертикальная лестница: две рейки и перекладины (по три на пролёт). */
@@ -2142,8 +2322,11 @@ private fun DrawScope.drawShaft(tc: TowerCache) {
 //  Радиорелейный «барабан» (РРЛ): белый радом, цилиндрический кожух и металлическая задняя чаша
 // ============================================================================
 
-/** Лицевая сторона барабана: белый защитный кожух (радом). [sc] — сжатие эллипса от поворота. */
-private fun DrawScope.drawDishFace(tc: TowerCache, cx: Float, cy: Float, r: Float, sc: Float) {
+/**
+ * Лицевая сторона барабана: белый защитный кожух (радом). [sc] — сжатие эллипса от поворота. [scan] — угол
+ * радарной развёртки на лице (барабан «сканирует»), [flash] — вспышка при ответе телефона.
+ */
+private fun DrawScope.drawDishFace(tc: TowerCache, cx: Float, cy: Float, r: Float, sc: Float, flash: Float, scan: Float) {
     val c = Offset(cx, cy)
     scale(scaleX = sc, scaleY = 1f, pivot = c) {
         drawCircle(DishWhite, r, c)
@@ -2154,11 +2337,20 @@ private fun DrawScope.drawDishFace(tc: TowerCache, cx: Float, cy: Float, r: Floa
             Color.White.copy(alpha = 0.75f), 200f, 70f, false,
             Offset(cx - r * 0.8f, cy - r * 0.8f), Size(r * 1.6f, r * 1.6f), style = tc.hair
         )
+        // радарная развёртка: тонкий голубой луч по лицу
+        drawLine(
+            Color(0xFF3FA9E8).copy(alpha = 0.60f), c,
+            Offset(cx + r * 0.78f * cos(scan), cy + r * 0.78f * sin(scan)), strokeWidth = 0.8f * tc.u, cap = StrokeCap.Round
+        )
+        if (flash > 0.01f) {
+            drawCircle(DishFlash.copy(alpha = (0.50f * flash).coerceIn(0f, 1f)), r * 1.12f, c)
+            drawCircle(Color.White.copy(alpha = (0.85f * flash).coerceIn(0f, 1f)), r * (0.30f + 0.55f * (1f - flash)), c, style = tc.hair)
+        }
     }
 }
 
 /** Тыльная сторона барабана: металлическая чаша со ступицей и рёбрами жёсткости. */
-private fun DrawScope.drawDishBack(tc: TowerCache, cx: Float, cy: Float, r: Float, sc: Float) {
+private fun DrawScope.drawDishBack(tc: TowerCache, cx: Float, cy: Float, r: Float, sc: Float, flash: Float) {
     val u = tc.u
     val c = Offset(cx, cy)
     scale(scaleX = sc, scaleY = 1f, pivot = c) {
@@ -2174,14 +2366,18 @@ private fun DrawScope.drawDishBack(tc: TowerCache, cx: Float, cy: Float, r: Floa
             )
         }
         drawCircle(DishBowlHi, r * 0.20f, c)
+        if (flash > 0.01f) {
+            drawCircle(DishFlash.copy(alpha = (0.35f * flash).coerceIn(0f, 1f)), r * 1.08f, c)
+        }
     }
 }
 
 /**
  * Объёмный барабан на мачте: [ang] — азимут оси антенны (в плане), [y] — высота крепления, [arm] — вынос
  * лицевой стороны от оси, [r] — радиус, [depth] — глубина барабана. Ближний торец рисуется последним.
+ * [flash] — вспышка при ответе телефона, [scan] — угол радарной развёртки.
  */
-private fun DrawScope.drawDish(tc: TowerCache, ang: Float, y: Float, arm: Float, r: Float, depth: Float) {
+private fun DrawScope.drawDish(tc: TowerCache, ang: Float, y: Float, arm: Float, r: Float, depth: Float, flash: Float, scan: Float) {
     val u = tc.u
     val sa = sin(ang)
     val ca = cos(ang)
@@ -2202,13 +2398,16 @@ private fun DrawScope.drawDish(tc: TowerCache, ang: Float, y: Float, arm: Float,
     q.lineTo(bx, by + r)
     q.lineTo(fx, fy + r)
     q.close()
-    if (ca >= 0f) drawDishBack(tc, bx, by, r, sc) else drawDishFace(tc, fx, fy, r, sc)
+    if (ca >= 0f) drawDishBack(tc, bx, by, r, sc, flash) else drawDishFace(tc, fx, fy, r, sc, flash, scan)
     drawPath(q, DishShell)
     drawLine(
         Color.White.copy(alpha = 0.55f),
         Offset(fx, fy - r * 0.78f), Offset(bx, by - r * 0.78f), strokeWidth = 0.9f * u
     )
-    if (ca >= 0f) drawDishFace(tc, fx, fy, r, sc) else drawDishBack(tc, bx, by, r, sc)
+    // бегущий блик по цилиндрическому кожуху
+    val gs = tc.glint((fx + bx) * 0.5f, (fy + by) * 0.5f)
+    if (gs > 0.04f) drawPath(q, Color.White.copy(alpha = (0.55f * gs).coerceIn(0f, 1f)))
+    if (ca >= 0f) drawDishFace(tc, fx, fy, r, sc, flash, scan) else drawDishBack(tc, bx, by, r, sc, flash)
 }
 
 // ============================================================================
@@ -2227,11 +2426,17 @@ private fun DrawScope.drawRubyPair(tc: TowerCache, gc: SceneCache, x: Float, y: 
     for (s in 0..1) {
         val lx = x + (if (s == 0) -1.8f else 1.8f) * u
         val ly = y - 2.2f * u
-        val b = (if (s == 0) 0.35f + 0.65f * a2 else 0.35f + 0.65f * (1f - a2)) * vis
+        val b = (if (s == 0) 0.35f + 0.65f * a2 else 0.35f + 0.65f * (1f - a2)) * vis * (0.55f + 0.45f * tc.lk.coerceAtMost(1.5f))
         translate(lx, ly) {
-            drawCircle(gc.rubyGlow, 7f * u, Offset.Zero, alpha = (0.85f * b).coerceIn(0f, 1f))
+            // ночью заградительные огни крупнее и ярче
+            scale(1f + 0.55f * tc.night, Offset.Zero) {
+                drawCircle(gc.rubyGlow, 7f * u, Offset.Zero, alpha = (0.85f * b).coerceIn(0f, 1f))
+            }
         }
-        drawCircle(RubyLamp.copy(alpha = (0.55f + 0.45f * b).coerceIn(0f, 1f)), 1.5f * u, Offset(lx, ly))
+        if (tc.night > 0.05f) {
+            drawCircle(RubyLamp.copy(alpha = (0.20f * tc.night * b).coerceIn(0f, 1f)), 4.6f * u, Offset(lx, ly))
+        }
+        drawCircle(RubyLamp.copy(alpha = (0.55f + 0.45f * b).coerceIn(0f, 1f)), (1.5f + 0.4f * tc.night) * u, Offset(lx, ly))
         drawCircle(Color.White.copy(alpha = (0.7f * b).coerceIn(0f, 1f)), 0.55f * u, Offset(lx - 0.4f * u, ly - 0.4f * u))
     }
 }
@@ -2542,7 +2747,11 @@ private fun DrawScope.drawSota(
     rate: Float,
     flowAmt: Float,
     nb: NbState,
-    ho: Float
+    ho: Float,
+    fx: TowerFx,
+    live: TowerLive,
+    night: Float,
+    failP: Float
 ) {
     // t: 0..1 — импульс передачи, дальше (до 2) — пауза; волна и вспышка в паузе уже погасли
     val t = ms / SOTA_PULSE_MS
@@ -2559,6 +2768,14 @@ private fun DrawScope.drawSota(
     val glowC = lerp(lerp(WaveWeakGlow, WaveGoodGlow, q), Color(0xFFA77BFF), 0.38f * nar5)
     val coreC = lerp(lerp(WaveWeakCore, WaveGoodCore, q), Color(0xFFE6D6FF), 0.35f * nar5)
     val barColor = lerp(WaveWeakCore, WaveGoodGlow, q)
+
+    // ---- v7: ночное небо, данные соты и состояние сбоя сети — в кэш вышки (числа, без объектов) ----
+    drawNightBackdrop(fx, night, blink, tc.u)
+    tc.night = night
+    tc.fFlick = flickOf(failP)
+    tc.sN = live.sectors
+    tc.sServing = live.serving.coerceIn(0, live.sectors - 1)
+    tc.mimo = nar5
 
     // ---- геометрия ----
     val tx = tc.tx
@@ -2587,9 +2804,13 @@ private fun DrawScope.drawSota(
     val flowSpeed = 0.75f * rate * (0.45f + 0.55f * q)      // проходов луча в секунду
     fs.down = (fs.down + dtF * flowSpeed) % 1f
     fs.up = (fs.up + dtF * flowSpeed * 0.85f) % 1f
+    // импульсы по кабелям шахты: скорость задаёт тип сети и сила сигнала
+    fs.cable = (fs.cable + dtF * (0.30f + 0.95f * rate) * (0.55f + 0.45f * q)) % 1f
+    tc.cPh = fs.cable
+    tc.cAmt = flowAmt * (0.35f + 0.65f * q)
 
     // ---- перспективная радарная сетка земли под фундаментом (слабый сигнал — тусклее) ----
-    drawPath(gc.gridPath, gc.gridBrush, alpha = 0.55f + 0.45f * q, style = gc.stGrid)
+    drawPath(gc.gridPath, gc.gridBrush, alpha = ((0.55f + 0.45f * q) * (1f + 0.3f * night)).coerceIn(0f, 1f), style = gc.stGrid)
 
     // ---- земля под телефоном ----
     drawOval(
@@ -2628,7 +2849,7 @@ private fun DrawScope.drawSota(
     val rf = if (rm in 0.72f..1.25f) sin((rm - 0.72f) / 0.53f * pi) else 0f
     val send = (1f - t / 0.25f).coerceAtLeast(0f)
     drawGhostTowers(nb, w, h, u, blink, ho, glowC, target, pc.ringThin)
-    drawTower(tc, gc, ms, blink, color, send, rf, q)
+    drawTower(tc, gc, fx, ms, blink, color, send, rf, q, flowT)
 
     // ================= РАДИОВОЛНА =================
     val dx = target.x - emitter.x
@@ -2950,6 +3171,373 @@ private fun DrawScope.drawSignalScale(
             }
         }
     }
+}
+
+// ============================================================================
+//  v7: живая вышка — блики металла, тень и отражения, дымка, наведение антенн на телефон, 5G MIMO,
+//  импульсы по кабелям, огни от сигнала, разряды при слабом сигнале, ночной режим.
+//  Всё считается из чисел кадра; пути, кисти и массивы строятся один раз (Zero-GC).
+// ============================================================================
+
+private const val G_DX = 0.34f                  // направление бегущего блика (доли по x и y)
+private const val G_DY = 0.94f
+private const val REFL_K = 0.105f               // сжатие отражения в «стеклянном» полу
+private const val MIMO_N = 8                    // узких панелей massive MIMO вокруг верхушки
+private const val STAR_N = 18                   // звёзды ночного неба
+
+private val CABLE_PULSE = arrayOf(Color(0xFF4FE8F5), Color(0xFF00FF9D), Color(0xFFFFC857))
+private val SparkGlow = Color(0xFF9D7BFF)
+private val SparkCore = Color(0xFFEBE4FF)
+private val MimoViolet = Color(0xFFA77BFF)
+private val DishFlash = Color(0xFF00FF9D)
+private val NightInk = Color(0xFF02040C)
+
+/** Угловые позиции трёх болтов на узловой пластине (cos и sin). */
+private val BOLT_C = floatArrayOf(0f, -0.8660254f, 0.8660254f)
+private val BOLT_S = floatArrayOf(-1f, 0.5f, 0.5f)
+
+/** Данные соты и время суток для сцены: выставляются из Compose, читаются в кадре (ничего не создаётся). */
+private class TowerLive {
+    var sectors = 3        // число секторов вышки: 3 или 6
+    var serving = 0        // какой сектор обслуживает телефон
+}
+
+/** Кэш дополнительных эффектов вышки: пути, кисти, звёзды. Строится один раз на размер сцены. */
+private class TowerFx(w: Float, h: Float, tc: TowerCache) {
+    val shadowPath = Path()
+    val shadowBrush: Brush
+    val hazeTeal: Brush
+    val hazeMint: Brush
+    val nightBrush: Brush
+    val starX = FloatArray(STAR_N)
+    val starY = FloatArray(STAR_N)
+    val starP = FloatArray(STAR_N)
+
+    init {
+        val u = tc.u
+        val baseY = tc.ground + tc.pedH
+        // длинная мягкая тень вышки на земле: от основания влево (контейнер стоит справа)
+        val tipX = tc.tx - w * 0.21f
+        val tipY = baseY + 5f * u
+        shadowPath.moveTo(tc.tx - 8f * u, baseY - 1.5f * u)
+        shadowPath.lineTo(tipX, tipY - 1.2f * u)
+        shadowPath.lineTo(tipX - 3f * u, tipY + 0.6f * u)
+        shadowPath.lineTo(tc.tx + 8f * u, baseY + 3.5f * u)
+        shadowPath.close()
+        shadowBrush = Brush.linearGradient(
+            0f to Color.Black.copy(alpha = 0.42f),
+            0.55f to Color.Black.copy(alpha = 0.16f),
+            1f to Color.Transparent,
+            start = Offset(tc.tx, baseY), end = Offset(tipX, tipY)
+        )
+        // дымка у основания: круглая кисть радиуса 100 px, растягивается масштабом
+        hazeTeal = Brush.radialGradient(
+            0f to TwGroundGlow.copy(alpha = 0.55f),
+            0.6f to TwGroundGlow.copy(alpha = 0.18f),
+            1f to Color.Transparent,
+            center = Offset.Zero, radius = 100f
+        )
+        hazeMint = Brush.radialGradient(
+            0f to Color(0xFF9CFFE4).copy(alpha = 0.60f),
+            0.6f to Color(0xFF00E8A8).copy(alpha = 0.16f),
+            1f to Color.Transparent,
+            center = Offset.Zero, radius = 100f
+        )
+        // ночная вуаль: по краям сцены прозрачная, чтобы не было шва
+        nightBrush = Brush.verticalGradient(
+            0f to Color.Transparent,
+            0.16f to NightInk.copy(alpha = 0.75f),
+            0.84f to NightInk.copy(alpha = 0.75f),
+            1f to Color.Transparent,
+            startY = 0f, endY = h
+        )
+        for (i in 0 until STAR_N) {
+            starX[i] = w * hash01(i * 7 + 1)
+            starY[i] = h * 0.04f + h * 0.46f * hash01(i * 7 + 2)
+            starP[i] = hash01(i * 7 + 3) * 6.2831855f
+        }
+    }
+}
+
+/** Дешёвый детерминированный «случайный» 0..1 из целого. */
+private fun hash01(n: Int): Float {
+    var x = n * -1640531535
+    x = x xor (x ushr 15)
+    x *= 0x2C1B3C6D
+    x = x xor (x ushr 12)
+    x *= 0x297A2D39
+    x = x xor (x ushr 15)
+    return (x and 0xFFFFFF) / 16777216f
+}
+
+private fun mixF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+/**
+ * Степень «ночи» 0..1 по часам: ночь с 21:00 до 05:00, вечерний переход 18:00–21:00, утренний 05:00–07:00.
+ * Вызывается раз в минуту, не в кадре.
+ */
+private fun nightAmount(): Float {
+    val t = java.time.LocalTime.now()
+    val h = t.hour + t.minute / 60f
+    return when {
+        h >= 21f || h < 5f -> 1f
+        h >= 18f -> smooth01((h - 18f) / 3f)
+        h >= 5f && h < 7f -> 1f - smooth01((h - 5f) / 2f)
+        else -> 0f
+    }
+}
+
+/**
+ * Число секторов вышки. Android его не сообщает, поэтому оценка по номеру сектора в Cell ID (младший байт
+ * у LTE/5G): последняя цифра 4–6 — шестисекторная площадка, иначе три сектора.
+ */
+private fun sectorCountOf(s: CellSnapshot?): Int {
+    val cid = s?.cidNum ?: return 3
+    if (!(s.tech.startsWith("LTE") || s.tech.startsWith("5G"))) return 3
+    val d = (cid and 0xFFL).toInt() % 10
+    return if (d in 4..6) 6 else 3
+}
+
+/** Обслуживающий сектор по PCI: у площадки из 3 (или 6) секторов PCI mod 3 (mod 6) различает сектора. */
+private fun servingSectorOf(s: CellSnapshot?, sectors: Int): Int {
+    val pci = s?.pci?.toIntOrNull() ?: return 0
+    return pci % sectors
+}
+
+/**
+ * Огибающая «наведения» антенн на телефон по циклу 6 с: 1 — секторы развёрнуты на телефон (передача и приём),
+ * после приёма плавно отпускают и вращаются вместе с вышкой, к концу цикла снова наводятся. Значения на
+ * концах цикла равны — петля без рывка.
+ */
+private fun steerEnv(ms: Float): Float = when {
+    ms < 2300f -> 1f
+    ms < 3400f -> 1f - smooth01((ms - 2300f) / 1100f)
+    ms < 5200f -> 0f
+    else -> smooth01((ms - 5200f) / 800f)
+}
+
+/** Азимут сектора [k] из [n]: базовое положение + вращение вышки (ослабляется при наведении) + доворот на телефон. */
+private fun antAng(tc: TowerCache, k: Int): Float =
+    TW_PI / 6f + k * (2f * TW_PI / tc.sN) + (1f - tc.sW) * tc.sS + tc.sW * tc.sLock
+
+/** Небольшой поворот барабана РРЛ «посмотреть по сторонам»: у каждого своя отмашка раз за цикл. */
+private fun dishScan(m: Int, ms: Float): Float {
+    val p = (ms / SOTA_PERIOD_MS + m * 0.173f) % 1f
+    val a = smooth01((p - 0.08f) / 0.14f) * (1f - smooth01((p - 0.30f) / 0.14f))
+    return a * 0.55f * (if ((m and 1) == 0) 1f else -1f)
+}
+
+/** Ночное небо: тёмная вуаль и мерцающие звёзды (только при заметной ночи). */
+private fun DrawScope.drawNightBackdrop(fx: TowerFx, night: Float, blink: Float, u: Float) {
+    if (night < 0.02f) return
+    drawRect(fx.nightBrush, alpha = 0.62f * night)
+    for (i in 0 until STAR_N) {
+        val tw = 0.45f + 0.55f * (0.5f + 0.5f * sin(blink * 6.2831855f * (1f + (i % 3)) + fx.starP[i]))
+        val r = (0.55f + 0.5f * hash01(i * 7 + 4)) * u
+        drawCircle(Color.White.copy(alpha = 0.55f * tw * night), r, Offset(fx.starX[i], fx.starY[i]))
+    }
+}
+
+/**
+ * Низкий светящийся туман у фундамента: три дрейфующих пятна. При хорошем сигнале плотнее и мятнее,
+ * ночью ярче. [front] — только ближнее пятно (после постамента), иначе два дальних.
+ */
+private fun DrawScope.drawBaseHaze(tc: TowerCache, fx: TowerFx, ms: Float, q: Float, front: Boolean) {
+    val u = tc.u
+    val baseY = tc.ground + tc.pedH
+    val cyc = ms / SOTA_PERIOD_MS * 6.2831855f
+    val dens = (0.10f + 0.26f * q) * (1f + 0.85f * tc.night)
+    val j0 = if (front) 2 else 0
+    val j1 = if (front) 2 else 1
+    for (j in j0..j1) {
+        val dx = sin(cyc * (1 + (j and 1)) + j * 2.1f) * tc.pedHalf * (0.9f + 0.25f * j)
+        val rx = tc.pedHalf * (2.1f + 0.45f * j)
+        val ry = rx * 0.17f
+        val cy = baseY + (if (front) 2.5f * u else -0.5f * u) + cos(cyc + j * 1.3f) * 1.6f * u
+        val a = (dens * (if (front) 0.75f else 1f)).coerceIn(0f, 1f)
+        translate(tc.tx + dx, cy) {
+            scale(rx / 100f, ry / 100f, Offset.Zero) {
+                drawCircle(fx.hazeTeal, 100f, Offset.Zero, alpha = a)
+                if (q > 0.45f) drawCircle(fx.hazeMint, 100f, Offset.Zero, alpha = a * (q - 0.45f) / 0.55f * 0.8f)
+            }
+        }
+    }
+}
+
+/** Длинная мягкая тень вышки на земле и отражения маяка и барабанов в «стеклянном» полу сцены. */
+private fun DrawScope.drawFloorFx(
+    tc: TowerCache, fx: TowerFx, ms: Float, headAng: Float, beaconA: Float, flashM: Int, rf: Float
+) {
+    val u = tc.u
+    val baseY = tc.ground + tc.pedH
+    drawPath(fx.shadowPath, fx.shadowBrush, alpha = 0.9f - 0.35f * tc.night)
+    // отражение маяка: вытянутое пятно и тонкий след от основания
+    val hb = baseY - tc.beacon.y
+    val yb = (baseY + hb * REFL_K).coerceAtMost(size.height - 4f * u)
+    drawLine(
+        TwBeaconBlue.copy(alpha = 0.10f * beaconA), Offset(tc.tx, baseY + 2f * u), Offset(tc.tx, yb),
+        strokeWidth = 1.4f * u, cap = StrokeCap.Round
+    )
+    translate(tc.tx, yb) {
+        scale(0.55f, 0.30f, Offset.Zero) {
+            drawCircle(tc.beaconGlow, 28f * u, Offset.Zero, alpha = (0.55f * beaconA).coerceIn(0f, 1f))
+        }
+    }
+    // отражения барабанов: маленькие светлые овалы, сдвинутые по азимуту вместе с вращением
+    val deckTop = tc.topY - 3f * u
+    for (m in 0..5) {
+        val ang = headAng + m * (TW_PI / 3f) + dishScan(m, ms)
+        val even = (m and 1) == 0
+        val arm = if (even) 13.5f * u else 12.5f * u
+        val hd = baseY - (deckTop - (if (even) 10f * u else 26f * u))
+        val x = tc.tx + arm * sin(ang)
+        val y = (baseY + hd * REFL_K).coerceAtMost(size.height - 3f * u)
+        val vis = 0.10f + 0.07f * (0.5f + 0.5f * cos(ang))
+        val a = if (m == flashM) (vis + 0.45f * rf).coerceAtMost(0.8f) else vis
+        val col = if (m == flashM && rf > 0.05f) DishFlash else DishWhite
+        drawOval(col.copy(alpha = a), Offset(x - 3.4f * u, y - 0.9f * u), Size(6.8f * u, 1.8f * u))
+    }
+}
+
+/**
+ * 5G: поясок из узких панелей massive MIMO вокруг верхушки под секторными антеннами. Появляется плавно ([amt] 0..1,
+ * растёт в высоту и проявляется), вращается с вышкой, ячейки панелей бегут «электронным лучом».
+ */
+private fun DrawScope.drawMimo(tc: TowerCache, headAng: Float, blink: Float, amt: Float, front: Boolean, send: Float) {
+    if (amt < 0.02f) return
+    val u = tc.u
+    val yc = tc.topY + 24f * u
+    val f = (yc - tc.topY) / (tc.ground - tc.topY)
+    val r = (tc.tw + (tc.bw - tc.tw) * f) * TW_SQRT2 + 3.6f * u
+    val hP = 12f * u * (0.35f + 0.65f * amt)
+    val side = if (front) 1f else 0.55f
+    for (j in 0 until MIMO_N) {
+        val a = headAng + TW_PI / MIMO_N + j * (2f * TW_PI / MIMO_N)
+        val c = cos(a)
+        if ((c >= 0f) != front) continue
+        val x = tc.tx + r * sin(a) * (1f + tc.pk * r * c)
+        val y = yc + r * c * TW_TILT
+        val pw = 0.9f * u + 2.3f * u * abs(c)
+        val al = (amt * side * tc.fFlick).coerceIn(0f, 1f)
+        drawRoundRect(
+            Color(0xFF232A33).copy(alpha = al), Offset(x - pw / 2f - 0.5f * u, y - hP / 2f - 0.5f * u),
+            Size(pw + 1f * u, hP + 1f * u), CornerRadius(1f * u)
+        )
+        drawRoundRect(
+            Color(0xFFC9D4E0).copy(alpha = al), Offset(x - pw / 2f, y - hP / 2f), Size(pw, hP), CornerRadius(0.8f * u)
+        )
+        for (n in 0..3) {
+            val run = 0.5f + 0.5f * sin(blink * 12.566371f - n * 0.95f + j * 0.7f)
+            val lit = (0.25f + 0.75f * run * run + 0.6f * send).coerceIn(0f, 1f)
+            drawRect(
+                MimoViolet.copy(alpha = (0.35f + 0.65f * lit) * al),
+                Offset(x - pw * 0.30f, y - hP / 2f + hP * (0.08f + 0.23f * n)),
+                Size(pw * 0.60f, hP * 0.15f)
+            )
+        }
+        drawLine(
+            Color.White.copy(alpha = 0.45f * al), Offset(x - pw / 2f + 0.3f * u, y - hP / 2f + 0.5f * u),
+            Offset(x - pw / 2f + 0.3f * u, y + hP / 2f - 0.5f * u), strokeWidth = 0.5f * u
+        )
+    }
+}
+
+/** Световые импульсы по фидерам внутри шахты: бегут вверх к антеннам, скорость задаёт тип сети и сигнал. */
+private fun DrawScope.drawShaftPulses(tc: TowerCache) {
+    if (tc.cAmt < 0.02f) return
+    val u = tc.u
+    val nSeg = (TW_N - 1).toFloat()
+    for (c in 2..4) {
+        val col = CABLE_PULSE[c - 2]
+        for (p in 0..1) {
+            val ph = (tc.cPh + p * 0.5f + (c - 2) * 0.27f) % 1f
+            val k = if (p == 0) 1f else tc.cAmt
+            val env = sin(ph * TW_PI)
+            for (t in 0..2) {
+                val pos = ((1f - ph) * nSeg + t * 0.34f).coerceIn(0f, nSeg)
+                val seg = pos.toInt().coerceIn(0, TW_N - 2)
+                val fr = pos - seg
+                val i0 = c * TW_N + seg
+                val x = tc.shX[i0] + (tc.shX[i0 + 1] - tc.shX[i0]) * fr
+                val y = tc.shY[i0] + (tc.shY[i0 + 1] - tc.shY[i0]) * fr
+                val zn = tc.shZ[i0]
+                val vis = (0.65f + 0.9f * zn).coerceIn(0.35f, 1f)
+                val e = env * (1f - t * 0.33f) * k * tc.cAmt * vis * tc.fFlick
+                if (t == 0) {
+                    drawCircle(col.copy(alpha = (0.32f * e).coerceIn(0f, 1f)), 3.6f * u, Offset(x, y))
+                    drawCircle(Color.White.copy(alpha = (0.85f * e).coerceIn(0f, 1f)), 1.0f * u, Offset(x, y))
+                } else {
+                    drawCircle(col.copy(alpha = (0.45f * e).coerceIn(0f, 1f)), (1.5f - 0.35f * t) * u, Offset(x, y))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Грозовое состояние: при очень слабом сигнале вокруг верхушки изредка проскакивают короткие разряды
+ * (ломаная между двумя точками вокруг оголовка). Чем слабее сигнал, тем чаще.
+ */
+private fun DrawScope.drawSparks(tc: TowerCache, flowT: Float, q: Float) {
+    val weak = ((0.34f - q) / 0.34f).coerceIn(0f, 1f)
+    if (weak < 0.02f) return
+    val slotF = flowT / 0.22f
+    val slot = slotF.toInt()
+    val ph = slotF - slot
+    if (ph > 0.55f) return
+    if (hash01(slot * 3 + 1) > 0.06f + 0.30f * weak) return
+    val u = tc.u
+    val cx = tc.tx
+    val cy = tc.topY - 21f * u
+    val rr = (20f + 12f * hash01(slot * 3 + 2)) * u
+    val dir = if (hash01(slot * 3 + 3) > 0.5f) 1f else -1f
+    val a0 = hash01(slot * 5 + 4) * 6.2831855f
+    val a1 = a0 + dir * (0.7f + 0.9f * hash01(slot * 5 + 5))
+    val fade = (1f - ph / 0.55f) * (if (ph in 0.20f..0.30f) 0.35f else 1f)
+    val sx0 = cx + rr * cos(a0)
+    val sy0 = cy + rr * sin(a0) * 0.8f
+    val ex = cx + rr * cos(a1)
+    val ey = cy + rr * sin(a1) * 0.8f
+    val nx = -(ey - sy0)
+    val ny = ex - sx0
+    val nl = sqrt(nx * nx + ny * ny).coerceAtLeast(1f)
+    var px = sx0
+    var py = sy0
+    for (s in 1..4) {
+        val f = s / 4f
+        val jit = if (s == 4) 0f else (hash01(slot * 17 + s) - 0.5f) * 9f * u
+        val qx = sx0 + (ex - sx0) * f + nx / nl * jit
+        val qy = sy0 + (ey - sy0) * f + ny / nl * jit
+        drawLine(SparkGlow.copy(alpha = 0.35f * fade), Offset(px, py), Offset(qx, qy), strokeWidth = 3.6f * u, cap = StrokeCap.Round)
+        drawLine(SparkCore.copy(alpha = 0.95f * fade), Offset(px, py), Offset(qx, qy), strokeWidth = 1.0f * u, cap = StrokeCap.Round)
+        px = qx
+        py = qy
+    }
+    drawCircle(SparkGlow.copy(alpha = 0.40f * fade), 4.5f * u, Offset(ex, ey))
+    drawCircle(Color.White.copy(alpha = 0.8f * fade), 1.2f * u, Offset(ex, ey))
+}
+
+/** «Моргание» вышки при сбое сети: [fa] идёт 0 → 1; сначала тёмный провал, потом частые вспышки и плавный возврат. */
+private fun flickOf(fa: Float): Float {
+    if (fa >= 1f) return 1f
+    val sq = if (sin(fa * 58f) > 0.1f) 1f else 0.08f
+    return mixF(sq, 1f, smooth01((fa - 0.78f) / 0.22f))
+}
+
+/** Объёмный узел фермы: тень, выпуклая пластина с бликом и три болта (тёмное кольцо + светлая шляпка). */
+private fun DrawScope.drawNode(tc: TowerCache, x: Float, y: Float, sc: Float, ll: Float, vis: Float, gl: Float) {
+    val u = tc.u
+    val r = 3.1f * u * sc
+    drawCircle(TwBronzeDeep.copy(alpha = 0.90f * vis), r + 0.5f * u, Offset(x + 0.3f * u, y + 0.5f * u))
+    drawCircle(lerp(TwBronze, TwGoldHi, ll).copy(alpha = vis), r, Offset(x, y))
+    drawCircle(lerp(TwGold, TwGoldPale, ll).copy(alpha = 0.85f * vis), r * 0.62f, Offset(x - 0.35f * u, y - 0.4f * u))
+    for (b in 0..2) {
+        val bx = x + BOLT_C[b] * r * 0.62f
+        val by = y + BOLT_S[b] * r * 0.62f
+        drawCircle(TwBronzeDeep.copy(alpha = 0.90f * vis), 0.74f * u * sc, Offset(bx, by + 0.15f * u))
+        drawCircle(TwGoldHi.copy(alpha = vis), 0.48f * u * sc, Offset(bx - 0.08f * u, by - 0.1f * u))
+    }
+    if (gl > 0.04f) drawCircle(Color.White.copy(alpha = (0.75f * gl * vis).coerceIn(0f, 1f)), r * 0.9f, Offset(x, y))
 }
 
 /** Небольшой помощник: подмешивает цвет неона в белый core волны (чтобы край не был «стерильно белым»). */
