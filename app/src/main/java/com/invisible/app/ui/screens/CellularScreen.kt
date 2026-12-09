@@ -1179,6 +1179,7 @@ private fun SotaScene(
     SideEffect {
         live.sectors = sectors
         live.serving = serving
+        live.opColor = operatorColor(operator, color)
     }
     // сбой сети: короткое «моргание» всей вышки (0 → 1, 1 = покой)
     val failAnim = remember { Animatable(1f) }
@@ -1697,6 +1698,40 @@ private val TwCable = Color(0xFF14100A)
 private val TwRed = Color(0xFFFF5252)
 private val TwGreen = Color(0xFF00FF9D)
 
+/** Цвет вышки по силе сигнала (0..1): красный → оранжевый → жёлтый → зелёный → бирюзовый. */
+private fun signalNeon(q: Float): Color {
+    val x = q.coerceIn(0f, 1f)
+    return when {
+        x < 0.35f -> lerp(Color(0xFFFF3D5A), Color(0xFFFF9F1C), x / 0.35f)
+        x < 0.60f -> lerp(Color(0xFFFF9F1C), Color(0xFFFFE14D), (x - 0.35f) / 0.25f)
+        x < 0.80f -> lerp(Color(0xFFFFE14D), Color(0xFF3DFF9A), (x - 0.60f) / 0.20f)
+        else -> lerp(Color(0xFF3DFF9A), Color(0xFF19F0D0), (x - 0.80f) / 0.20f)
+    }
+}
+
+/** Фирменный цвет оператора связи по названию сети; если оператор не знаком — запасной цвет [fallback]. */
+private fun operatorColor(name: String, fallback: Color): Color {
+    val n = name.lowercase()
+    return when {
+        n.isBlank() -> fallback
+        "kyivstar" in n || "київстар" in n || "киевстар" in n -> Color(0xFF2E9BFF)
+        "vodafone" in n || "водафон" in n -> Color(0xFFFF2D3D)
+        "lifecell" in n || "лайфселл" in n -> Color(0xFFFFD21F)
+        "t-mobile" in n || "telekom" in n -> Color(0xFFE20074)
+        "orange" in n -> Color(0xFFFF7900)
+        "mts" in n || "мтс" in n -> Color(0xFFE30611)
+        "beeline" in n || "билайн" in n -> Color(0xFFFFD100)
+        "megafon" in n || "мегафон" in n -> Color(0xFF00B956)
+        "verizon" in n -> Color(0xFFCD040B)
+        "at&t" in n -> Color(0xFF00A8E0)
+        else -> fallback
+    }
+}
+
+/** Тёмный матовый металл вышки с лёгким оттенком цвета оператора; [ll] — освещённость 0..1. */
+private fun bodyTone(tc: TowerCache, ll: Float): Color =
+    lerp(lerp(TwBronzeDark, TwBronze, (0.15f + 0.55f * ll).coerceIn(0f, 1f)), tc.opc, 0.34f)
+
 private const val TW_N = 8                 // отметки по высоте: верх фермы, 6 ярусов, низ
 private const val TW_TILT = 0.22f          // наклон камеры: ближние точки смещаются вниз
 private const val TW_PI = 3.1415927f
@@ -1788,6 +1823,9 @@ private class TowerCache(
     var steady = 0f         // ровность огней (хороший сигнал горит ровнее)
     var ledDecay = 5f       // скорость затухания вспышки огня (слабый сигнал — вспышка короче)
     var night = 0f          // 0..1 — ночной режим
+    var neon = Color.White  // неон каркаса: цвет по силе сигнала
+    var opc = Color.White   // цвет оператора (оттенок металла)
+    var neonA = 1f          // яркость неона с мягкой пульсацией
     var fFlick = 1f         // 1 — норма, меньше — «моргание» вышки при сбое сети
     var cPh = 0f            // фаза импульсов по кабелям шахты
     var cAmt = 0f           // видимость импульсов по кабелям
@@ -1919,14 +1957,14 @@ private fun DrawScope.drawFaceSeg(tc: TowerCache, k: Int, i: Int, front: Boolean
         val vis = 0.55f + 0.45f * z
         drawPath(q, TwSteelFill.copy(alpha = 0.05f + 0.10f * vis))
         drawLine(
-            color = lerp(TwBronze, TwGold, lit).copy(alpha = 0.85f * vis),
+            color = bodyTone(tc, lit).copy(alpha = 0.90f * vis),
             start = pa1, end = pb2, strokeWidth = 1.9f * u
         )
         drawLine(
-            color = lerp(TwBronzeDark, TwBronze, lit).copy(alpha = 0.90f * vis),
+            color = bodyTone(tc, lit * 0.6f).copy(alpha = 0.90f * vis),
             start = pa2, end = pb1, strokeWidth = 1.9f * u
         )
-        val tie = lerp(TwGold, TwGoldHi, lit).copy(alpha = 0.90f * vis)
+        val tie = tc.neon.copy(alpha = (0.88f * tc.neonA * tc.fFlick * vis).coerceIn(0f, 1f))
         drawLine(color = tie, start = pa1, end = pa2, strokeWidth = 2.6f * u)
         if (i == TW_N - 2) {
             drawLine(color = tie, start = pb1, end = pb2, strokeWidth = 3.0f * u)
@@ -1945,11 +1983,11 @@ private fun DrawScope.drawFaceSeg(tc: TowerCache, k: Int, i: Int, front: Boolean
     } else {
         val a = 0.45f - 0.25f * z
         drawPath(q, TwBronzeDeep.copy(alpha = 0.10f))
-        drawLine(color = TwBronzeDark.copy(alpha = a), start = pa1, end = pb2, strokeWidth = 1.5f * u)
+        drawLine(color = lerp(TwBronzeDark, tc.opc, 0.30f).copy(alpha = a), start = pa1, end = pb2, strokeWidth = 1.5f * u)
         drawLine(color = TwBronzeDeep.copy(alpha = a), start = pa2, end = pb1, strokeWidth = 1.5f * u)
-        drawLine(color = TwBronzeDark.copy(alpha = a + 0.1f), start = pa1, end = pa2, strokeWidth = 2.0f * u)
+        drawLine(color = tc.neon.copy(alpha = ((0.40f + 0.10f * a) * tc.neonA * tc.fFlick).coerceIn(0f, 1f)), start = pa1, end = pa2, strokeWidth = 2.0f * u)
         if (i == TW_N - 2) {
-            drawLine(color = TwBronzeDark.copy(alpha = a + 0.1f), start = pb1, end = pb2, strokeWidth = 2.2f * u)
+            drawLine(color = tc.neon.copy(alpha = ((0.40f + 0.10f * a) * tc.neonA * tc.fFlick).coerceIn(0f, 1f)), start = pb1, end = pb2, strokeWidth = 2.2f * u)
         }
     }
 }
@@ -1975,11 +2013,22 @@ private fun DrawScope.drawLegSeg(tc: TowerCache, k: Int, i: Int, front: Boolean)
             strokeWidth = 7.6f * u * wm, cap = StrokeCap.Round
         )
         drawLine(
-            color = lerp(TwBronze, TwGoldHi, ll).copy(alpha = vis), start = p1, end = p2,
+            color = bodyTone(tc, ll).copy(alpha = vis), start = p1, end = p2,
             strokeWidth = 5.0f * u * wm, cap = StrokeCap.Round
         )
+        // неоновая жила вдоль опоры: мягкий ореол и яркая сердцевина, цвет — по силе сигнала
+        val na = (tc.neonA * tc.fFlick * vis).coerceIn(0f, 1.2f)
         drawLine(
-            color = TwGoldPale.copy(alpha = (0.25f + 0.55f * ll) * vis),
+            color = tc.neon.copy(alpha = (0.20f * na).coerceIn(0f, 1f)), start = p1, end = p2,
+            strokeWidth = 7.4f * u * wm, cap = StrokeCap.Round, blendMode = BlendMode.Plus
+        )
+        drawLine(
+            color = tc.neon.copy(alpha = (0.90f * na).coerceIn(0f, 1f)),
+            start = Offset(p1.x + 0.8f * u, p1.y), end = Offset(p2.x + 0.8f * u, p2.y),
+            strokeWidth = 1.5f * u * wm, cap = StrokeCap.Round
+        )
+        drawLine(
+            color = TwGoldPale.copy(alpha = (0.12f + 0.30f * ll) * vis),
             start = Offset(p1.x - 0.9f * u, p1.y), end = Offset(p2.x - 0.9f * u, p2.y),
             strokeWidth = 1.8f * u * wm
         )
@@ -2022,10 +2071,10 @@ private fun DrawScope.drawLegSeg(tc: TowerCache, k: Int, i: Int, front: Boolean)
             strokeWidth = 5.9f * u, cap = StrokeCap.Round
         )
         drawLine(
-            color = TwBronzeDark.copy(alpha = 0.95f * vis), start = p1, end = p2,
+            color = lerp(TwBronzeDark, tc.opc, 0.30f).copy(alpha = 0.95f * vis), start = p1, end = p2,
             strokeWidth = 3.8f * u, cap = StrokeCap.Round
         )
-        drawLine(color = TwBronze.copy(alpha = 0.35f * vis), start = p1, end = p2, strokeWidth = 1.3f * u)
+        drawLine(color = tc.neon.copy(alpha = (0.45f * tc.neonA * tc.fFlick * vis).coerceIn(0f, 1f)), start = p1, end = p2, strokeWidth = 1.2f * u)
         drawCircle(TwBronzeDeep.copy(alpha = 0.7f * vis), 3.0f * u, p1)
     }
 }
@@ -2420,7 +2469,7 @@ private fun DrawScope.drawTower(
     val beacon = tc.beacon
     val mastBase = Offset(tx, deckTop)
     drawLine(color = TwBronzeDeep, start = mastBase, end = beacon, strokeWidth = 4.4f * u, cap = StrokeCap.Round)
-    drawLine(color = TwGold, start = mastBase, end = beacon, strokeWidth = 3.0f * u, cap = StrokeCap.Round)
+    drawLine(color = lerp(TwGold, tc.opc, 0.30f), start = mastBase, end = beacon, strokeWidth = 3.0f * u, cap = StrokeCap.Round)
     drawLine(
         color = TwGoldPale.copy(alpha = 0.6f),
         start = Offset(tx - 0.7f * u, deckTop), end = Offset(tx - 0.7f * u, beacon.y),
@@ -3347,6 +3396,9 @@ private fun DrawScope.drawSota(
     tc.sN = live.sectors
     tc.sServing = live.serving.coerceIn(0, live.sectors - 1)
     tc.mimo = nar5
+    tc.neon = signalNeon(q)
+    tc.opc = live.opColor
+    tc.neonA = (0.72f + 0.28f * (0.5f + 0.5f * sin(blink * 2f * TW_PI))) * (1f + 0.3f * night)
 
     // ---- геометрия ----
     val tx = tc.tx
@@ -3776,6 +3828,7 @@ private val BOLT_S = floatArrayOf(-1f, 0.5f, 0.5f)
 private class TowerLive {
     var sectors = 3        // число секторов вышки: 3 или 6
     var serving = 0        // какой сектор обслуживает телефон
+    var opColor = Color.White // цвет оператора
 }
 
 /** Кэш дополнительных эффектов вышки: пути, кисти, звёзды. Строится один раз на размер сцены. */
@@ -4204,8 +4257,8 @@ private fun DrawScope.drawNode(tc: TowerCache, x: Float, y: Float, sc: Float, ll
     val u = tc.u
     val r = 4.2f * u * sc
     drawCircle(TwBronzeDeep.copy(alpha = 0.90f * vis), r + 0.5f * u, Offset(x + 0.3f * u, y + 0.5f * u))
-    drawCircle(lerp(TwBronze, TwGoldHi, ll).copy(alpha = vis), r, Offset(x, y))
-    drawCircle(lerp(TwGold, TwGoldPale, ll).copy(alpha = 0.85f * vis), r * 0.62f, Offset(x - 0.35f * u, y - 0.4f * u))
+    drawCircle(bodyTone(tc, ll).copy(alpha = vis), r, Offset(x, y))
+    drawCircle(lerp(lerp(TwBronze, TwGold, ll), tc.opc, 0.22f).copy(alpha = 0.85f * vis), r * 0.62f, Offset(x - 0.35f * u, y - 0.4f * u))
     for (b in 0..2) {
         val bx = x + BOLT_C[b] * r * 0.62f
         val by = y + BOLT_S[b] * r * 0.62f

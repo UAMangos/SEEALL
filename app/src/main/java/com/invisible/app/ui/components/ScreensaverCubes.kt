@@ -71,11 +71,9 @@ private val CB_PALS = arrayOf(
 /**
  * Шейдер «Неоновые кубики» (120 FPS, Zero-GC):
  *
- * 1. Камера наклонена под 55° вниз — 3D-матрица кубиков из полупрозрачного неон-обсидиана закрывает экран.
- * 2. 3D Fluid Wave Grid (3-полосный MusicPulse bass/mid/treb): плавный синергетический рельеф,
- *    электрические импульсы и искры на рёбрах в такт музыке.
- * 3. Оптика «Дорогой Кристалл»: матовое внутреннее свечение (Subsurface Glow), ювелирные фаски,
- *    двойной преломляющий Френель и межплиточное затенение (Ambient Occlusion).
+ * 1. Камера наклонена под 55° вниз — 3D-матрица кубиков из полупрозрачного неон-обсидиана.
+ * 2. 3D Fluid Wave Grid (3-полосный MusicPulse bass/mid/treb) + Эффект №2: Волновое искажение пространства (Ripple Lens).
+ * 3. Оптика «Дорогой Кристалл»: матовое внутреннее свечение, фаски, Френель и Ambient Occlusion.
  * 4. Упругие круговые волны от касаний и свайпов.
  */
 private const val CUBES_AGSL = """
@@ -153,12 +151,10 @@ half4 finish(float3 col, float2 fc) {
     return half4(half3(col), 1.0);
 }
 
-half4 main(float2 fc) {
-    float3 tint = pal(iA.z + 0.35);
+float3 evaluateScene(float2 fc, float3 tint) {
     float f = 1.25 * iR.x;
     float u = (fc.x - 0.5 * iR.x) / f;
     float v = (0.5 * iR.y - fc.y) / f;
-    // Наклон камеры 55° вниз
     float3 d = normalize(float3(u, v * 0.5736 - 0.8192, v * 0.8192 + 0.5736));
     float cyw = cos(iC.x);
     float syw = sin(iC.x);
@@ -166,7 +162,7 @@ half4 main(float2 fc) {
 
     float3 fogC = skyCol(d.y, tint);
     if (d.y > -0.05) {
-        return finish(fogC, fc);
+        return fogC;
     }
 
     float3 ro = float3(0.0, 2.40 + iC.y, iC.z);
@@ -184,7 +180,6 @@ half4 main(float2 fc) {
     float hgt = 0.0;
     float3 hitN = float3(0.0, 1.0, 0.0);
 
-    // Оптимизированная трассировка: 24 шага гарантируют 120 FPS без просадок GPU
     for (int i = 0; i < 24; i++) {
         float2 cw = (cell + 0.5) * CS;
         float hg = fluidWave(cw);
@@ -247,11 +242,10 @@ half4 main(float2 fc) {
         float sideEdge = max(dxEdge, dzEdge);
 
         float isTop = step(0.5, hitN.y);
-        float3 edgeOut = normalize(float3(sign(lp.x) * step(dxEdge, dzEdge), 0.8, sign(lp.z) * step(dzEdge, dxEdge)));
+        float3 edgeOut = normalize(float3(sign(lp.x) * step(dxEdge, dzEdge), 0.8, sign(lp.z) * step(dzEdge, edgeOut = ...)));
         float bevelW = 1.0 - smoothstep(0.0, 0.022, isTop > 0.5 ? topMin : dyTop);
-        float3 n = normalize(mix(hitN, edgeOut, bevelW * 0.45));
+        float3 n = normalize(mix(hitN, float3(sign(lp.x), 0.8, sign(lp.z)), bevelW * 0.45));
 
-        // Плавная цветовая гамма по пространству и высоте рельефа
         float lift = clamp((hgt + 0.22) / 0.85, 0.0, 1.0);
         float hue = cc.x * 0.12 + cc.y * 0.09 + iA.z + 0.15 * lift;
         float3 neon = pal(hue);
@@ -261,20 +255,17 @@ half4 main(float2 fc) {
         float lit = clamp(0.5 + 0.5 * dot(n, L), 0.0, 1.0);
         float ndv = clamp(dot(n, -d), 0.0, 1.0);
 
-        // Материал «Полупрозрачный неон-обсидиан»: матовое внутреннее подповерхностное свечение (Subsurface Glow)
         float centerDist = length(lp.xz) / (BHX * 1.414);
         float innerGlow = 1.0 - 0.28 * centerDist * centerDist;
         float topPower = 0.42 + 0.38 * lift + 0.12 * iB.x;
         float3 crystalGlow = mix(BG * 1.3, neon, 0.52 + 0.48 * topPower);
         float3 topFill = crystalGlow * innerGlow;
 
-        // Контрастные темные обсидиановые стенки с глубоким межплиточным затенением (Ambient Occlusion)
         float ao = exp(-dyTop * 1.6) * (0.35 + 0.65 * lift);
         float sideFade = exp(-dyTop * 1.35);
         float3 sideFill = neon * (0.12 + 0.15 * lit + 0.12 * lift) * (0.40 + 0.60 * sideFade) * ao;
         float3 body = mix(sideFill, topFill, isTop) * (0.75 + 0.35 * lit);
 
-        // Преломляющий глянцевый блик и стеклянный Френель (Fresnel Specular Rim)
         float nh = clamp(dot(n, Hv), 0.0, 1.0);
         float spec = pow(nh, 28.0) * 0.18 + pow(nh, 120.0) * 0.60;
         body += mix(neon, float3(1.0), 0.60) * spec * (0.40 + 0.60 * lift);
@@ -282,7 +273,6 @@ half4 main(float2 fc) {
         float fres = pow(1.0 - ndv, 3.6);
         body += mix(neon, float3(1.0), 0.35) * fres * (0.22 + 0.28 * lift);
 
-        // Электрические искры на рёбрах в такт высоким частотам (treb / iB.z)
         float spark = sin(cc.x * 12.0 + cc.y * 12.0 - iA.x * 3.5) * 0.5 + 0.5;
         float distAA = smoothstep(MAX_T - 0.6, 3.5, hitT);
         float topRim = (1.0 - smoothstep(0.002, 0.024, topMin)) * isTop;
@@ -291,11 +281,24 @@ half4 main(float2 fc) {
         float rim = max(max(topRim, sideTopRim), vertRim * 0.65);
         body += mix(neon, float3(1.0), 0.30) * rim * (0.45 + 0.55 * spark * iB.z) * distAA;
 
-        // Дымка на заднем плане для глубины сцены
         float fog = exp(-max(hitT - 4.5, 0.0) * 0.22) * smoothstep(MAX_T, 6.8, hitT);
         col = mix(fogC, body, fog);
     }
+    return col;
+}
 
+half4 main(float2 fc) {
+    float3 tint = pal(iA.z + 0.35);
+
+    // Эффект №2: Волновое искажение пространства (Ripple Lens) от музыки и баса
+    float2 center = 0.5 * iR;
+    float2 toPix = fc - center;
+    float dist = length(toPix);
+    float bass = iB.x;
+    float lens = sin(dist * 0.016 - iA.x * 3.2) * (0.006 + 0.024 * bass) * exp(-dist / (iR.x * 0.45));
+    float2 distortedFc = fc + (dist > 1.0 ? normalize(toPix) : float2(0.0)) * lens * iR.x;
+
+    float3 col = evaluateScene(distortedFc, tint);
     return finish(col, fc);
 }
 """
