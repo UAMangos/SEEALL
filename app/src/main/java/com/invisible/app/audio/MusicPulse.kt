@@ -14,19 +14,36 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Пульс музыки для заставок: число 0..1, которое подскакивает на каждом ударе баса и плавно затухает.
+ * Пульс музыки и 8 частотных полос («инструментов») для заставок:
+ * - [pulse]: общий ритм 0..1 с упругой атакой и плавным спадом на 120 FPS.
+ * - [bands]: 8 независимых сглаженных уровней (0..1) от суб-баса/бочки до верхов/тарелок.
  *
  * Источник: системный [Visualizer], подключённый к плееру фоновой музыки. Он читает только уровни звука
  * самого приложения, микрофон не записывается, но Android требует для него разрешение RECORD_AUDIO.
- * Если разрешения нет или анализатор не запустился, пульс идёт ровным «дыханием» без привязки к ритму.
+ * Если разрешения нет или музыка не играет, [pulse] остаётся плавным «дыханием», а [bands] затихают в 0.
  */
 object MusicPulse {
 
-    /** Текущий пульс 0..1. Обновляется каждый кадр через [tick]; читать в отрисовке или в graphicsLayer. */
+    const val BAND_COUNT = 8
+
+    /** Текущий общий пульс 0..1. Обновляется каждый кадр через [tick]. */
     val pulse = mutableFloatStateOf(0f)
+
+    /** Сглаженные уровни 8 частотных полос 0..1 для 120 FPS (Zero-GC, читать на UI-потоке). */
+    val bands = FloatArray(BAND_COUNT)
 
     @Volatile
     var isLive: Boolean = false
+        private set
+
+    /** Счётчик реальных ударов ритма (увеличивается только при живом анализе играющей музыки). */
+    @Volatile
+    var beatSeq: Int = 0
+        private set
+
+    /** Сила последнего реального удара (0..1). */
+    @Volatile
+    var beatStrength: Float = 0f
         private set
 
     @Volatile private var onsetNs = 0L
@@ -34,19 +51,45 @@ object MusicPulse {
     @Volatile private var level = 0f
 
     private var visualizer: Visualizer? = null
-    private var avg = 0f
-    private var peak = 1e-3f
+    private var attachedSessionId = -1
+
+    // Предвыделенные буферы для Spectral Flux и 8 полос (Zero-GC).
+    private val prevMag = FloatArray(513)
+    private val bandBoundsHz = floatArrayOf(40f, 95f, 200f, 420f, 880f, 1850f, 3800f, 7600f, 14500f)
+    private val bandTarget = FloatArray(BAND_COUNT)
+    private val bandPeak = FloatArray(BAND_COUNT) { 2.5f }
+
+    private var fluxAvg = 0f
+    private var fluxPeak = 2f
+    private var energyPeak = 3f
     private var lastBeatNs = 0L
+
+    // Огибающая на 120 FPS: быстрая упругая атака и плавный спад.
+    private var envelope = 0f
+    private var lastTickNs = 0L
 
     fun hasPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
-    /** Пробует подключить анализатор к играющей музыке. Безопасно вызывать повторно. */
+    /**
+     * Подключает анализатор к играющей музыке и автоматически переподключается при смене аудиосессии.
+     * Если музыка остановлена, освобождает анализатор. Безопасно вызывать периодически.
+     */
     @Synchronized
     fun tryAttach(context: Context) {
-        if (isLive || !hasPermission(context)) return
-        val session = AudioEngine.homeSessionId() ?: return
+        if (!hasPermission(context)) {
+            if (isLive) release()
+            return
+        }
+        val session = AudioEngine.homeSessionId()
+        if (session == null) {
+            if (isLive) release()
+            return
+        }
+        if (isLive && attachedSessionId == session) return
+        if (isLive) release()
+
         try {
             val vz = Visualizer(session)
             vz.enabled = false
@@ -66,61 +109,155 @@ object MusicPulse {
             )
             vz.enabled = true
             visualizer = vz
+            attachedSessionId = session
             isLive = true
         } catch (_: Throwable) {
             // нет доступа или звуковой эффект недоступен: остаётся ровное «дыхание»
             visualizer = null
+            attachedSessionId = -1
             isLive = false
         }
     }
 
-    /** Басовая энергия из спектра; удар = резкий скачок энергии над её скользящим средним. */
+    /**
+     * Считает 8 логарифмических полос (суб-бас -> верха) с индивидуальной АРУ и двухполосный
+     * Spectral Flux для детектора общего ритма. Все массивы предвыделены (Zero-GC).
+     */
     private fun onFft(fft: ByteArray, samplingRateMilliHz: Int) {
         val n = fft.size
         val fs = samplingRateMilliHz / 1000f
-        if (n < 8 || fs <= 0f) return
-        val kMin = max(1, (40f * n / fs).toInt())
-        val kMax = min(n / 2 - 1, max(kMin, (160f * n / fs).toInt()))
-        var e = 0f
-        for (k in kMin..kMax) {
-            val re = fft[2 * k].toFloat()
-            val im = fft[2 * k + 1].toFloat()
-            e += sqrt(re * re + im * im)
+        if (n < 16 || fs <= 0f) return
+        val half = min(n / 2, prevMag.size - 1)
+        val maxBin = half - 1
+
+        var bassMagSum = 0f
+        var bassFluxSum = 0f
+        var bassBins = 0
+        var midMagSum = 0f
+        var midFluxSum = 0f
+        var midBins = 0
+
+        var prevEnd = 0
+        for (b in 0 until BAND_COUNT) {
+            val rawStart = (bandBoundsHz[b] * n / fs).toInt()
+            val kStart = max(prevEnd + 1, max(1, rawStart)).coerceAtMost(maxBin)
+            val kEnd = max(kStart, (bandBoundsHz[b + 1] * n / fs).toInt()).coerceAtMost(maxBin)
+            prevEnd = kEnd
+
+            var magSum = 0f
+            var fluxSum = 0f
+            val count = (kEnd - kStart + 1).coerceAtLeast(1)
+            for (k in kStart..kEnd) {
+                val re = fft[2 * k].toFloat()
+                val im = fft[2 * k + 1].toFloat()
+                val mag = sqrt(re * re + im * im)
+                val diff = mag - prevMag[k]
+                val posDiff = if (diff > 0f) diff else 0f
+                prevMag[k] = mag
+                magSum += mag
+                fluxSum += posDiff
+
+                if (b <= 1) {
+                    bassMagSum += mag
+                    bassFluxSum += posDiff
+                    bassBins++
+                } else if (b in 2..4) {
+                    midMagSum += mag
+                    midFluxSum += posDiff
+                    midBins++
+                }
+            }
+
+            val avgMag = magSum / count
+            val avgFlux = fluxSum / count
+            val rawBand = avgMag * 0.62f + avgFlux * 1.15f
+            bandPeak[b] = max(2.0f, max(rawBand, bandPeak[b] * 0.996f))
+            // Ограничиваем усиление тихих полос, чтобы квантовый шум не поднимал молчащие частоты
+            val denom = max(bandPeak[b] - 0.40f, 1.8f + 0.10f * energyPeak)
+            val lin = ((rawBand - 0.40f) / denom).coerceIn(0f, 1f)
+            bandTarget[b] = (lin * (1.35f - 0.35f * lin)).coerceIn(0f, 1f)
         }
-        peak = max(e, peak * 0.995f)
-        level = (e / peak).coerceIn(0f, 1f)
+
+        val bassAvg = bassMagSum / max(1, bassBins)
+        val midAvg = midMagSum / max(1, midBins)
+        val bassFlux = bassFluxSum / max(1, bassBins)
+        val midFlux = midFluxSum / max(1, midBins)
+
+        val energy = bassAvg * 0.85f + midAvg * 0.30f
+        val flux = bassFlux * 1.25f + midFlux * 0.65f
+
+        energyPeak = max(3f, max(energy, energyPeak * 0.996f))
+        level = ((energy - 0.55f) / max(energyPeak - 0.55f, 2.0f)).coerceIn(0f, 1f)
+
+        fluxPeak = max(2f, max(flux, fluxPeak * 0.995f))
         val now = System.nanoTime()
-        if (e > avg * 1.3f && e > peak * 0.25f && now - lastBeatNs > 250_000_000L) {
+        val threshold = max(fluxAvg * 1.45f + 0.65f, fluxPeak * 0.22f)
+        if (flux > threshold && now - lastBeatNs > 240_000_000L) {
             lastBeatNs = now
-            onsetStrength = (0.55f + (e / max(avg, 1e-3f) - 1.3f) * 0.5f).coerceIn(0.55f, 1f)
+            val str = (0.48f + (flux / max(fluxAvg, 0.8f) - 1.35f) * 0.42f).coerceIn(0.45f, 1f)
+            beatStrength = str
+            onsetStrength = str
             onsetNs = now
+            beatSeq++
         }
-        avg = avg * 0.88f + e * 0.12f
+        fluxAvg = fluxAvg * 0.86f + flux * 0.14f
     }
 
-    /** Вызывается каждый кадр: считает пульс по последнему удару (или «дыхание», если анализатора нет). */
+    /** Вызывается каждый кадр: обновляет сглаженный общий пульс и 8 полос под 120 FPS. */
     fun tick() {
         val now = System.nanoTime()
-        pulse.floatValue = if (isLive) {
-            val dt = (now - onsetNs) / 1e9f
-            max(onsetStrength * exp(-dt * 6f), 0.3f * level).coerceIn(0f, 1f)
+        val dt = if (lastTickNs == 0L) 0.008f else ((now - lastTickNs) / 1e9f).coerceIn(0f, 0.05f)
+        lastTickNs = now
+
+        if (isLive) {
+            val sinceOnset = ((now - onsetNs) / 1e9f).coerceAtLeast(0f)
+            val target = max(onsetStrength * exp(-sinceOnset * 4.8f), 0.38f * level).coerceIn(0f, 1f)
+            val tau = if (target > envelope) 0.018f else 0.090f
+            envelope += (target - envelope) * (1f - exp(-dt / tau))
+            pulse.floatValue = envelope.coerceIn(0f, 1f)
+
+            val kAtt = 1f - exp(-dt / 0.024f)
+            val kRel = 1f - exp(-dt / 0.120f)
+            for (b in 0 until BAND_COUNT) {
+                val tgt = bandTarget[b]
+                val cur = bands[b]
+                bands[b] = (cur + (tgt - cur) * (if (tgt > cur) kAtt else kRel)).coerceIn(0f, 1f)
+            }
         } else {
             val t = now / 1e9
-            (0.35 * (0.5 + 0.5 * sin(2.0 * PI * t / 3.5))).toFloat()
+            val breath = (0.25 * (0.5 + 0.5 * sin(2.0 * PI * t / 4.0))).toFloat()
+            envelope = breath
+            pulse.floatValue = breath
+
+            val kRel = 1f - exp(-dt / 0.150f)
+            for (b in 0 until BAND_COUNT) {
+                bands[b] *= (1f - kRel)
+                if (bands[b] < 0.001f) bands[b] = 0f
+            }
         }
     }
 
-    /** Отключает анализатор и обнуляет пульс. */
+    /** Отключает анализатор и обнуляет пульс и все полосы. */
     @Synchronized
     fun release() {
         runCatching { visualizer?.enabled = false }
         runCatching { visualizer?.release() }
         visualizer = null
+        attachedSessionId = -1
         isLive = false
+        prevMag.fill(0f)
+        bandTarget.fill(0f)
+        bands.fill(0f)
+        for (i in 0 until BAND_COUNT) bandPeak[i] = 2.5f
         onsetStrength = 0f
+        beatStrength = 0f
+        beatSeq = 0
         level = 0f
-        avg = 0f
-        peak = 1e-3f
+        fluxAvg = 0f
+        fluxPeak = 2f
+        energyPeak = 3f
+        envelope = 0f
+        lastTickNs = 0L
         pulse.floatValue = 0f
     }
 }

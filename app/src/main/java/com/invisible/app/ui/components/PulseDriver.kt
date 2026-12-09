@@ -8,7 +8,8 @@ import androidx.compose.ui.platform.LocalContext
 import com.invisible.app.audio.MusicPulse
 
 /**
- * Пока [active] = true, каждый кадр обновляет [MusicPulse.pulse] и (пере)подключает анализатор ритма.
+ * Пока [active] = true, каждый кадр обновляет [MusicPulse.pulse] и следит за подключением к текущей
+ * аудиосессии музыки (переподключается при перезапуске плеера, освобождает при остановке).
  * Когда становится false или уходит из композиции, анализатор отключается, пульс обнуляется.
  */
 @Composable
@@ -19,11 +20,12 @@ fun PulseDriver(active: Boolean) {
     }
     LaunchedEffect(active) {
         if (!active) return@LaunchedEffect
-        var lastTry = 0L
+        var lastCheck = 0L
         while (true) {
             withFrameNanos { now ->
-                if (!MusicPulse.isLive && now - lastTry > 1_000_000_000L) {
-                    lastTry = now
+                // Периодически проверяем смену sessionId даже когда анализатор уже активен.
+                if (now - lastCheck > 300_000_000L) {
+                    lastCheck = now
                     MusicPulse.tryAttach(context)
                 }
                 MusicPulse.tick()
