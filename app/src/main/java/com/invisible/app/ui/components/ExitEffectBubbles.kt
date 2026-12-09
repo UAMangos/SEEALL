@@ -1,7 +1,17 @@
 package com.invisible.app.ui.components
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.View
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -12,437 +22,289 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalView
 import com.invisible.app.audio.AudioEngine
-import kotlin.math.cos
-import kotlin.math.exp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
-import kotlin.math.sin
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-private val BubblesBackground = Color(0xFF070A12)
+/** Полная длительность эффекта, мс. Звук AudioEngine.playExit() рассчитан на те же моменты. */
+private const val PLASMA_MS = 4200
 
-private const val BUBBLE_TAU = 6.2831855f
+/** Конец коллапса (содержимое экрана полностью втянуто в ядро), доля p. */
+private const val COLLAPSE_END = 0.70f
 
-/** Неоновая палитра шаров: циан #00F3FF, маджента #FF00FF, электрик-синий, изумруд. */
-private val NeonStops = arrayOf(
-    Color(0xFF00F3FF),
-    Color(0xFFFF00FF),
-    Color(0xFF2961FF),
-    Color(0xFF1AFF8C)
-)
+/** Начало ударной волны, доля p (сразу после короткого сжатия ядра). */
+private const val WAVE_START = 0.76f
 
-private const val LUT_N = 64
+/** Конец движения ударной волны, доля p. */
+private const val WAVE_END = 0.96f
 
-/** Таблица цветов палитры (считается один раз): в кадре никаких lerp и выделений памяти. */
-private val NeonLut: Array<Color> = Array(LUT_N) { i ->
-    val f = i / LUT_N.toFloat() * NeonStops.size
-    val a = f.toInt().coerceIn(0, NeonStops.size - 1)
-    val b = (a + 1) % NeonStops.size
-    val k = f - a
-    val s = k * k * (3f - 2f * k)
-    val ca = NeonStops[a]
-    val cb = NeonStops[b]
-    Color(
-        ca.red + (cb.red - ca.red) * s,
-        ca.green + (cb.green - ca.green) * s,
-        ca.blue + (cb.blue - ca.blue) * s,
-        1f
-    )
-}
+/** Начало финального гашения в чёрный, доля p. */
+private const val FADE_START = 0.94f
 
-private fun lut(x: Float): Color = NeonLut[(exitFract(x) * LUT_N).toInt().coerceIn(0, LUT_N - 1)]
+/** Максимальный оборот закрутки в центре, радиан (около двух витков). */
+private const val TWIST_MAX = 12.5f
 
-/** Всего шаров: 22. Мелкие в глубине (дальний план, тусклее), крупные спереди (ближний план, ярче). */
-private const val BUBBLE_COUNT = 22
+/** Снимок экрана не больше этой стороны, px (на 1080x2400 снимок идёт в полном разрешении). */
+private const val PLASMA_MAX_SIDE = 2400f
+
+/** Сколько ждём снимок экрана, мс; не дождались, коллапс идёт без картинки (тёмная пустота и ядро). */
+private const val PLASMA_CAPTURE_TIMEOUT_MS = 400L
 
 /**
- * AGSL: один шар = непрозрачная тёмно-глянцевая 3D-сфера #070B14 (передние шары честно перекрывают задние)
- * с неоновым ободком Френеля, внутренним вращающимся энергетическим ядром и наклонным вращающимся кольцом.
- * Сверху мягкий стеклянный блик. Снаружи шар окружён аддитивным неоновым свечением; в момент натяжения
- * перед лопаньем вспыхивает (uF 0..1). Цвета считаются в half (fp16), геометрия в float.
- * Две краски шара приходят уже готовыми из таблицы палитры.
+ * AGSL: один полноэкранный проход, один объект вместо 22 шаров.
  *
- * uC — центр, px; uP = (радиус px, фаза, прозрачность, ближний план 0..1);
- * uD = (cos, sin направления движения, растяжение вдоль движения, покачивание); uT — время, с; uF — вспышка.
+ * Содержимое экрана (снимок uTex) закручивается и втягивается к центру: обратное отображение с масштабом m (1 -> 0)
+ * и закруткой, сильнее всего у центра; три отсчёта с чуть разным углом дают вращательное размытие. По мере втягивания
+ * картинка окрашивается в голубой неон. В центре плазменное ядро: белое горячее пятно, голубое гало и спиральные
+ * «рукава». Одна ударная волна: тонкое светлое кольцо, мягкое гало и короткий след. Затем гашение (uB.w).
+ *
+ * uRes — размер экрана, px; uK — пикселей снимка на пиксель экрана; uA = (m, закрутка рад, радиус ядра px, энергия ядра);
+ * uB = (время с, радиус волны px, яркость волны, затемнение); uSm — размах вращательного размытия; uHas — есть ли снимок.
  */
-private const val BUBBLE_AGSL = """
-uniform float2 uC;
-uniform float4 uP;
-uniform float4 uD;
-uniform float3 uCa;
-uniform float3 uCb;
-uniform float uT;
-uniform float uF;
-
-float2 rot2(float2 v, float a) {
-    float c = cos(a);
-    float s = sin(a);
-    return float2(v.x * c - v.y * s, v.x * s + v.y * c);
-}
+private const val PLASMA_AGSL = """
+uniform shader uTex;
+uniform float2 uRes;
+uniform float2 uK;
+uniform float4 uA;
+uniform float4 uB;
+uniform float uSm;
+uniform float uHas;
 
 half4 main(float2 fc) {
-    float R = uP.x;
-    float2 p = (fc - uC) / R;
-    // упругая деформация: растяжение вдоль движения и покачивание, объём сохраняется
-    float2 q = float2(p.x * uD.x + p.y * uD.y, p.y * uD.x - p.x * uD.y);
-    float sx = 1.0 + uD.z + uD.w;
-    float sy = max(0.55, 1.0 - 0.45 * uD.z - uD.w);
-    q = float2(q.x / sx, q.y / sy);
-    float d = length(q);
-    float aa = 1.6 / R;
-    float cov = clamp((1.0 - d) / aa, 0.0, 1.0);
-    float nearK = uP.w;
-    float al = uP.z;
-    float fl = uF;
-    half3 ca = half3(uCa);
-    half3 cb = half3(uCb);
+    float2 c = uRes * 0.5;
+    float2 p = fc - c;
+    float r = length(p);
+    float r0 = length(c);
+    float m = uA.x;
+    float mm = max(m, 0.02);
+    float rn = r / (r0 * mm);
+    float inv = 1.0 - clamp(rn, 0.0, 1.0);
+    float tw = uA.y * inv * inv;
+    float2 q = p / mm;
 
-    // аддитивное неоновое свечение вокруг шара (при вспышке сильнее)
-    float gl = exp(-max(d - 1.0, 0.0) * 5.5) * (1.0 - smoothstep(1.04, 1.62, d)) * (1.0 - cov);
-    half3 glowRGB = mix(ca, cb, half(clamp(0.5 + 0.5 * q.y, 0.0, 1.0))) * half(gl * (0.34 + 0.30 * nearK + 0.90 * fl) * al);
-    if (cov <= 0.0) {
-        return half4(glowRGB, half(gl * 0.02));
+    // содержимое экрана: закрутка и втягивание, три отсчёта дают вращательное размытие
+    half3 acc = half3(0.0);
+    float cov = 0.0;
+    if (uHas > 0.5 && m > 0.02) {
+        float fade = smoothstep(0.02, 0.12, m) * 0.33333334;
+        for (int i = 0; i < 3; i++) {
+            float a = tw * (1.0 + (float(i) - 1.0) * uSm);
+            float cs = cos(a);
+            float sn = sin(a);
+            float2 s = c + float2(q.x * cs - q.y * sn, q.x * sn + q.y * cs);
+            float2 e = min(s, uRes - s);
+            float cv = clamp(min(e.x, e.y), 0.0, 1.0);
+            acc += uTex.eval(clamp(s, float2(0.0), uRes - 1.0) * uK).rgb * half(cv * fade);
+            cov += cv * fade;
+        }
     }
 
-    float z = sqrt(max(1.0 - d * d, 0.0));
-    float f = 1.0 - z;
-    float f2 = f * f;
-    float fres = f2 * (0.75 + 0.25 * f);
+    // поглощение: чем ближе к ядру и чем дальше коллапс, тем сильнее картинка уходит в голубой неон
+    float k = 1.0 - m;
+    float tint = clamp(0.50 * k * k + 0.55 * inv * inv * k, 0.0, 1.0);
+    half3 cy = half3(0.0, 0.953, 1.0);
+    float lum = float(dot(acc, half3(0.30, 0.59, 0.11)));
+    half3 content = mix(acc, cy * half(cov * (0.30 + 1.2 * lum)), half(tint));
 
-    // переливы жидкого неона по ободку
-    float s1 = sin(dot(q, float2(3.1, 2.3)) + uT * 1.1 + uP.y * 6.2831);
-    float s2 = sin(dot(q, float2(-2.4, 4.0)) - uT * 0.8 + uP.y * 3.0);
-    float flow = clamp(0.5 + 0.25 * s1 + 0.25 * s2, 0.0, 1.0);
-    half3 rim = mix(ca, cb, half(flow));
+    half3 col = half3(0.010, 0.016, 0.034) * half(1.0 - cov) + content;
 
-    // тёмная глянцевая непрозрачная сердцевина #070B14
-    half3 col = half3(0.027, 0.043, 0.078);
-    // лёгкий объём: чуть светлее у верхнего левого края
-    col += half3(0.020, 0.030, 0.050) * half(smoothstep(0.2, 1.0, dot(q, float2(-0.55, -0.83)) + 0.3) * z);
+    // плазменное ядро
+    float cr = max(uA.z, 1.0);
+    float en = uA.w;
+    float pulse = 1.0 + 0.07 * sin(uB.x * 11.0);
+    float hot = exp(-(r * r) / (cr * cr * 0.9)) * pulse;
+    float halo = exp(-r / (cr * 2.6)) * 0.55;
+    float ang = atan(p.y, p.x);
+    float arms = (0.5 + 0.5 * sin(ang * 3.0 - log(r + 1.0) * 6.0 + uB.x * 8.0)) * exp(-r / (cr * 5.0)) * 0.45;
+    half3 white = half3(1.0);
+    half3 add = cy * half((halo + arms) * en) + mix(cy, white, half(0.75)) * half(hot * en * 1.6);
 
-    // внутреннее энергетическое ядро: пульсирует, внутри вращается рисунок
-    float pulse = 0.78 + 0.22 * sin(uT * 3.2 + uP.y * 6.2831);
-    float2 c0 = q - float2(0.0, 0.04);
-    float dc = length(c0);
-    float2 rc = rot2(c0, uT * 2.2 + uP.y * 6.2831);
-    float swirl = 0.55 + 0.45 * sin(rc.x * 15.0 + rc.y * 4.0);
-    float mask = 1.0 - smoothstep(0.10, 0.36, dc);
-    float coreGlow = exp(-dc * dc * 30.0) * pulse;
-    float hot = exp(-dc * dc * 140.0);
-    half3 coreCol = mix(cb, ca, half(0.5 + 0.5 * sin(uT * 1.3 + uP.y * 6.2831)));
-    col += coreCol * half(0.60 * coreGlow + 0.55 * mask * swirl * pulse);
-    col += mix(coreCol, half3(1.0), half(0.65)) * half(0.95 * hot * pulse);
+    // одна ударная волна
+    float wa = uB.z;
+    if (wa > 0.001) {
+        float wr = uB.y;
+        float dd = r - wr;
+        float th = 2.5 + wr * 0.012;
+        float thin = exp(-(dd * dd) / (th * th));
+        float wide = exp(-(dd * dd) / (th * th * 60.0));
+        float trail = exp(-max(wr - r, 0.0) / (wr * 0.18 + 1.0)) * step(r, wr);
+        add += (mix(cy, white, half(0.85)) * half(thin * 1.5) + cy * half(wide * 0.55 + trail * 0.10)) * half(wa);
+    }
 
-    // наклонное вращающееся энергетическое кольцо вокруг ядра (дальняя половина тусклее)
-    float2 rr = rot2(q, uT * 1.3 + uP.y * 4.0);
-    float ee = length(float2(rr.x / 0.60, rr.y / 0.17));
-    float rd = abs(ee - 1.0) * 0.17;
-    float band = exp(-rd * rd * 1800.0);
-    float front = 0.35 + 0.65 * smoothstep(-0.05, 0.05, rr.y);
-    col += mix(ca, half3(1.0), half(0.30)) * half(0.95 * band * front * (1.0 - smoothstep(0.80, 0.97, d)));
-
-    // насыщенный ободок Френеля и тонкая светлая кромка
-    col += rim * half(1.45 * fres + 0.9 * f2 * f2 * f);
-    col += mix(rim, half3(1.0), half(0.35)) * half(smoothstep(0.93, 0.995, d) * 0.85);
-    // цветной рефлекс снизу
-    float refl = smoothstep(0.30, 0.95, dot(q, float2(0.18, 0.98))) * smoothstep(0.55, 0.92, d);
-    col += cb * half(0.55 * refl);
-
-    // стеклянный блик сверху-слева
-    float2 qn = q / max(d, 0.0001);
-    float cosA = dot(qn, float2(-0.46, -0.89));
-    float bandH = 1.0 - smoothstep(0.0, 0.12, abs(d - 0.80));
-    float hl = bandH * smoothstep(0.05, 0.75, cosA) * (0.35 + 0.65 * smoothstep(0.55, 0.93, cosA));
-    col += half3(1.0) * half(1.2 * hl);
-    float dotD = length(q - float2(-0.36, -0.52));
-    col += half3(1.0) * half((1.0 - smoothstep(0.0, 0.10, dotD)) * 1.1);
-
-    // дальний план глуше
-    col *= half(0.58 + 0.42 * nearK);
-
-    // вспышка натяжения: шар белеет и светится изнутри
-    col = mix(col, half3(1.0), half(0.55 * fl)) + rim * half(1.1 * fl);
-
-    half a = half(cov * al);
-    return half4(col * a + glowRGB, a + half(gl * 0.02));
+    col = (col + add) * half(1.0 - uB.w);
+    return half4(clamp(col, half3(0.0), half3(1.0)), 1.0);
 }
 """
 
+private fun plasmaSmooth(x: Float): Float {
+    val t = if (x < 0f) 0f else if (x > 1f) 1f else x
+    return t * t * (3f - 2f * t)
+}
+
+private tailrec fun Context.plasmaActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.plasmaActivity()
+    else -> null
+}
+
 /**
- * Всё, что нужно эффекту и что создаётся один раз (drawWithCache): два RuntimeShader с кистями (рисуются по очереди,
- * поэтому кисть на каждом шаре получает свежие uniform-ы), набор готовых Stroke для ударного кольца,
- * порядок лопанья шаров и заранее выделенные массивы для эффектов лопания.
+ * Всё, что нужно эффекту и создаётся один раз: шейдер с кистью и снимок экрана. В кадре выделений памяти нет:
+ * меняются только uniform-ы одного шейдера, снимок делается один раз до старта анимации.
  */
 @SuppressLint("NewApi")
-private class BubbleGfx(u: Float) {
-    val shaders = arrayOf(RuntimeShader(BUBBLE_AGSL), RuntimeShader(BUBBLE_AGSL))
-    val brushes = arrayOf(ShaderBrush(shaders[0]), ShaderBrush(shaders[1]))
-    var flip = 0
+private class PlasmaGfx {
+    val shader = RuntimeShader(PLASMA_AGSL)
+    val brush = ShaderBrush(shader)
 
-    // толщины ударного кольца (px): в кадре Stroke не создаются, берётся готовый по индексу
-    val ringW = floatArrayOf(1.5f * u, 2.5f * u, 3.5f * u, 5f * u, 7f * u, 9f * u, 12f * u, 16f * u)
-    val ringStroke = Array(ringW.size) { Stroke(ringW[it]) }
+    /** Снимок сделан (или признан невозможным): можно рисовать. */
+    var ready = false
+    var hasTex = false
+    var texW = 1
+    var texH = 1
 
-    // место шара в очереди лопанья 0..N-1 (случайный порядок, фиксирован): моменты лопанья равномерно «расслоены»
-    val rank = IntArray(BUBBLE_COUNT).also { r ->
-        val order = (0 until BUBBLE_COUNT).sortedBy { exitHash01(it, 102) }
-        for ((pos, n) in order.withIndex()) r[n] = pos
+    init {
+        // заглушка 1x1: у RuntimeShader все дочерние шейдеры обязаны быть заданы
+        shader.setInputShader("uTex", linear(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)))
+        shader.setFloatUniform("uHas", 0f)
+        shader.setFloatUniform("uK", 1f, 1f)
     }
 
-    // лопнувшие в этом кадре шары: эффекты рисуются после всех шаров
-    var popN = 0
-    val pcx = FloatArray(BUBBLE_COUNT)
-    val pcy = FloatArray(BUBBLE_COUNT)
-    val pr = FloatArray(BUBBLE_COUNT)
-    val pq = FloatArray(BUBBLE_COUNT)
-    val pph = FloatArray(BUBBLE_COUNT)
-    val pnorm = FloatArray(BUBBLE_COUNT)
-    val pseed = IntArray(BUBBLE_COUNT)
+    private fun linear(b: Bitmap): BitmapShader {
+        val s = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        s.filterMode = BitmapShader.FILTER_MODE_LINEAR
+        return s
+    }
 
-    fun ringIndex(w: Float): Int {
-        var best = 0
-        for (i in ringW.indices) if (ringW[i] <= w) best = i
-        return best
+    /** Один раз снимает окно (PixelCopy) до начала эффекта, чтобы закручивать настоящее содержимое экрана. */
+    suspend fun capture(view: View) {
+        try {
+            val act = view.context.plasmaActivity()
+            val w = view.rootView.width
+            val h = view.rootView.height
+            if (act != null && w > 0 && h > 0) {
+                val s = min(1f, PLASMA_MAX_SIDE / max(w, h).toFloat())
+                val bw = max(1, (w * s).roundToInt())
+                val bh = max(1, (h * s).roundToInt())
+                val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                val code = withTimeoutOrNull(PLASMA_CAPTURE_TIMEOUT_MS) {
+                    suspendCancellableCoroutine<Int> { cont ->
+                        try {
+                            PixelCopy.request(
+                                act.window, bmp,
+                                { c -> if (cont.isActive) cont.resume(c) },
+                                Handler(Looper.getMainLooper())
+                            )
+                        } catch (e: IllegalArgumentException) {
+                            if (cont.isActive) cont.resume(-1)
+                        }
+                    }
+                }
+                if (code == PixelCopy.SUCCESS) {
+                    shader.setInputShader("uTex", linear(bmp))
+                    shader.setFloatUniform("uHas", 1f)
+                    texW = bw
+                    texH = bh
+                    hasTex = true
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            hasTex = false
+        }
+        ready = true
     }
 }
 
 /**
- * Эффект «Неоновые 3D-шары», 7 секунд. Первая половина (p 0..0.5): от кнопки «ВЫХОД» вылетают упругие шары
- * (22 шт.: крупные спереди, мелкие в глубине), растут и заполняют экран. Вторая половина (p 0.5..1): шары лопаются
- * в 4 фазы за ~0,45 с, темп лопанья и сами хлопки ускоряются к концу таймера. Лопнул последний шар, экран гаснет в чёрный.
- * Время перелива и вращения ядра идёт от единого кадрового таймера frameSeconds(); ход эффекта p — от Animatable.
+ * Эффект «Коллапс в плазменное ядро», 4,2 секунды. Всё содержимое экрана закручивается и втягивается к голубой
+ * неоновой точке в центре, как плазменный шар (p 0..0.70). Короткое сжатие ядра, затем одна изящная неоновая
+ * ударная волна от центра за край экрана (p 0.76..0.96) и гашение в чёрный. Один объект вместо 22 шаров.
+ * Время ядра и волны идёт от единого кадрового таймера frameSeconds(); ход эффекта p — от Animatable.
+ * Имя и сигнатура прежние, вызывающий код не меняется.
  */
 @Composable
 fun ExitOverlayBubbles(onDone: () -> Unit) {
     val progress = remember { Animatable(0f) }
     val clock = frameSeconds()
+    val view = LocalView.current
+    val gfx = remember { PlasmaGfx() }
     LaunchedEffect(Unit) {
+        gfx.capture(view)
         AudioEngine.playExit()
-        progress.animateTo(1f, tween(7000, easing = LinearEasing))
-        kotlinx.coroutines.delay(250)
+        progress.animateTo(1f, tween(PLASMA_MS, easing = LinearEasing))
+        delay(250)
         onDone()
     }
     Box(
         Modifier
             .fillMaxSize()
             .pointerInput(Unit) { detectTapGestures { } }
-            .drawWithCache {
-                val gfx = BubbleGfx(1.dp.toPx())
-                onDrawBehind { drawBubblesExit(progress.value, clock.value, gfx) }
-            }
+            .drawBehind { drawPlasmaExit(progress.value, clock.value, gfx) }
     )
 }
 
-private const val SPAWN_END = 0.46f   // до этого момента шары появляются (наполнение экрана)
-private const val POP_START = 0.50f   // с этого момента начинается лопанье
-private const val POP_SPAN = 0.40f    // окно, в котором выбираются моменты лопанья (последний хлопок закончится до 0.95)
-private const val POP_LEN = 0.0643f   // полная длительность лопания: 0,45 с при 7 с; к концу таймера короче
-
-// Фазы лопания в долях длительности хлопка (0,45 с):
-//  1) натяжение +25% и вспышка                 0.00 – 0.08 с   -> 0.000 – 0.178
-//  2) разрыв: ударное кольцо и 8 осколков      0.08 – 0.23 с   -> 0.178 – 0.511
-//  3) затухающий след (идёт под фазой 2)       0.08 – 0.43 с   -> 0.178 – 0.956
-//  4) полное исчезновение                      0.43 – 0.45 с   -> 0.956 – 1.000
-private const val Q_TENSION = 0.178f
-private const val Q_BURST = 0.511f
-private const val Q_TRAIL = 0.956f
-private const val SHARDS = 8
-
-private fun DrawScope.drawBubblesExit(p: Float, time: Float, gfx: BubbleGfx) {
+private fun DrawScope.drawPlasmaExit(p: Float, time: Float, g: PlasmaGfx) {
+    if (!g.ready) return
     val w = size.width
     val h = size.height
-    val u = 1.dp.toPx()
-    val origin = Offset(w * 0.20f, h - 64.dp.toPx())
+    val u = density
+    val r0 = sqrt(w * w + h * h) * 0.5f
 
-    // 1. фон быстро темнеет и скрывает экран под эффектом
-    drawRect(BubblesBackground.withA(exitSmooth(p / 0.06f)))
+    // коллапс: медленный старт и всё более сильное втягивание
+    val k = (p / COLLAPSE_END).coerceIn(0f, 1f)
+    val kk = k.pow(2.2f)
+    val m = 1f - kk
+    val twist = TWIST_MAX * k.pow(1.4f)
+    val smear = 0.03f + 0.10f * k
 
-    gfx.shaders[0].setFloatUniform("uT", time)
-    gfx.shaders[1].setFloatUniform("uT", time)
-    gfx.popN = 0
-
-    // 2. шары от дальнего (n = 0) к ближнему (n = N-1); передние непрозрачны и закрывают задние
-    for (n in 0 until BUBBLE_COUNT) {
-        val z = n / (BUBBLE_COUNT - 1f)           // глубина: 0 — далеко, 1 — рядом
-        val nearK = z
-
-        val h1 = exitHash01(n, 101)
-        val tb = SPAWN_END * (0.90f + 0.10f * z) * h1.pow(1.15f)
-        // момент лопанья: расслоённый ранг + степень 0.42 сдвигает основную массу к концу, темп нарастает
-        val norm = ((gfx.rank[n] + 0.15f + 0.7f * exitHash01(n, 112)) / BUBBLE_COUNT).coerceIn(0f, 1f).pow(0.42f)
-        val tPop = POP_START + POP_SPAN * norm
-        val popLen = POP_LEN * (1f - 0.35f * norm)
-        if (p < tb || p > tPop + popLen) continue
-        val age = p - tb
-
-        val hr = exitHash01(n, 105)
-        val rBase = (15f + 55f * z.pow(1.3f)) * (0.88f + 0.24f * hr) * u
-        val grow = exitSmooth(age / 0.07f)
-        var r = rBase * (0.20f + 0.80f * grow)
-
-        // путь: быстрый вылет от кнопки в свою точку экрана, затем покачивание и лёгкий подъём (ближний план — размашистее)
-        val sx0 = origin.x + (exitHash01(n, 107) - 0.5f) * 30f * u
-        val sy0 = origin.y + (exitHash01(n, 108) - 0.5f) * 20f * u
-        val tx = w * (0.06f + 0.88f * exitHash01(n, 103))
-        val ty = h * (0.05f + 0.90f * exitHash01(n, 104))
-        val fly = exitSmooth(age / 0.16f)
-        val e = 1f - (1f - fly) * (1f - fly)
-        val swayAmp = (6f + 12f * z) * u
-        val sway = sin(BUBBLE_TAU * (p * 1.5f + exitHash01(n, 109))) * swayAmp * fly
-        val cxp = sx0 + (tx - sx0) * e + sway
-        val cyp = sy0 + (ty - sy0) * e - (20f + 40f * z) * u * age
-        val ph = exitHash01(n, 110) + p * 0.45f
-
-        // упругая деформация: на вылете шар вытянут вдоль движения, после посадки затухающая пружина, в покое лёгкое покачивание
-        val dx = tx - sx0
-        val dy = ty - sy0
-        val dl = max(sqrt(dx * dx + dy * dy), 1f)
-        val cdir = dx / dl
-        val sdir = dy / dl
-        val landS = max(0f, age - 0.16f) * 7f
-        val st = (0.40f * (1f - fly) + 0.15f * exp(-landS * 4.5f) * cos(landS * 21f)).coerceIn(-0.30f, 0.55f)
-        val wob = 0.04f * sin(BUBBLE_TAU * (time * 0.37f + exitHash01(n, 111)))
-
-        if (p < tPop) {
-            val a = exitSmooth(age / 0.04f)
-            drawBubble(gfx, cxp, cyp, r, ph, a, nearK, cdir, sdir, st, wob, 0f)
-        } else {
-            val q = ((p - tPop) / popLen).coerceIn(0f, 1f)
-            if (q < Q_TENSION) {
-                // фаза 1: натяжение +25% и нарастающая вспышка, плёнка дрожит
-                val s = exitSmooth(q / Q_TENSION)
-                r *= 1f + 0.25f * s
-                val tremble = 0.03f * s * sin(q * 520f)
-                drawBubble(gfx, cxp, cyp, r, ph, 1f, nearK, 0f, 0f, 0f, tremble, s * s)
-            } else {
-                // фаза 2: разрыв — оболочка гаснет за ~0,03 с, на её месте ударное кольцо и осколки
-                r *= 1.25f
-                val k0 = exitSmooth((q - Q_TENSION) / 0.07f)
-                val a = 1f - k0
-                if (a > 0f) drawBubble(gfx, cxp, cyp, r, ph, a, nearK, 0f, 0f, 0f, 0f, 1f - k0)
-            }
-            val k = gfx.popN
-            gfx.pcx[k] = cxp
-            gfx.pcy[k] = cyp
-            gfx.pr[k] = r
-            gfx.pq[k] = q
-            gfx.pph[k] = ph
-            gfx.pnorm[k] = norm
-            gfx.pseed[k] = n * 31
-            gfx.popN = k + 1
-        }
+    // ядро: загорается, растёт, коротко сжимается и после волны гаснет
+    val coreR: Float
+    val energy: Float
+    if (p < COLLAPSE_END) {
+        coreR = u * (3f + 30f * kk.pow(1.1f))
+        energy = (0.20f + 0.80f * kk) * plasmaSmooth(p / 0.10f)
+    } else if (p < WAVE_START) {
+        val s = plasmaSmooth((p - COLLAPSE_END) / (WAVE_START - COLLAPSE_END))
+        coreR = u * (33f - 20f * s)
+        energy = 1f + 0.5f * s
+    } else {
+        val wv = ((p - WAVE_START) / (WAVE_END - WAVE_START)).coerceIn(0f, 1f)
+        val inv = 1f - wv
+        coreR = u * 13f * (1f - 0.6f * plasmaSmooth(wv))
+        energy = 1.5f * inv * inv
     }
 
-    // 3. вспышки, ударные кольца, осколки и следы лопнувших шаров поверх всего (аддитивно)
-    drawPops(gfx, u)
-
-    // 4. финал: плавно гаснем в чёрный, когда лопнул последний шар
-    if (p > 0.965f) {
-        drawRect(Color.Black.withA(exitSmooth((p - 0.965f) / 0.035f)))
+    // одна ударная волна: быстро выходит из центра за край экрана, истончаясь и тускнея
+    var waveR = 0f
+    var waveA = 0f
+    if (p >= WAVE_START && p < WAVE_END) {
+        val wv = (p - WAVE_START) / (WAVE_END - WAVE_START)
+        val inv = 1f - wv
+        waveR = u * 13f + r0 * 1.15f * (1f - inv * inv * inv)
+        waveA = inv.pow(1.2f)
     }
-}
 
-/** Один шар: обновляем uniform-ы и рисуем круг с запасом под свечение; шейдеры идут по очереди (A, B, A, B...). */
-private fun DrawScope.drawBubble(
-    gfx: BubbleGfx, cx: Float, cy: Float, r: Float, ph: Float, a: Float, nearK: Float,
-    cdir: Float, sdir: Float, st: Float, wob: Float, flash: Float
-) {
-    if (r < 0.8f || a <= 0f) return
-    val i = gfx.flip
-    gfx.flip = i xor 1
-    val sh = gfx.shaders[i]
-    val ca = lut(ph)
-    val cb = lut(ph + 0.5f)
-    // направление (0, 0) = нет движения: берём (1, 0), чтобы не вырождалось вращение
-    val c0 = if (cdir == 0f && sdir == 0f) 1f else cdir
-    sh.setFloatUniform("uC", cx, cy)
-    sh.setFloatUniform("uP", r, ph, a, nearK)
-    sh.setFloatUniform("uD", c0, sdir, st, wob)
-    sh.setFloatUniform("uCa", ca.red, ca.green, ca.blue)
-    sh.setFloatUniform("uCb", cb.red, cb.green, cb.blue)
-    sh.setFloatUniform("uF", flash)
-    drawCircle(gfx.brushes[i], r * 1.7f, Offset(cx, cy))
-}
+    val fade = plasmaSmooth((p - FADE_START) / (1f - FADE_START))
 
-/**
- * Лопание после натяжения (BlendMode.Plus): яркая вспышка, ударное кольцо, 8 неоновых осколков с хвостами и затухающий след.
- * К концу таймера осколки быстрее и резче. Кольцо и разлёт живут в фазе 2, след осколков доживает до конца фазы 3.
- */
-private fun DrawScope.drawPops(gfx: BubbleGfx, u: Float) {
-    for (k in 0 until gfx.popN) {
-        val c = Offset(gfx.pcx[k], gfx.pcy[k])
-        val r = gfx.pr[k]
-        val q = gfx.pq[k]
-        val ph = gfx.pph[k]
-        val seed = gfx.pseed[k]
-        val fast = 1f + 0.6f * gfx.pnorm[k]
-
-        if (q < Q_TENSION) {
-            // конец натяжения: белая вспышка набирает силу вокруг шара
-            val s = exitSmooth(q / Q_TENSION)
-            drawCircle(lut(ph).withA(0.28f * s), r * 1.35f, c, blendMode = BlendMode.Plus)
-            continue
-        }
-        if (q >= Q_TRAIL) continue
-
-        val qb = ((q - Q_TENSION) / (Q_BURST - Q_TENSION)).coerceIn(0f, 1f)   // фаза 2: 0..1
-        val qt = ((q - Q_TENSION) / (Q_TRAIL - Q_TENSION)).coerceIn(0f, 1f)   // фаза 3: 0..1
-
-        // вспышка в момент разрыва
-        if (qb < 0.45f) {
-            val f = 1f - qb / 0.45f
-            drawCircle(Color.White.withA(0.55f * f), r * (0.55f + 0.9f * (1f - f)), c, blendMode = BlendMode.Plus)
-            drawCircle(lut(ph).withA(0.40f * f), r * (1.0f + 0.5f * (1f - f)), c, blendMode = BlendMode.Plus)
-        }
-
-        // ударное кольцо: быстро расходится и истончается
-        if (qb < 1f) {
-            val eb = 1f - (1f - qb) * (1f - qb) * (1f - qb)
-            val rr = r * (1.05f + 1.9f * eb)
-            val fadeR = (1f - qb) * (1f - qb)
-            val wr = (11f - 9f * eb) * u
-            val idx = gfx.ringIndex(wr)
-            val col = lut(ph + 0.25f)
-            drawCircle(col.withA(0.30f * fadeR), rr, c, style = gfx.ringStroke[min(idx + 1, gfx.ringStroke.size - 1)], blendMode = BlendMode.Plus)
-            drawCircle(Color.White.withA(0.85f * fadeR), rr, c, style = gfx.ringStroke[idx.coerceAtMost(2)], blendMode = BlendMode.Plus)
-            drawCircle(col.withA(0.80f * fadeR), rr, c, style = gfx.ringStroke[idx], blendMode = BlendMode.Plus)
-        }
-
-        // 8 неоновых осколков: быстрый старт, длинный хвост, затухающий след
-        val e = 1f - (1f - qt) * (1f - qt) * (1f - qt)
-        val q0 = max(0f, qt - 0.16f)
-        val e0 = 1f - (1f - q0) * (1f - q0) * (1f - q0)
-        val fade = (1f - qt) * (1f - qt * 0.5f)
-        for (i in 0 until SHARDS) {
-            val ang = BUBBLE_TAU * (i + 0.5f * exitHash01(seed + i, 22)) / SHARDS
-            val sp = min(2.6f, (1.2f + 0.8f * exitHash01(seed + i, 23)) * fast)
-            val d1 = r * (1.0f + 2.4f * sp * e)
-            val d0 = r * (1.0f + 2.4f * sp * e0)
-            val ca = cos(ang)
-            val sa = sin(ang)
-            val head = Offset(c.x + ca * d1, c.y + sa * d1)
-            val tail = Offset(c.x + ca * d0, c.y + sa * d0)
-            val col = lut(ph + i * 0.125f + 0.2f * exitHash01(seed + i, 24))
-            drawLine(col.withA(0.30f * fade), tail, head, 6f * u * (1f - 0.6f * qt), StrokeCap.Round, blendMode = BlendMode.Plus)
-            drawLine(col.withA(0.95f * fade), tail, head, 2.4f * u * (1f - 0.5f * qt), StrokeCap.Round, blendMode = BlendMode.Plus)
-            drawCircle(
-                Color.White.withA(0.80f * fade),
-                (1.6f + 1.2f * exitHash01(seed + i, 25)) * u * (1f - 0.5f * qt),
-                head,
-                blendMode = BlendMode.Plus
-            )
-        }
-    }
+    val sh = g.shader
+    sh.setFloatUniform("uRes", w, h)
+    sh.setFloatUniform("uK", g.texW / w, g.texH / h)
+    sh.setFloatUniform("uA", m, twist, coreR, energy)
+    sh.setFloatUniform("uB", time, waveR, waveA, fade)
+    sh.setFloatUniform("uSm", smear)
+    drawRect(g.brush)
 }
