@@ -241,7 +241,6 @@ private fun CellularContent(onArrive: () -> Unit) {
     var looking by remember { mutableStateOf(false) }
     var extra by remember { mutableStateOf<CellExtra?>(null) }
     var hoToken by remember { mutableIntStateOf(0) }
-    var hoText by remember { mutableStateOf<String?>(null) }
     var towerBearing by remember { mutableStateOf<Float?>(null) }
     var declination by remember { mutableFloatStateOf(0f) }
 
@@ -254,7 +253,6 @@ private fun CellularContent(onArrive: () -> Unit) {
     // Обновляем данные вышки каждые 3 секунды
     LaunchedEffect(Unit) {
         var prevKey = ""
-        var prevPci = ""
         while (true) {
             val r = withContext(Dispatchers.Default) { CellularTools.read(context) to readExtra(context) }
             val ns = r.first
@@ -262,13 +260,10 @@ private fun CellularContent(onArrive: () -> Unit) {
             extra = r.second
             // смена обслуживающей вышки (cell id / PCI): короткая анимация «переключения» в сцене
             val key = "${ns.cellId}|${ns.pci}"
-            val pci = "${ns.pci}"
             if (prevKey.any { it.isDigit() } && key.any { it.isDigit() } && key != prevKey) {
                 hoToken++
-                hoText = "PCI $prevPci → $pci"
             }
             prevKey = key
-            prevPci = pci
             delay(3000)
         }
     }
@@ -315,18 +310,6 @@ private fun CellularContent(onArrive: () -> Unit) {
         extra?.rsrq?.let { InfoRow("RSRQ", "$it dB") }
         extra?.sinr?.let { InfoRow("SINR", String.format(java.util.Locale.US, "%.1f dB", it)) }
         if (extra?.roaming == true) InfoRow("Роуминг", "Да, вы в роуминге", NeonAmber)
-    }
-
-    NeonCard(CellAccent) {
-        SectionTitle("Соседние вышки", CellAccent)
-        if (nbs.isEmpty()) {
-            HintText("Соседние вышки сейчас не видны или телефон их не отдаёт.")
-        } else {
-            for (i in 0 until minOf(nbs.size, 4)) {
-                InfoRow(nbs[i].label, "${nbs[i].dbm} dBm")
-            }
-        }
-        hoText?.let { InfoRow("Последнее переключение", it, NeonGreen) }
     }
 
     val est = CellularTools.estimateDistance(s)
