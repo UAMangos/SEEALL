@@ -6,6 +6,19 @@ import android.media.AudioAttributes
 import android.media.SoundPool
 import android.location.Location
 import android.location.LocationManager
+import android.hardware.GeomagneticField
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.telephony.CellIdentityNr
+import android.telephony.CellInfo
+import android.telephony.CellInfoGsm
+import android.telephony.CellInfoLte
+import android.telephony.CellInfoNr
+import android.telephony.CellInfoWcdma
+import android.telephony.CellSignalStrengthNr
+import android.telephony.TelephonyManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -27,6 +40,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -221,6 +239,11 @@ private fun CellularContent(onArrive: () -> Unit) {
     var keyInput by remember { mutableStateOf("") }
     var towerText by remember { mutableStateOf<String?>(null) }
     var looking by remember { mutableStateOf(false) }
+    var extra by remember { mutableStateOf<CellExtra?>(null) }
+    var hoToken by remember { mutableIntStateOf(0) }
+    var hoText by remember { mutableStateOf<String?>(null) }
+    var towerBearing by remember { mutableStateOf<Float?>(null) }
+    var declination by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(Unit) {
         val k = SettingsRepository.getOpenCellIdKey(context) ?: ""
@@ -230,13 +253,28 @@ private fun CellularContent(onArrive: () -> Unit) {
 
     // Обновляем данные вышки каждые 3 секунды
     LaunchedEffect(Unit) {
+        var prevKey = ""
+        var prevPci = ""
         while (true) {
-            snap = withContext(Dispatchers.Default) { CellularTools.read(context) }
+            val r = withContext(Dispatchers.Default) { CellularTools.read(context) to readExtra(context) }
+            val ns = r.first
+            snap = ns
+            extra = r.second
+            // смена обслуживающей вышки (cell id / PCI): короткая анимация «переключения» в сцене
+            val key = "${ns.cellId}|${ns.pci}"
+            val pci = "${ns.pci}"
+            if (prevKey.any { it.isDigit() } && key.any { it.isDigit() } && key != prevKey) {
+                hoToken++
+                hoText = "PCI $prevPci → $pci"
+            }
+            prevKey = key
+            prevPci = pci
             delay(3000)
         }
     }
 
     val s = snap
+    val nbs = extra?.neighbors.orEmpty()
     SotaScene(
         level = s?.level ?: 0,
         dbm = s?.dbm,
@@ -245,7 +283,11 @@ private fun CellularContent(onArrive: () -> Unit) {
         tech = s?.tech.orEmpty(),
         color = CellAccent,
         modifier = Modifier.fillMaxWidth(),
-        onArrive = onArrive
+        onArrive = onArrive,
+        nq0 = if (nbs.size > 0) ((nbs[0].dbm + 120f) / 45f).coerceIn(0.15f, 1f) else -1f,
+        nq1 = if (nbs.size > 1) ((nbs[1].dbm + 120f) / 45f).coerceIn(0.15f, 1f) else -1f,
+        nq2 = if (nbs.size > 2) ((nbs[2].dbm + 120f) / 45f).coerceIn(0.15f, 1f) else -1f,
+        hoToken = hoToken
     )
 
     if (s == null) {
@@ -270,6 +312,21 @@ private fun CellularContent(onArrive: () -> Unit) {
             if (s.dbm != null) "${s.dbm} dBm (${s.level} из 4)" else "недоступно"
         )
         s.asu?.let { InfoRow("ASU", it.toString()) }
+        extra?.rsrq?.let { InfoRow("RSRQ", "$it dB") }
+        extra?.sinr?.let { InfoRow("SINR", String.format(java.util.Locale.US, "%.1f dB", it)) }
+        if (extra?.roaming == true) InfoRow("Роуминг", "Да, вы в роуминге", NeonAmber)
+    }
+
+    NeonCard(CellAccent) {
+        SectionTitle("Соседние вышки", CellAccent)
+        if (nbs.isEmpty()) {
+            HintText("Соседние вышки сейчас не видны или телефон их не отдаёт.")
+        } else {
+            for (i in 0 until minOf(nbs.size, 4)) {
+                InfoRow(nbs[i].label, "${nbs[i].dbm} dBm")
+            }
+        }
+        hoText?.let { InfoRow("Последнее переключение", it, NeonGreen) }
     }
 
     val est = CellularTools.estimateDistance(s)
@@ -283,6 +340,8 @@ private fun CellularContent(onArrive: () -> Unit) {
         }
         towerText?.let { InfoRow("По базе OpenCellID", it, NeonGreen) }
     }
+
+    TowerCompassCard(towerBearing, declination)
 
     // Ключ OpenCellID (необязательно)
     NeonCard(CellAccent) {
@@ -323,6 +382,7 @@ private fun CellularContent(onArrive: () -> Unit) {
                         scope.launch {
                             looking = true
                             towerText = null
+                            towerBearing = null
                             try {
                                 val pos = CellularTools.fetchTowerPosition(savedKey, s)
                                 if (pos == null) {
@@ -332,11 +392,17 @@ private fun CellularContent(onArrive: () -> Unit) {
                                     if (me == null) {
                                         towerText = "вышка найдена, но нет координат телефона"
                                     } else {
-                                        val out = FloatArray(1)
+                                        val out = FloatArray(2)
                                         Location.distanceBetween(
                                             me.latitude, me.longitude, pos.first, pos.second, out
                                         )
                                         towerText = CellularTools.formatDistance(out[0].toDouble())
+                                        // азимут на вышку (по истинному северу) и магнитное склонение для компаса
+                                        towerBearing = (out[1] + 360f) % 360f
+                                        declination = GeomagneticField(
+                                            me.latitude.toFloat(), me.longitude.toFloat(),
+                                            me.altitude.toFloat(), System.currentTimeMillis()
+                                        ).declination
                                     }
                                 }
                             } finally {
@@ -347,6 +413,162 @@ private fun CellularContent(onArrive: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+// ============================================================================
+//  Дополнительные данные сети: RSRQ/SINR, роуминг и соседние вышки (читаются прямо из TelephonyManager)
+// ============================================================================
+
+private class NeighborCell(val label: String, val dbm: Int)
+
+private class CellExtra(
+    val rsrq: Int?,
+    val sinr: Float?,
+    val roaming: Boolean,
+    val neighbors: List<NeighborCell>
+)
+
+@SuppressLint("MissingPermission")
+private fun readExtra(context: Context): CellExtra {
+    val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+    var rsrq: Int? = null
+    var sinr: Float? = null
+    val nb = ArrayList<NeighborCell>()
+    val roaming = try { tm?.isNetworkRoaming == true } catch (_: Throwable) { false }
+    val infos = try { tm?.allCellInfo } catch (_: Throwable) { null } ?: emptyList()
+    val un = CellInfo.UNAVAILABLE
+    for (ci in infos) {
+        try {
+            when (ci) {
+                is CellInfoLte -> {
+                    val ss = ci.cellSignalStrength
+                    if (ci.isRegistered) {
+                        if (ss.rsrq != un) rsrq = ss.rsrq
+                        if (ss.rssnr != un) sinr = ss.rssnr / 10f   // LTE отдаёт SINR в десятых долях dB
+                    } else if (ss.dbm != un && ss.dbm < 0) {
+                        nb.add(NeighborCell("LTE · PCI ${ci.cellIdentity.pci}", ss.dbm))
+                    }
+                }
+                is CellInfoNr -> {
+                    val ss = ci.cellSignalStrength as? CellSignalStrengthNr
+                    if (ss != null) {
+                        if (ci.isRegistered) {
+                            val rq = if (ss.ssRsrq != un) ss.ssRsrq else ss.csiRsrq
+                            if (rq != un) rsrq = rq
+                            val sn = if (ss.ssSinr != un) ss.ssSinr else ss.csiSinr
+                            if (sn != un) sinr = sn.toFloat()
+                        } else if (ss.dbm != un && ss.dbm < 0) {
+                            val pci = (ci.cellIdentity as? CellIdentityNr)?.pci
+                            nb.add(NeighborCell("5G · PCI ${pci ?: "?"}", ss.dbm))
+                        }
+                    }
+                }
+                is CellInfoWcdma -> if (!ci.isRegistered) {
+                    val d = ci.cellSignalStrength.dbm
+                    if (d != un && d < 0) nb.add(NeighborCell("3G · PSC ${ci.cellIdentity.psc}", d))
+                }
+                is CellInfoGsm -> if (!ci.isRegistered) {
+                    val d = ci.cellSignalStrength.dbm
+                    if (d != un && d < 0) nb.add(NeighborCell("2G · ARFCN ${ci.cellIdentity.arfcn}", d))
+                }
+                else -> {}
+            }
+        } catch (_: Throwable) {
+        }
+    }
+    nb.sortByDescending { it.dbm }
+    return CellExtra(rsrq, sinr, roaming, nb)
+}
+
+private val CompassDirs = arrayOf("С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ")
+
+private fun dirName(deg: Float): String {
+    val d = ((deg % 360f) + 360f) % 360f
+    return CompassDirs[((d / 45f) + 0.5f).toInt() % 8]
+}
+
+/** Карточка «Направление на вышку»: азимут и стрелка-компас, которая поворачивается вместе с телефоном. */
+@Composable
+private fun TowerCompassCard(bearing: Float?, declination: Float) {
+    val context = LocalContext.current
+    var heading by remember { mutableFloatStateOf(Float.NaN) }
+    DisposableEffect(bearing) {
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val sensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val rm = FloatArray(9)
+        val ori = FloatArray(3)
+        val l = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) {
+                SensorManager.getRotationMatrixFromVector(rm, e.values)
+                SensorManager.getOrientation(rm, ori)
+                val az = (Math.toDegrees(ori[0].toDouble()).toFloat() + declination + 360f) % 360f
+                val cur = heading
+                heading = if (cur.isNaN()) az else {
+                    var dd = az - cur
+                    while (dd > 180f) dd -= 360f
+                    while (dd < -180f) dd += 360f
+                    (cur + dd * 0.18f + 360f) % 360f
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        if (bearing != null && sm != null && sensor != null) {
+            sm.registerListener(l, sensor, SensorManager.SENSOR_DELAY_UI)
+        }
+        onDispose { sm?.unregisterListener(l) }
+    }
+    NeonCard(NeonCyan) {
+        SectionTitle("Направление на вышку")
+        if (bearing == null) {
+            HintText("Появится после «Уточнить по базе»: нужен ключ OpenCellID и чтобы вышка была в его базе.")
+        } else {
+            InfoRow("Азимут", "${bearing.toInt()}° · ${dirName(bearing)}", NeonGreen)
+            Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(140.dp)) {
+                    val c = center
+                    val r = size.minDimension / 2f
+                    val hd = if (heading.isNaN()) 0f else heading
+                    val rel = (bearing - hd) * 0.0174533f
+                    val north = -hd * 0.0174533f
+                    drawCircle(Color.White.copy(alpha = 0.10f), r, c, style = Stroke(1.5.dp.toPx()))
+                    drawCircle(Color.White.copy(alpha = 0.05f), r * 0.55f, c, style = Stroke(1.dp.toPx()))
+                    // север: жёлтая точка на кольце
+                    drawCircle(NeonAmber, 4.dp.toPx(), Offset(c.x + r * sin(north), c.y - r * cos(north)))
+                    // стрелка на вышку
+                    val dx = sin(rel)
+                    val dy = -cos(rel)
+                    val tip = Offset(c.x + dx * r * 0.78f, c.y + dy * r * 0.78f)
+                    val tail = Offset(c.x - dx * r * 0.22f, c.y - dy * r * 0.22f)
+                    val sw = 4.dp.toPx()
+                    drawLine(NeonGreen.copy(alpha = 0.30f), tail, tip, strokeWidth = sw * 2.4f, cap = StrokeCap.Round)
+                    drawLine(NeonGreen, tail, tip, strokeWidth = sw, cap = StrokeCap.Round)
+                    for (sgn in intArrayOf(-1, 1)) {
+                        val a = rel + 2.6f * sgn
+                        drawLine(
+                            NeonGreen, tip,
+                            Offset(tip.x + sin(a) * r * 0.22f, tip.y - cos(a) * r * 0.22f),
+                            strokeWidth = sw, cap = StrokeCap.Round
+                        )
+                    }
+                    drawCircle(Color.White, 3.dp.toPx(), c)
+                }
+            }
+            HintText("Стрелка показывает на вышку, если держать телефон ровно. Жёлтая точка — север.")
+        }
+    }
+}
+
+/** Данные соседних вышек для сцены: сила (0..1, −1 = нет) для трёх силуэтов. */
+private class NbState {
+    var q0 = -1f
+    var q1 = -1f
+    var q2 = -1f
+    fun q(i: Int): Float = when (i) {
+        0 -> q0
+        1 -> q1
+        else -> q2
     }
 }
 
@@ -380,9 +602,27 @@ private fun SotaScene(
     tech: String,
     color: Color,
     modifier: Modifier = Modifier,
-    onArrive: () -> Unit
+    onArrive: () -> Unit,
+    nq0: Float = -1f,
+    nq1: Float = -1f,
+    nq2: Float = -1f,
+    hoToken: Int = 0
 ) {
     val clock = remember { Animatable(0f) }
+    // соседние вышки (призрачные силуэты) и анимация переключения на другую вышку (0..1, 1 = нет)
+    val nb = remember { NbState() }
+    SideEffect {
+        nb.q0 = nq0
+        nb.q1 = nq1
+        nb.q2 = nq2
+    }
+    val hoAnim = remember { Animatable(1f) }
+    LaunchedEffect(hoToken) {
+        if (hoToken > 0) {
+            hoAnim.snapTo(0f)
+            hoAnim.animateTo(1f, tween(2600, easing = LinearEasing))
+        }
+    }
     val inf = rememberInfiniteTransition(label = "sota")
     val blink by inf.animateFloat(
         0f, 1f, infiniteRepeatable(tween(1600, easing = LinearEasing)), label = "blink"
@@ -426,7 +666,7 @@ private fun SotaScene(
                 val pc = buildPhoneCache(size.width, size.height, operator, measurer)
                 val tc = buildTowerCache(size.width, size.height, color)
                 val gc = SceneCache(size.width, size.height, tc)
-                onDrawBehind { drawSota(clock.value, blink, barsAnim, qAnim, color, pc, tc, gc, fs, flowT, rateAnim, flowAmt) }
+                onDrawBehind { drawSota(clock.value, blink, barsAnim, qAnim, color, pc, tc, gc, fs, flowT, rateAnim, flowAmt, nb, hoAnim.value) }
             }
     )
 }
@@ -2317,7 +2557,9 @@ private fun DrawScope.drawSota(
     fs: FlowState,
     flowT: Float,
     rate: Float,
-    flowAmt: Float
+    flowAmt: Float,
+    nb: NbState,
+    ho: Float
 ) {
     // t: 0..1 — импульс передачи, дальше (до 2) — пауза; волна и вспышка в паузе уже погасли
     val t = ms / SOTA_PULSE_MS
@@ -2328,8 +2570,11 @@ private fun DrawScope.drawSota(
     val glassCyan = Color(0xFF00E5FF)
 
     // ---- цвета волн и делений по реальному уровню сигнала (q: 0 — слабый, 1 — хороший) ----
-    val glowC = lerp(WaveWeakGlow, WaveGoodGlow, q)
-    val coreC = lerp(WaveWeakCore, WaveGoodCore, q)
+    // поколение сети: 5G — узкие «направленные» лучи в сиренево-голубых тонах, 2G/3G — шире, мягче и реже
+    val nar5 = smooth01((rate - 0.72f) / 0.28f)
+    val lowG = smooth01((0.60f - rate) / 0.30f)
+    val glowC = lerp(lerp(WaveWeakGlow, WaveGoodGlow, q), Color(0xFFA77BFF), 0.38f * nar5)
+    val coreC = lerp(lerp(WaveWeakCore, WaveGoodCore, q), Color(0xFFE6D6FF), 0.35f * nar5)
     val barColor = lerp(WaveWeakCore, WaveGoodGlow, q)
 
     // ---- геометрия ----
@@ -2399,6 +2644,7 @@ private fun DrawScope.drawSota(
     val rm = (ms - SOTA_REPLY_MS) / SOTA_REPLY_DUR
     val rf = if (rm in 0.72f..1.25f) sin((rm - 0.72f) / 0.53f * pi) else 0f
     val send = (1f - t / 0.25f).coerceAtLeast(0f)
+    drawGhostTowers(nb, w, h, u, blink, ho, glowC, target, pc.ringThin)
     drawTower(tc, gc, ms, blink, color, send, rf, q)
 
     // ================= РАДИОВОЛНА =================
@@ -2444,7 +2690,7 @@ private fun DrawScope.drawSota(
     }
 
     // фронты: число и густота зависят от реального уровня сигнала — при хорошем сигнале их больше и они плотнее
-    val nF = 2f + 4f * q
+    val nF = (2f + 4f * q) * (0.55f + 0.45f * smooth01((rate - 0.30f) / 0.42f))
     val spacing = 0.075f - 0.035f * q
     val am = 0.55f + 0.45f * q
     for (k in 0..5) {
@@ -2454,8 +2700,8 @@ private fun DrawScope.drawSota(
         val e = smooth01((t - k * spacing) / 0.50f)
         if (e <= 0f || e >= 1f) continue
         val r = 8f * u + (dist - 8f * u) * e
-        val a = sin(e * pi).let { it * sqrt(it) } * (1f - k * 0.12f) * wk * am
-        val sweep = 62f - 10f * e
+        val a = sin(e * pi).let { it * sqrt(it) } * (1f - k * 0.12f) * wk * am * (1f - 0.25f * lowG)
+        val sweep = (62f - 10f * e) * (1f + 0.22f * lowG) * (1f - 0.38f * nar5)
         rotate(angleDeg, pivot = emitter) {
             val tl = Offset(emitter.x - r, emitter.y - r)
             val sz = Size(r * 2f, r * 2f)
@@ -2463,6 +2709,15 @@ private fun DrawScope.drawSota(
             drawArc(glowC.copy(alpha = 0.26f * a), -sweep / 2f, sweep, false, tl, sz, style = gc.sw6)
             drawArc(coreC.copy(alpha = 0.85f * a), -sweep / 2f, sweep, false, tl, sz, style = pc.ringThin)
         }
+    }
+
+    // 5G: тонкий направленный луч (beamforming) от вышки к телефону
+    if (nar5 > 0.02f && t < 0.62f) {
+        val bp = smooth01(t / 0.52f)
+        val ba = nar5 * sin(smooth01(t / 0.62f) * pi) * 0.6f
+        val bt = Offset(emitter.x + dx * bp, emitter.y + dy * bp)
+        drawLine(glowC.copy(alpha = 0.35f * ba), emitter, bt, strokeWidth = 4.5f * u, cap = StrokeCap.Round)
+        drawLine(coreC.copy(alpha = ba), emitter, bt, strokeWidth = 1.2f * u, cap = StrokeCap.Round)
     }
 
     // светящийся «пакет» с хвостом вдоль луча (хвост короче при слабом сигнале)
@@ -2536,8 +2791,10 @@ private fun DrawScope.drawSota(
     // передние дуги волн приёма (поверх корпуса)
     translate(px, py) { drawRecvRings(pc, t, true, glowC, coreC, q) }
 
-    // ---- шкала сигнала над телефоном: появляется при приёме, деления зажигаются по очереди, гаснет вместе с экраном ----
-    drawSignalScale(px + ph * 0.06f + shakeX, py - ph * 0.5f + shakeY, u, bars, barColor, scr, rs)
+    // ---- шкала сигнала над телефоном: появляется при приёме, деления зажигаются медленно по очереди, потом плавно гаснет ----
+    // своя видимость, медленнее экрана: плавно появляется, деления зажигаются по одному (~2,1 с), держится, потом плавно гаснет (к ~4,3 с)
+    val sVis = if (rs < 0f) 0f else smooth01(rs / 0.5f) * (1f - smooth01((rs - 3.3f) / 1.0f))
+    drawSignalScale(px + ph * 0.06f + shakeX, py - ph * 0.5f + shakeY, u, bars, barColor, sVis, rs)
 
     // ---- ПОТОК ПАКЕТОВ ВВЕРХ (телефон → вышка): мятные «бусины» идут по линии ответа, их меньше, чем вниз ----
     if (flowAmt > 0.01f) {
@@ -2616,6 +2873,53 @@ private fun DrawScope.drawSota(
 }
 
 /**
+ * Соседние вышки: до трёх тонких голографических силуэтов в небе сцены; чем сильнее сигнал соседа, тем ярче силуэт и маяк.
+ * При смене обслуживающей вышки ([ho] идёт 0 → 1) самый сильный сосед вспыхивает, расходится кольцо, к телефону летит огонёк.
+ * Объекты не создаются: только числа и готовая кисть [thin].
+ */
+private fun DrawScope.drawGhostTowers(
+    nb: NbState, w: Float, h: Float, u: Float, blink: Float, ho: Float, glow: Color, target: Offset, thin: Stroke
+) {
+    val steel = Color(0xFF9CC4E4)
+    for (i in 0..2) {
+        val q = nb.q(i)
+        if (q < 0f) continue
+        val x = w * (0.47f + 0.095f * i)
+        val base = h * (0.215f - 0.022f * i)
+        val hg = h * (0.15f - 0.025f * i)
+        val half = hg * 0.20f
+        val top = base - hg
+        val tipY = top - hg * 0.18f
+        val flare = ho < 1f && i == 0
+        val boost = if (flare) sin(ho * 3.14159f) else 0f
+        val a = (0.16f + 0.30f * q + 0.45f * boost).coerceAtMost(0.95f)
+        val sw = 1.1f * u
+        val c = steel.copy(alpha = a)
+        drawLine(c, Offset(x, top), Offset(x - half, base), strokeWidth = sw)
+        drawLine(c, Offset(x, top), Offset(x + half, base), strokeWidth = sw)
+        for (k in 1..3) {
+            val f = k / 4f
+            val yy = top + hg * f
+            val hw = half * f
+            drawLine(c, Offset(x - hw, yy), Offset(x + hw, yy), strokeWidth = sw * 0.8f)
+        }
+        drawLine(c, Offset(x, top), Offset(x, tipY), strokeWidth = sw)
+        val bl = 0.45f + 0.55f * (0.5f + 0.5f * sin(blink * 6.2832f + i * 2.1f))
+        drawCircle(glow.copy(alpha = ((0.25f + 0.5f * q) * bl + 0.5f * boost).coerceIn(0f, 1f)), 2.2f * u, Offset(x, tipY))
+        if (flare) {
+            drawCircle(glow.copy(alpha = 0.7f * (1f - ho)), (4f + 26f * smooth01(ho)) * u, Offset(x, tipY), style = thin)
+            val la = boost * 0.55f
+            drawLine(glow.copy(alpha = la), Offset(x, tipY), target, strokeWidth = 1.3f * u)
+            val bp = smooth01(ho * 1.25f)
+            drawCircle(
+                Color.White.copy(alpha = (la + 0.2f).coerceAtMost(1f)), 2.4f * u,
+                Offset(x + (target.x - x) * bp, tipY + (target.y - tipY) * bp)
+            )
+        }
+    }
+}
+
+/**
  * Шкала сигнала над телефоном: появляется в момент приёма и зажигает деления по очереди до реального уровня
  * (1, 2, 3 или 4 по dBm), потом гаснет вместе с экраном телефона. Цвет — от янтарного к мятному по качеству сигнала.
  * Соединена с телефоном тонкой пунктирной линией. [vis] (0..1) — общая видимость (как у экрана), [rs] — секунды с момента приёма.
@@ -2641,11 +2945,11 @@ private fun DrawScope.drawSignalScale(
         drawLine(color.copy(alpha = 0.50f * vis), Offset(cx, y1), Offset(cx, y2), strokeWidth = 1.3f * u, cap = StrokeCap.Round)
     }
     drawCircle(color.copy(alpha = 0.65f * vis), 1.9f * u, Offset(cx, dashB))
-    // деления: контуры видны всегда, горят по очереди (пауза ~0,14 с), в момент зажигания короткая белая вспышка
+    // деления: контуры видны всегда, горят медленно по очереди (около 0,55 с на деление), в момент зажигания белая вспышка
     for (i in 0..3) {
         val bh = (6f + 5f * i) * u
         val bx = x0 + i * (bw + gap)
-        val ign = ((rs - 0.15f - 0.14f * i) / 0.12f).coerceIn(0f, 1f)
+        val ign = ((rs - 0.35f - 0.55f * i) / 0.45f).coerceIn(0f, 1f)
         val lit = (bars - i).coerceIn(0f, 1f) * ign
         drawRoundRect(Color.White.copy(alpha = 0.14f * vis), Offset(bx, base - bh), Size(bw, bh), CornerRadius(1.8f * u))
         if (lit > 0.01f) {
