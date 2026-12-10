@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -23,6 +24,7 @@ import kotlin.math.min
 private const val RAINBOW_AGSL = """
 uniform float2 iR;    // x = ширина, y = высота полосы (px)
 uniform float4 iA;    // x = фаза, y = сдвиг оттенка 0..1, z = пульсация 0..1, w = опорная высота волны (px)
+uniform float2 iB;    // x = уровень музыки 0..1 (свечение, яркость), y = «выброс» шлейфа на удар 0..1
 uniform float iOY;    // смещение полосы по вертикали (px), чтобы координаты волны были локальными
 
 const float TAU = 6.2831853;
@@ -51,13 +53,14 @@ half4 main(float2 fc) {
     float3 acc = float3(0.0);
     for (int n = 0; n < N; n++) {
         float fn = float(n);
-        float pn = iA.x - fn * 0.092;
+        float pn = iA.x - fn * 0.092 * (1.0 + 0.35 * iB.y);   // на удар шлейф вытягивается
         float c = 2.0 + 0.3 * sin(pn * 0.06);
-        float br = (1.0 + 0.08 * sin(pn * 0.18)) * (1.0 + iA.z * 0.3);
-        float sc = exp(0.040 * fn);              // шлейф «расходится» от центра, как в оригинале
-        float wgt = 1.33 * exp(-0.140 * fn) / (1.0 + 0.133 * fn);
-        float sgC = 7.5 * sk * (1.0 + 0.133 * fn);
-        float sgG = 23.0 * sk * (1.0 + 0.133 * fn);
+        float br = (1.0 + 0.08 * sin(pn * 0.18)) * (1.0 + iA.z * 0.18);
+        float sc = exp((0.040 + 0.022 * iB.y) * fn);              // шлейф «расходится» от центра, как в оригинале
+        float wgt = 1.33 * exp(-(0.140 - 0.035 * iB.y) * fn) / (1.0 + 0.133 * fn);
+        float glow = 1.0 + 0.22 * iB.x;                  // на бас ореол шире
+        float sgC = 7.5 * sk * glow * (1.0 + 0.133 * fn);
+        float sgG = 23.0 * sk * glow * (1.0 + 0.133 * fn);
 
         float y1 = (sin(TAU * c * t + pn) + 0.25 * sin(TAU * c * 2.3 * t - pn * 1.4)) / 1.35 * 0.20;
         float y2 = sin(TAU * c * t - pn * 0.5 + 1.2) * 0.13;
@@ -68,6 +71,8 @@ half4 main(float2 fc) {
         acc += (wgt * 0.7 * a1) * col1;
         acc += (wgt * 0.56 * a2) * col2;
     }
+
+    acc *= 1.0 + 0.30 * iB.x;                        // на бас чуть ярче
 
     // тональная компрессия, оттенок сохраняется
     float m = max(acc.r, max(acc.g, acc.b)) + 1e-4;
@@ -90,11 +95,21 @@ half4 main(float2 fc) {
 }
 """
 
+// 2π * 50: все множители фазы в шейдере целые кратные, поэтому на стыке нет скачка
+private val PHASE_WRAP = (2.0 * Math.PI * 50.0).toFloat()
+
 private class RainbowShaderHolder {
     var shader: RuntimeShader? = null
     var brush: ShaderBrush? = null
     var failed = false
-    var smooth = 0f
+
+    // состояние времени и музыки (меняется только в draw, без рекомпозиции)
+    var lastT = -1f
+    var phase = 0f
+    var hueT = 0f
+    var level = 0f      // быстро растёт, медленно спадает: свечение, яркость, скорость течения
+    var slow = 0f       // медленное среднее: на его фоне ищем удары
+    var kick = 0f       // «выброс» шлейфа на сильный удар
 
     fun ensure() {
         if (shader == null && !failed) {
@@ -114,7 +129,10 @@ private class RainbowShaderHolder {
  * поэтому рекомпозиции на каждом кадре нет. Частота кадров = частота экрана.
  *
  * [heightScale] - во сколько раз увеличить высоту волны относительно оригинала (на телефоне в портрете ~2).
- * [pulse] - необязательная пульсация 0..1 (например, уровень музыки); 0 = спокойная волна.
+ * [pulse] - необязательный уровень музыки 0..1; 0 = спокойная волна. На него волна отвечает тремя способами:
+ *  1) на бас ореол шире и ярче (форма не двигается),
+ *  2) от громкости течёт быстрее на 35% (фаза копится, без рывков),
+ *  3) на сильный удар шлейф на миг вытягивается и расходится от центра.
  * Рассчитано на тёмный фон.
  */
 @Composable
@@ -131,25 +149,39 @@ fun RainbowWaveScreen(
     }
 
     Canvas(modifier) {
-        val timeSec = clock.value       // читается только в draw: без рекомпозиции
+        val tNow = clock.value          // читается только в draw: без рекомпозиции
         val w = size.width
         val h = size.height
         val ref = min(h, w * 0.34f * heightScale)           // опорная высота: форма как в оригинале (1000x340)
         val band = min(h, ref)                       // рисуем только полосу вокруг волны
         val top = (h - band) / 2f
 
+        // ---- музыка. Форма волны течёт сама; музыка только мягко меняет параметры вокруг неё
+        val dt = if (holder.lastT < 0f) 0.008f else (tNow - holder.lastT).coerceIn(0f, 0.05f)
+        holder.lastT = tNow
         val target = pulse().coerceIn(0f, 1f)
-        holder.smooth += (target - holder.smooth) * (if (target > holder.smooth) 0.35f else 0.06f)
+        // быстрый рост (~50 мс), медленный спад (~250 мс): ни дёрганья, ни залипания
+        holder.level += (target - holder.level) * min(1f, dt * (if (target > holder.level) 18f else 4f))
+        holder.slow += (target - holder.slow) * min(1f, dt * 1.5f)
+        // удар = резкий подъём над медленным средним, с порогом против шума
+        val kickTarget = ((target - holder.slow - 0.10f).coerceAtLeast(0f) * 4f).coerceAtMost(1f)
+        if (kickTarget > holder.kick) holder.kick += (kickTarget - holder.kick) * min(1f, dt * 20f)
+        else holder.kick = max(0f, holder.kick - dt * 2.5f)
 
-        val phase = (timeSec * 0.70f) % (2f * Math.PI.toFloat() * 50f)
-        val hue = (0.52f + timeSec * 0.024f) % 1f
+        // фаза копится по кадрам (а не считается от времени), поэтому скорость меняется без рывков
+        val speed = 1f + 0.35f * holder.level
+        holder.phase = (holder.phase + dt * 0.70f * speed) % PHASE_WRAP
+        holder.hueT = (holder.hueT + dt * 0.024f * (1f + 0.5f * holder.level)) % 1f
+        val phase = holder.phase
+        val hue = (0.52f + holder.hueT) % 1f
 
         val sh = holder.shader
         val br = holder.brush
         if (sh != null && br != null && !holder.failed) {
             try {
                 sh.setFloatUniform("iR", w, band)
-                sh.setFloatUniform("iA", phase, hue, holder.smooth, ref)
+                sh.setFloatUniform("iA", phase, hue, holder.level, ref)
+                sh.setFloatUniform("iB", holder.level, holder.kick)
                 sh.setFloatUniform("iOY", top)
                 drawRect(brush = br, topLeft = Offset(0f, top), size = Size(w, band))
                 return@Canvas
