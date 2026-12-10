@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -234,17 +235,26 @@ private fun ScreensaverRow(info: ScreensaverInfo, onPlay: () -> Unit) {
     }
 }
 
-/** Тумблер «Пульс в такт музыке» и запрос доступа к звуку для анализатора ритма. */
+/** Тумблер «Пульс в такт музыке», переключатель микрофона и запрос доступа к звуку. */
 @Composable
 private fun PulseCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val flow = remember { SettingsRepository.isPulseEnabled(context) }
     val enabled by flow.collectAsState(initial = true)
+    remember { MusicPulse.loadPrefs(context) }
+    val micOn by MusicPulse.micEnabled
     var granted by remember { mutableStateOf(MusicPulse.hasPermission(context)) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         granted = ok
     }
+    val switchColors = SwitchDefaults.colors(
+        checkedThumbColor = Color.White,
+        checkedTrackColor = NeonGreen,
+        uncheckedThumbColor = Color(0xFFAAAAAA),
+        uncheckedTrackColor = Color(0xFF2A2A36),
+        uncheckedBorderColor = Color(0xFF555566)
+    )
 
     SectionTitle("Пульс")
     NeonCard(color = NeonGreen) {
@@ -265,7 +275,7 @@ private fun PulseCard() {
                     )
                 )
                 Text(
-                    text = "заставка подпрыгивает и вспыхивает в такт музыке, кроме разбитого экрана",
+                    text = "заставка откликается на такт музыки",
                     style = CaptionStyle.copy(fontSize = 13.sp)
                 )
             }
@@ -277,25 +287,40 @@ private fun PulseCard() {
                     scope.launch { SettingsRepository.setPulseEnabled(context, value) }
                     if (value && !granted) launcher.launch(Manifest.permission.RECORD_AUDIO)
                 },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = NeonGreen,
-                    uncheckedThumbColor = Color(0xFFAAAAAA),
-                    uncheckedTrackColor = Color(0xFF2A2A36),
-                    uncheckedBorderColor = Color(0xFF555566)
-                )
+                colors = switchColors
             )
         }
-        if (enabled) {
-            HintText(
-                if (granted) "Работает по реальному звуку музыки."
-                else "Доступ к звуку не выдан: пульс идёт ровно, без привязки к ритму. Микрофон не записывается."
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Слушать через микрофон",
+                modifier = Modifier.weight(1f),
+                style = BodyStyle.copy(
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             )
-            if (!granted) {
-                NeonButton(text = "Выдать доступ", color = NeonGreen) {
-                    launcher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = micOn,
+                onCheckedChange = { value ->
+                    AudioEngine.click()
+                    MusicPulse.setMicEnabled(context, value)
+                    if (value && !granted) launcher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                colors = switchColors
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        NeonButton(text = "Включить", color = NeonGreen) {
+            AudioEngine.click()
+            scope.launch { SettingsRepository.setPulseEnabled(context, true) }
+            MusicPulse.setMicEnabled(context, true)
+            if (!granted) launcher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 }

@@ -1,15 +1,24 @@
 package com.invisible.app.audio
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.media.audiofx.Visualizer
+import android.os.Build
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -18,13 +27,27 @@ import kotlin.math.sqrt
  * - [pulse]: общий ритм 0..1 с упругой атакой и плавным спадом на 120 FPS.
  * - [bands]: 8 независимых сглаженных уровней (0..1) от суб-баса/бочки до верхов/тарелок.
  *
- * Источник: системный [Visualizer], подключённый к плееру фоновой музыки. Он читает только уровни звука
- * самого приложения, микрофон не записывается, но Android требует для него разрешение RECORD_AUDIO.
- * Если разрешения нет или музыка не играет, [pulse] остаётся плавным «дыханием», а [bands] затихают в 0.
+ * Два источника звука:
+ * 1) системный [Visualizer], подключённый к плееру фоновой музыки приложения (по умолчанию);
+ * 2) микрофон телефона ([micEnabled] = true): слушает музыку с ТВ, компьютера и т.д. Звук с микрофона
+ *    нигде не сохраняется и никуда не отправляется, только считаются уровни. Включается в Настройки > Пульс.
+ * Android требует для обоих источников разрешение RECORD_AUDIO.
+ * Если разрешения нет или звука нет, [pulse] остаётся плавным «дыханием», а [bands] затихают в 0.
  */
 object MusicPulse {
 
     const val BAND_COUNT = 8
+
+    // Микрофон: параметры (при необходимости подстраиваются здесь).
+    private const val MIC_RATE = 44100
+    private const val MIC_N = 1024
+    private const val MIC_HOP = 512
+    /** Минимальный «пик» спектра для автоусиления: ниже него микрофон не усиливается (тишина остаётся тишиной). */
+    private const val MIC_PEAK_FLOOR = 0.010f
+    /** Громкость (RMS, 0..1), выше которой считаем, что рядом играет звук. */
+    private const val MIC_SIGNAL_RMS = 0.006f
+    /** Сколько после последнего звука заставка ещё считается «живой», затем возвращается ровное дыхание. */
+    private const val MIC_SILENCE_NS = 2_000_000_000L
 
     /** Текущий общий пульс 0..1. Обновляется каждый кадр через [tick]. */
     val pulse = mutableFloatStateOf(0f)
@@ -50,6 +73,25 @@ object MusicPulse {
     @Volatile
     var beatStrength: Float = 0f
         private set
+
+    /** Слушать музыку через микрофон телефона вместо плеера приложения. Сохраняется между запусками. */
+    val micEnabled = mutableStateOf(false)
+    private var prefsLoaded = false
+
+    @Volatile private var micActive = false
+    @Volatile private var micRunning = false
+    @Volatile private var lastSignalNs = 0L
+    private var micThread: Thread? = null
+    private var micPeak = MIC_PEAK_FLOOR
+
+    // Предвыделенные таблицы для FFT микрофона (Zero-GC).
+    private val micWindow = FloatArray(MIC_N) { (0.5 - 0.5 * cos(2.0 * PI * it / (MIC_N - 1))).toFloat() }
+    private val micCos = FloatArray(MIC_N / 2) { cos(2.0 * PI * it / MIC_N).toFloat() }
+    private val micSin = FloatArray(MIC_N / 2) { (-sin(2.0 * PI * it / MIC_N)).toFloat() }
+    private val micRev = IntArray(MIC_N).also { rev ->
+        val bits = Integer.numberOfTrailingZeros(MIC_N)
+        for (i in 0 until MIC_N) rev[i] = Integer.reverse(i) ushr (32 - bits)
+    }
 
     @Volatile private var onsetNs = 0L
     @Volatile private var onsetStrength = 0f
@@ -77,16 +119,41 @@ object MusicPulse {
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences("music_pulse", Context.MODE_PRIVATE)
+
+    /** Читает сохранённый переключатель микрофона (один раз за запуск). */
+    fun loadPrefs(context: Context) {
+        if (prefsLoaded) return
+        prefsLoaded = true
+        micEnabled.value = prefs(context).getBoolean("mic", false)
+    }
+
+    /** Включает или выключает режим «слушать через микрофон» и запоминает выбор. */
+    fun setMicEnabled(context: Context, value: Boolean) {
+        loadPrefs(context)
+        micEnabled.value = value
+        prefs(context).edit().putBoolean("mic", value).apply()
+    }
+
     /**
-     * Подключает анализатор к играющей музыке и автоматически переподключается при смене аудиосессии.
-     * Если музыка остановлена, освобождает анализатор. Безопасно вызывать периодически.
+     * Подключает анализатор (микрофон или плеер приложения) и автоматически переподключается при смене
+     * источника или аудиосессии. Если звука нет, освобождает анализатор. Безопасно вызывать периодически.
      */
     @Synchronized
     fun tryAttach(context: Context) {
+        loadPrefs(context)
         if (!hasPermission(context)) {
-            if (isLive) release()
+            if (isLive || micActive) release()
             return
         }
+        if (micEnabled.value) {
+            if (isLive && micActive && micThread?.isAlive == true) return
+            if (isLive || micActive) release()
+            startMic(context)
+            return
+        }
+        if (micActive) release()
         val session = AudioEngine.homeSessionId()
         if (session == null) {
             if (isLive) release()
@@ -121,6 +188,152 @@ object MusicPulse {
             visualizer = null
             attachedSessionId = -1
             isLive = false
+        }
+    }
+
+    /** Запускает чтение микрофона: фреймы по 1024 отсчёта с шагом 512 -> FFT -> тот же анализ, что у Visualizer. */
+    @SuppressLint("MissingPermission")
+    private fun startMic(context: Context) {
+        val minBuf = AudioRecord.getMinBufferSize(
+            MIC_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuf <= 0) return
+        val bufBytes = max(minBuf, MIC_N * 4)
+
+        val sources = ArrayList<Int>(2)
+        if (Build.VERSION.SDK_INT >= 24) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true") {
+                sources.add(MediaRecorder.AudioSource.UNPROCESSED)
+            }
+        }
+        sources.add(MediaRecorder.AudioSource.MIC)
+
+        var rec: AudioRecord? = null
+        for (src in sources) {
+            val r = try {
+                AudioRecord(
+                    src, MIC_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes
+                )
+            } catch (_: Throwable) {
+                null
+            }
+            if (r != null && r.state == AudioRecord.STATE_INITIALIZED) {
+                val started = try {
+                    r.startRecording()
+                    r.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                } catch (_: Throwable) {
+                    false
+                }
+                if (started) {
+                    rec = r
+                    break
+                }
+            }
+            runCatching { r?.release() }
+        }
+        val record = rec ?: return
+
+        prevMag.fill(0f)
+        micPeak = MIC_PEAK_FLOOR
+        lastSignalNs = 0L
+        micRunning = true
+        micActive = true
+        isLive = true
+        val t = Thread({ micLoop(record) }, "MusicPulse-mic")
+        t.isDaemon = true
+        micThread = t
+        t.start()
+    }
+
+    private fun micLoop(rec: AudioRecord) {
+        val n = MIC_N
+        val hop = MIC_HOP
+        val frame = FloatArray(n)
+        val pcm = ShortArray(hop)
+        val re = FloatArray(n)
+        val im = FloatArray(n)
+        val out = ByteArray(n)
+        try {
+            while (micRunning) {
+                var got = 0
+                while (got < hop && micRunning) {
+                    val r = rec.read(pcm, got, hop - got)
+                    if (r <= 0) return
+                    got += r
+                }
+                if (!micRunning) break
+
+                System.arraycopy(frame, hop, frame, 0, n - hop)
+                var sumSq = 0f
+                for (i in 0 until hop) {
+                    val s = pcm[i] / 32768f
+                    frame[n - hop + i] = s
+                    sumSq += s * s
+                }
+                if (sqrt(sumSq / hop) > MIC_SIGNAL_RMS) lastSignalNs = System.nanoTime()
+
+                for (i in 0 until n) {
+                    re[i] = frame[i] * micWindow[i]
+                    im[i] = 0f
+                }
+                fftInPlace(re, im)
+
+                var peak = 0f
+                for (k in 1 until n / 2) {
+                    val m = sqrt(re[k] * re[k] + im[k] * im[k]) * 4f / n
+                    if (m > peak) peak = m
+                }
+                // Автоусиление: самый сильный пик спектра -> примерно 110 из 127, но не усиливаем тишину.
+                micPeak = max(MIC_PEAK_FLOOR, max(peak, micPeak * 0.9985f))
+                val g = 110f * 4f / n / micPeak
+                out[0] = 0
+                out[1] = 0
+                for (k in 1 until n / 2) {
+                    out[2 * k] = (re[k] * g).roundToInt().coerceIn(-127, 127).toByte()
+                    out[2 * k + 1] = (im[k] * g).roundToInt().coerceIn(-127, 127).toByte()
+                }
+                onFft(out, MIC_RATE * 1000)
+            }
+        } catch (_: Throwable) {
+            // микрофон занят другим приложением или отозван: поток завершится, tryAttach попробует снова
+        } finally {
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
+        }
+    }
+
+    /** Классический FFT (radix-2) на месте, N = [MIC_N]. */
+    private fun fftInPlace(re: FloatArray, im: FloatArray) {
+        val n = MIC_N
+        for (i in 0 until n) {
+            val j = micRev[i]
+            if (j > i) {
+                val tr = re[i]; re[i] = re[j]; re[j] = tr
+                val ti = im[i]; im[i] = im[j]; im[j] = ti
+            }
+        }
+        var size = 2
+        while (size <= n) {
+            val half = size / 2
+            val step = n / size
+            var start = 0
+            while (start < n) {
+                for (k in 0 until half) {
+                    val wr = micCos[k * step]
+                    val wi = micSin[k * step]
+                    val i = start + k
+                    val j = i + half
+                    val tr = wr * re[j] - wi * im[j]
+                    val ti = wr * im[j] + wi * re[j]
+                    re[j] = re[i] - tr
+                    im[j] = im[i] - ti
+                    re[i] += tr
+                    im[i] += ti
+                }
+                start += size
+            }
+            size *= 2
         }
     }
 
@@ -215,7 +428,10 @@ object MusicPulse {
         val dt = if (lastTickNs == 0L) 0.008f else ((now - lastTickNs) / 1e9f).coerceIn(0f, 0.05f)
         lastTickNs = now
 
-        if (isLive) {
+        // С микрофона «живой» режим только пока рядом есть звук; в тишине возвращается ровное дыхание.
+        val live = isLive && (!micActive || (lastSignalNs != 0L && now - lastSignalNs < MIC_SILENCE_NS))
+
+        if (live) {
             val sinceOnset = ((now - onsetNs) / 1e9f).coerceAtLeast(0f)
             val target = max(onsetStrength * exp(-sinceOnset * 4.8f), 0.38f * level).coerceIn(0f, 1f)
             val tau = if (target > envelope) 0.040f else 0.180f
@@ -272,6 +488,11 @@ object MusicPulse {
     /** Отключает анализатор и обнуляет пульс и все полосы. */
     @Synchronized
     fun release() {
+        micRunning = false
+        micThread?.let { t -> if (t !== Thread.currentThread()) runCatching { t.join(300) } }
+        micThread = null
+        micActive = false
+        lastSignalNs = 0L
         runCatching { visualizer?.enabled = false }
         runCatching { visualizer?.release() }
         visualizer = null
