@@ -54,15 +54,15 @@ half4 main(float2 fc) {
     for (int n = 0; n < N; n++) {
         float fn = float(n);
         float pn = iA.x - fn * 0.092 * (1.0 + 0.35 * iB.y);   // на удар шлейф вытягивается
-        float c = 2.0 + 0.3 * sin(pn * 0.06);
+        float c = 1.45 + 0.3 * sin(pn * 0.06);          // меньше волн на экране = плавные округлые дуги
         float br = (1.0 + 0.08 * sin(pn * 0.18)) * (1.0 + iA.z * 0.18);
-        float sc = exp((0.040 + 0.022 * iB.y) * fn);              // шлейф «расходится» от центра, как в оригинале
+        float sc = exp((0.026 + 0.014 * iB.y) * fn);              // шлейф «расходится» от центра, как в оригинале
         float wgt = 1.33 * exp(-(0.140 - 0.035 * iB.y) * fn) / (1.0 + 0.133 * fn);
         float glow = 1.0 + 0.22 * iB.x;                  // на бас ореол шире
-        float sgC = 7.5 * sk * glow * (1.0 + 0.133 * fn);
-        float sgG = 23.0 * sk * glow * (1.0 + 0.133 * fn);
+        float sgC = 8.5 * sk * glow * (1.0 + 0.133 * fn);
+        float sgG = 26.0 * sk * glow * (1.0 + 0.133 * fn);
 
-        float y1 = (sin(TAU * c * t + pn) + 0.25 * sin(TAU * c * 2.3 * t - pn * 1.4)) / 1.35 * 0.20;
+        float y1 = (sin(TAU * c * t + pn) + 0.12 * sin(TAU * c * 2.3 * t - pn * 1.4)) / 1.15 * 0.20;
         float y2 = sin(TAU * c * t - pn * 0.5 + 1.2) * 0.13;
         float d1 = abs(q.y - (cy + y1 * env * H * br * sc));
         float d2 = abs(q.y - (cy + y2 * env * H * br * sc));
