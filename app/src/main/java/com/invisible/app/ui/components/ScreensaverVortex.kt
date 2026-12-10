@@ -79,7 +79,7 @@ uniform float3 iM2;
 uniform float iB;     // медленная фаза «дыхательных» вмятин (0..2π)
 uniform float iS;     // растяжение сферы по высоте (1 = круг; >1 = овал, ширина прежняя)
 uniform float4 iE;    // x = «вдох» от баса 0..1, y = радиус кольца-ударной волны (<0 = нет), z = сила кольца, w = аберрация 0..1
-uniform float iT;     // время искр 0..64 (кратно периоду скоростей, без скачка при обороте)
+uniform float iT;     // фаза закрутки слоёв 0..2π
 
 // высота рельефа: диагональные (~35°) S-образные параллельные складки + крупные медленные вмятины,
 // которые плавно уходят внутрь и возвращаются (фаза pb)
@@ -106,6 +106,17 @@ half3 pal(float x) {
     return c;
 }
 
+// закрутка слоёв: центр качается быстрее и сильнее, край медленнее (параллакс воронки); угол ограничен, спираль не накручивается
+float swirlAngle(float rr) {
+    float t = max(1.0 - rr, 0.0);
+    return 1.1 * sin(iT) * t * sqrt(t);
+}
+float2 rot2(float2 q, float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return float2(c * q.x - s * q.y, s * q.x + c * q.y);
+}
+
 half4 main(float2 fc) {
     float2 d0 = fc - iCR.xy;
     float2 p = float2(d0.x, d0.y / iS) / iCR.z;   // координаты считаются в растянутой системе: складки не сплющиваются
@@ -118,7 +129,7 @@ half4 main(float2 fc) {
 
     // первый проход: направление на сфере без рельефа, высота в этой точке
     float z0 = sqrt(max(1.0 - min(r0 * r0, 1.0), 0.0));
-    float3 v0 = float3(p.x, p.y, z0);
+    float3 v0 = float3(rot2(p, swirlAngle(r0)), z0);
     float3 o0 = normalize(iM0 * v0.x + iM1 * v0.y + iM2 * v0.z);   // единичный вектор: без скачка высоты на контуре (нет «колючек»)
     float h0 = hf(o0, ph, iB);
     // почти круглый силуэт: на контур идёт лишь ~30% рельефа, складки видны в основном светом
@@ -132,7 +143,8 @@ half4 main(float2 fc) {
     half3 col = half3(0.0);
     half bodyA = half(0.0);   // непрозрачность тела сферы (для прозрачного фона под вихрем)
     if (r < 1.0) {
-        float3 v = float3(p1.x, p1.y, zr);
+        float aSw = swirlAngle(r);
+        float3 v = float3(rot2(p1, aSw), zr);
         float3 o = normalize(iM0 * v.x + iM1 * v.y + iM2 * v.z);
         float h = hf(o, ph, iB);
 
@@ -144,7 +156,8 @@ half4 main(float2 fc) {
         float g1 = (hf(normalize(o + e * t1), ph, iB) - h) / e;
         float g2 = (hf(normalize(o + e * t2), ph, iB) - h) / e;
         float3 n = normalize(o - amp * 1.6 * (g1 * t1 + g2 * t2));   // нормаль берёт полный (усиленный) рельеф: гребни чётче
-        float3 nv = float3(dot(iM0, n), dot(iM1, n), dot(iM2, n));
+        float3 nv0 = float3(dot(iM0, n), dot(iM1, n), dot(iM2, n));
+        float3 nv = float3(rot2(nv0.xy, -aSw), nv0.z);   // нормаль возвращается в экранную систему с учётом закрутки
 
         // свет спереди-сверху-слева: ложбины темнее, гребни ярче, но тени не чёрные
         float ls = clamp(0.5 + 0.5 * dot(nv, normalize(float3(-0.25, -0.35, 0.90))), 0.0, 1.0);
@@ -191,7 +204,7 @@ half4 main(float2 fc) {
 
         // неоновая аберрация: на ударе края складок расходятся на красный и синий (по наклону к экрану), потом сходятся
         float3 gv = amp * 1.6 * (g1 * t1 + g2 * t2);
-        float2 sg = float2(dot(iM0, gv), dot(iM1, gv));
+        float2 sg = rot2(float2(dot(iM0, gv), dot(iM1, gv)), -aSw);
         float ed = smoothstep(0.35, 1.3, length(sg)) * iE.w;
         float sx = clamp(sg.x * 0.8, -1.0, 1.0);
         c += half3(half(max(sx, 0.0)), half(0.35 * (1.0 - abs(sx))), half(max(-sx, 0.0))) * half(ed * 0.75);
@@ -203,47 +216,6 @@ half4 main(float2 fc) {
         c = mix(c, c * half(0.55) + half3(0.05, 0.13, 0.50) * fres, half(1.0 - smoothstep(0.0, 0.55, zr)) * half(0.6));
         col = c * half(mask);
         bodyA = half(mask);
-    }
-
-    // ---- горизонт событий: тёмная дыра в центре с яркой неоновой каймой; на вдохе (бас) кайма ярче, дыра чуть уже
-    float inh = iE.x;
-    float rh = 0.15 * (1.0 - 0.18 * inh) * (1.0 + 0.025 * h0);
-    float holeM = 1.0 - smoothstep(rh * 0.90, rh, r0);
-    col *= half(1.0 - holeM);
-    float ab = iE.w;
-    float wd = 0.030 + 0.010 * inh;
-    float kR = (r0 - rh * (1.0 + 0.12 * ab)) / wd;   // аберрация кайма: красный уходит наружу, синий внутрь
-    float kG = (r0 - rh) / wd;
-    float kB = (r0 - rh * (1.0 - 0.12 * ab)) / wd;
-    float ang = atan(p.y, p.x);
-    half3 rimBase = mix(half3(0.15, 0.95, 1.0), half3(1.0, 0.25, 0.85), half(0.5 + 0.5 * sin(ang * 2.0 + iA.x)));
-    half3 rim = rimBase * half3(half(exp(-kR * kR)), half(exp(-kG * kG)), half(exp(-kB * kB))) * half(1.25 + 0.80 * inh);
-    half3 glowH = rimBase * half(exp(-max(r0 - rh, 0.0) * 8.0) * (1.0 - holeM) * (0.22 + 0.30 * inh));
-    col += rim + glowH;
-
-    // искры, затягиваемые в дыру: по спирали, чем ближе, тем быстрее; считаются «обратно» от пикселя (без тригонометрии на искру)
-    if (r0 > rh && r0 < 0.97) {
-        float w = clamp((r0 - rh) / (0.97 - rh), 0.0, 1.0);
-        float up = sqrt(max(1.0 - w, 0.0));   // положение вдоль пути: 0 снаружи, 1 у каймы (радиус = rh + (0.97 - rh) * (1 - up²))
-        float ap = ang * 0.15915494;
-        float fadeS = smoothstep(0.0, 0.08, up) * (1.0 - smoothstep(0.90, 1.0, up));
-        float sw = 0.0075 + 0.004 * up;
-        half3 sp = half3(0.0);
-        for (int i = 0; i < 12; i++) {
-            float fi = float(i);
-            float sd = fract(fi * 0.7548776 + 0.13);
-            float spd = (3.0 + floor(fract(fi * 0.5698403 + 0.31) * 5.0)) / 16.0;
-            float tr = fract(sd + iT * spd) - up;   // >0: пиксель лежит позади головы искры, т.е. на её хвосте
-            if (tr > 0.0) {
-                float aS = fract(fi * 0.618034) + up * up * 0.42;
-                float da = fract(ap - aS + 0.5) - 0.5;
-                float dd = da * 6.2831853 * r0 / sw;
-                float b = exp(-tr * 14.0 - dd * dd) * fadeS;
-                half3 tc = mix(half3(0.25, 0.95, 1.0), half3(1.0, 0.35, 0.9), half(fract(fi * 0.381966 + 0.2)));
-                sp += tc * half(b);
-            }
-        }
-        col += sp * half(1.3);
     }
 
     // расфокусированное боке-свечение за краем: цвет по экрану, быстро затухает
@@ -291,7 +263,7 @@ private class VortexState {
     var shockStr = 0f
     var aber = 0f           // аберрация 0..1, затухает после удара
     var rotT = 0f           // время вращения (ускоряется громкостью)
-    var sparkT = 0f         // время искр, по модулю 64
+    var twist = 0f          // фаза закрутки слоёв
 
     // центр вихря: аттрактор Лоренца + сглаживание
     var lx = 1f
@@ -494,7 +466,7 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     st.aber *= exp(-dt * 5f)
     val ringPos = if (st.shock >= 0f) 0.10f + 1.0f * (1f - (1f - st.shock) * (1f - st.shock)) else -5f
     val ringStr = if (st.shock >= 0f) (1f - st.shock) * (1f - st.shock) * st.shockStr else 0f
-    st.sparkT = (st.sparkT + dt * (0.9f + 0.9f * st.loud + 0.5f * st.inhale)) % 64f
+    st.twist = (st.twist + dt * 0.45f * (1f + 0.6f * st.loud)) % VTAU
 
     val amp = 0.105f + 0.030f * pulse              // размах складок
     val speed = 1f + 0.22f * pulse                 // скорость волн
@@ -533,7 +505,7 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
             sh.setFloatUniform("iS", ys)
             sh.setFloatUniform("iM2", -cp * sy0, sp, cp * cy0)
             sh.setFloatUniform("iE", st.inhale, ringPos, ringStr, st.aber)
-            sh.setFloatUniform("iT", st.sparkT)
+            sh.setFloatUniform("iT", st.twist)
             val reach = rad * V_REACH
             val reachY = reach * ys
             clipRect(px - reach, py - reachY, px + reach, py + reachY) {
