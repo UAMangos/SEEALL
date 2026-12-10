@@ -51,13 +51,13 @@ half4 main(float2 fc) {
     float3 acc = float3(0.0);
     for (int n = 0; n < N; n++) {
         float fn = float(n);
-        float pn = iA.x - fn * 0.077;
+        float pn = iA.x - fn * 0.092;
         float c = 2.0 + 0.3 * sin(pn * 0.06);
         float br = (1.0 + 0.08 * sin(pn * 0.18)) * (1.0 + iA.z * 0.3);
-        float sc = exp(0.0333 * fn);              // шлейф «расходится» от центра, как в оригинале
-        float wgt = 1.33 * exp(-0.165 * fn) / (1.0 + 0.133 * fn);
-        float sgC = 5.0 * sk * (1.0 + 0.133 * fn);
-        float sgG = 16.0 * sk * (1.0 + 0.133 * fn);
+        float sc = exp(0.040 * fn);              // шлейф «расходится» от центра, как в оригинале
+        float wgt = 1.33 * exp(-0.140 * fn) / (1.0 + 0.133 * fn);
+        float sgC = 7.5 * sk * (1.0 + 0.133 * fn);
+        float sgG = 23.0 * sk * (1.0 + 0.133 * fn);
 
         float y1 = (sin(TAU * c * t + pn) + 0.25 * sin(TAU * c * 2.3 * t - pn * 1.4)) / 1.35 * 0.20;
         float y2 = sin(TAU * c * t - pn * 0.5 + 1.2) * 0.13;
