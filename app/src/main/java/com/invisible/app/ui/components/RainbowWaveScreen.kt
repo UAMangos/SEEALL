@@ -50,7 +50,8 @@ half4 main(float2 fc) {
     float3 col1 = hsv(iA.y + t * 0.98, mix(0.90, 1.0, iB.z), 0.75 * (1.0 + 0.25 * iB.z));
     float3 col2 = hsv(iA.y + 0.5 + t * 0.95, mix(0.75, 1.0, iB.z), 0.55 * (1.0 + 0.25 * iB.z));
 
-    float3 acc = float3(0.0);
+    float3 acc1 = float3(0.0);
+    float3 acc2 = float3(0.0);
     for (int n = 0; n < N; n++) {
         float fn = float(n);
         float pn = iA.x - fn * 0.092 * (1.0 + 0.5 * iB.y);   // на удар шлейф вытягивается
@@ -59,8 +60,8 @@ half4 main(float2 fc) {
         float sc = exp((0.026 + 0.030 * iB.y) * fn);              // шлейф «расходится» от центра, как в оригинале
         float wgt = 1.33 * exp(-(0.140 - 0.035 * iB.y) * fn) / (1.0 + 0.133 * fn);
         float glow = 1.0 + 0.15 * iB.x + 0.35 * iB.w;                  // на бас ореол шире
-        float sgC = 8.5 * sk * glow * (1.0 + 0.133 * fn);
-        float sgG = 26.0 * sk * glow * (1.0 + 0.133 * fn);
+        float sgC = 7.3 * sk * glow * (1.0 + 0.133 * fn);
+        float sgG = 22.0 * sk * glow * (1.0 + 0.133 * fn);
 
         float y1 = (sin(TAU * c * t + pn) + 0.12 * sin(TAU * c * 2.3 * t - pn * 1.4)) / 1.15 * 0.20;
         float y2 = sin(TAU * c * t - pn * 0.5 + 1.2) * 0.13;
@@ -68,9 +69,13 @@ half4 main(float2 fc) {
         float d2 = abs(q.y - (cy + y2 * env * H * br * sc));
         float a1 = 0.7 * exp(-(d1 / sgC) * (d1 / sgC)) + 0.55 * exp(-(d1 / sgG) * (d1 / sgG));
         float a2 = 0.7 * exp(-(d2 / sgC) * (d2 / sgC)) + 0.55 * exp(-(d2 / sgG) * (d2 / sgG));
-        acc += (wgt * 0.7 * a1) * col1;
-        acc += (wgt * 0.56 * a2) * col2;
+        acc1 += (wgt * 0.7 * a1) * col1;
+        acc2 += (wgt * 0.56 * a2) * col2;
     }
+
+    // на пересечении волн вторая мягко прячется за первой: цвета не складываются в белый узел
+    float m1 = max(acc1.r, max(acc1.g, acc1.b));
+    float3 acc = acc1 + acc2 * exp(-1.6 * m1);
 
     acc *= 1.0 + 0.15 * iB.x + 0.50 * iB.w;           // на удар ярче
 
@@ -112,6 +117,7 @@ private class RainbowShaderHolder {
     var kick = 0f       // «выброс» шлейфа на сильный удар
     var treb = 0f       // высокие частоты: ускорение радуги и вспышка насыщенности
     var punch = 0f      // всплеск над средним уровнем: волна «дышит» в такт, ореол и яркость
+    var prev = 0f       // прошлое значение уровня: по резкому росту реагируем сразу, не дожидаясь накопления
 
     fun ensure() {
         if (shader == null && !failed) {
@@ -165,18 +171,20 @@ fun RainbowWaveScreen(
         val dt = if (holder.lastT < 0f) 0.008f else (tNow - holder.lastT).coerceIn(0f, 0.05f)
         holder.lastT = tNow
         val target = pulse().coerceIn(0f, 1f)
-        // быстрый рост (~50 мс), медленный спад (~250 мс): ни дёрганья, ни залипания
-        holder.level += (target - holder.level) * min(1f, dt * (if (target > holder.level) 18f else 4f))
+        // почти мгновенный рост (~15 мс), плавный спад (~250 мс): без опоздания и без дёрганья
+        val rise = (target - holder.prev).coerceAtLeast(0f)
+        holder.prev = target
+        holder.level += (target - holder.level) * min(1f, dt * (if (target > holder.level) 70f else 4f))
         holder.slow += (target - holder.slow) * min(1f, dt * 1.5f)
         // высокие: быстрый подъём (~40 мс), спад ~200 мс
         val trTarget = treble().coerceIn(0f, 1f)
-        holder.treb += (trTarget - holder.treb) * min(1f, dt * (if (trTarget > holder.treb) 25f else 5f))
+        holder.treb += (trTarget - holder.treb) * min(1f, dt * (if (trTarget > holder.treb) 80f else 5f))
         // всплеск над средним: виден даже когда музыка играет ровно громко (иначе реакции не было бы заметно)
-        val punchTarget = ((target - holder.slow * 0.9f) * 2.2f).coerceIn(0f, 1f)
-        holder.punch += (punchTarget - holder.punch) * min(1f, dt * (if (punchTarget > holder.punch) 30f else 6f))
+        val punchTarget = ((target - holder.slow * 0.9f) * 2.2f + rise * 3f).coerceIn(0f, 1f)
+        holder.punch += (punchTarget - holder.punch) * min(1f, dt * (if (punchTarget > holder.punch) 90f else 6f))
         // сильный удар = резкий подъём над медленным средним, с порогом против шума
         val kickTarget = ((target - holder.slow - 0.06f).coerceAtLeast(0f) * 5f).coerceAtMost(1f)
-        if (kickTarget > holder.kick) holder.kick += (kickTarget - holder.kick) * min(1f, dt * 20f)
+        if (kickTarget > holder.kick) holder.kick += (kickTarget - holder.kick) * min(1f, dt * 60f)
         else holder.kick = max(0f, holder.kick - dt * 2.5f)
 
         // фаза копится по кадрам (а не считается от времени), поэтому скорость меняется без рывков
