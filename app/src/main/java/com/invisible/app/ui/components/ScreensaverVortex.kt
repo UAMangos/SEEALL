@@ -78,7 +78,7 @@ uniform float3 iM1;
 uniform float3 iM2;
 uniform float iB;     // медленная фаза «дыхательных» вмятин (0..2π)
 uniform float iS;     // растяжение сферы по высоте (1 = круг; >1 = овал, ширина прежняя)
-uniform float4 iE;    // x = «вдох» от баса 0..1, y = радиус кольца-ударной волны (<0 = нет), z = сила кольца, w = аберрация 0..1
+uniform float4 iE;    // x = «вдох» от баса 0..1, y, z = не используются, w = аберрация 0..1
 uniform float iT;     // фаза закрутки слоёв 0..2π
 
 // высота рельефа: диагональные (~35°) S-образные параллельные складки + крупные медленные вмятины,
@@ -197,11 +197,6 @@ half4 main(float2 fc) {
         half sb = half((1.0 - shade) * (1.0 - shade));
         c += half3(0.02, 0.06, 0.24) * sb * half(0.45);
 
-        // ударная волна: светящееся кольцо бежит от центра к краю, на гребнях складок ярче, чем в ложбинах
-        float rk = (r - iE.y) / 0.065;
-        half ringI = half(exp(-rk * rk) * iE.z);
-        c += half3(0.45, 0.95, 1.0) * ringI * half(0.35 + 0.95 * shade);
-
         // неоновая аберрация: на ударе края складок расходятся на красный и синий (по наклону к экрану), потом сходятся
         float3 gv = amp * 1.6 * (g1 * t1 + g2 * t2);
         float2 sg = rot2(float2(dot(iM0, gv), dot(iM1, gv)), -aSw);
@@ -259,8 +254,6 @@ private class VortexState {
     var loud = 0f           // сглаженная громкость 0..1: скорость вращения
     var bAvg = 0f           // медленное среднее баса: удар = резкий скачок над ним
     var cool = 0f           // пауза между ударами, с
-    var shock = -1f         // ход кольца-ударной волны 0..1 (-1 = нет)
-    var shockStr = 0f
     var aber = 0f           // аберрация 0..1, затухает после удара
     var rotT = 0f           // время вращения (ускоряется громкостью)
     var twist = 0f          // фаза закрутки слоёв
@@ -450,22 +443,14 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     st.lPeak = max(0.25f, max(st.lPeak - dt * 0.05f, loudRaw))
     st.loud += ((loudRaw / st.lPeak).coerceIn(0f, 1f) - st.loud) * min(1f, dt * 2.2f)
     st.rotT += dt * (1f + 0.9f * st.loud)
-    // 3) сильный удар: резкий скачок баса над его медленным средним пускает кольцо по складкам и вспышку аберрации
+    // 3) сильный удар: резкий скачок баса над его медленным средним даёт вспышку аберрации
     st.bAvg += (bn - st.bAvg) * min(1f, dt * 1.3f)
     st.cool = max(0f, st.cool - dt)
     if (bn > 0.62f && bn - st.bAvg > 0.26f && st.cool <= 0f) {
-        st.shock = 0f
-        st.shockStr = (0.6f + 0.6f * bn).coerceAtMost(1.1f)
         st.aber = 1f
         st.cool = 0.28f
     }
-    if (st.shock >= 0f) {
-        st.shock += dt * 1.15f
-        if (st.shock > 1f) st.shock = -1f
-    }
     st.aber *= exp(-dt * 5f)
-    val ringPos = if (st.shock >= 0f) 0.10f + 1.0f * (1f - (1f - st.shock) * (1f - st.shock)) else -5f
-    val ringStr = if (st.shock >= 0f) (1f - st.shock) * (1f - st.shock) * st.shockStr else 0f
     st.twist = (st.twist + dt * 0.45f * (1f + 0.6f * st.loud)) % VTAU
 
     val amp = 0.105f + 0.030f * pulse              // размах складок
@@ -504,7 +489,7 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
             sh.setFloatUniform("iB", st.ph2)
             sh.setFloatUniform("iS", ys)
             sh.setFloatUniform("iM2", -cp * sy0, sp, cp * cy0)
-            sh.setFloatUniform("iE", st.inhale, ringPos, ringStr, st.aber)
+            sh.setFloatUniform("iE", st.inhale, 0f, 0f, st.aber)
             sh.setFloatUniform("iT", st.twist)
             val reach = rad * V_REACH
             val reachY = reach * ys
