@@ -40,13 +40,15 @@ import com.invisible.app.ui.theme.NeonCyan
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
 private const val VTAU = (2.0 * PI).toFloat()
 private const val VHIDE_MS = 3000L             // через сколько кнопка «Выход» скрывается
-private const val WAVE_SPEED = 2.3f            // скорость бега складок (рад/с)
+private const val WAVE_SPEED = 2.8f            // скорость бега складок (рад/с; было 2.3)
+private const val LORENZ_SPEED = 0.32f         // скорость «странной» траектории центра вихря (аттрактор Лоренца)
 private const val V_SIZE = 0.45f               // радиус сферы в долях ширины экрана (было 0.36; 0.45 -> диаметр ~90% ширины)
 private const val V_EXTRA_CM = 1.0f              // на сколько сантиметров вихрь выше круга (всего; по половине сверху и снизу)
 private const val SPLASH_DIM = 0.16f               // лёгкое затемнение фона под вихрем на экране загрузки (0 — выключить)
@@ -76,6 +78,8 @@ uniform float3 iM1;
 uniform float3 iM2;
 uniform float iB;     // медленная фаза «дыхательных» вмятин (0..2π)
 uniform float iS;     // растяжение сферы по высоте (1 = круг; >1 = овал, ширина прежняя)
+uniform float4 iE;    // x = «вдох» от баса 0..1, y = радиус кольца-ударной волны (<0 = нет), z = сила кольца, w = аберрация 0..1
+uniform float iT;     // время искр 0..64 (кратно периоду скоростей, без скачка при обороте)
 
 // высота рельефа: диагональные (~35°) S-образные параллельные складки + крупные медленные вмятины,
 // которые плавно уходят внутрь и возвращаются (фаза pb)
@@ -84,7 +88,7 @@ float hf(float3 o, float ph, float pb) {
     float b = o.x * 0.5736 + o.y * 0.8192;
     float folds = sin(b * 13.0 + sin(a * 3.0) * 1.8 - ph);
     float dents = sin(o.x * 1.8 + pb) * sin(o.y * 1.6 - pb + 1.0) * sin(o.z * 1.5 + 2.0 * pb + 2.0);
-    return folds * 1.0 + dents * 2.45;   // вмятины: ещё глубже внутрь и наружу (было 0.85 → 1.49 → 1.85 → 2.45)
+    return folds * 1.0 + dents * 3.1;   // вмятины: ещё глубже внутрь и наружу (было 0.85 → 1.49 → 1.85 → 2.45 → 3.1)
 }
 
 // палитра по экрану: изумруд → бирюза → розовый → фиолет → кобальт
@@ -164,7 +168,7 @@ half4 main(float2 fc) {
         warm = mix(warm, half3(0.72, 0.30, 0.95), half(smoothstep(0.5, 1.0, wk)));
         base = mix(base, warm, half(wm));
         half tn = half(tone);
-        half bright = half(1.05 + 0.20 * iA.z);   // приглушено: глубокие тона как в видео
+        half bright = half(1.05 + 0.20 * iA.z + 0.18 * iE.x);   // приглушено: глубокие тона как в видео
         half3 c = base * (tn * bright);
         // бело-сиреневый блик #FFE6FF на самых пиках розовых гребней
         float ci = max(0.0, 1.0 - abs(hp - 0.5) / 0.28);
@@ -180,6 +184,18 @@ half4 main(float2 fc) {
         half sb = half((1.0 - shade) * (1.0 - shade));
         c += half3(0.02, 0.06, 0.24) * sb * half(0.45);
 
+        // ударная волна: светящееся кольцо бежит от центра к краю, на гребнях складок ярче, чем в ложбинах
+        float rk = (r - iE.y) / 0.065;
+        half ringI = half(exp(-rk * rk) * iE.z);
+        c += half3(0.45, 0.95, 1.0) * ringI * half(0.35 + 0.95 * shade);
+
+        // неоновая аберрация: на ударе края складок расходятся на красный и синий (по наклону к экрану), потом сходятся
+        float3 gv = amp * 1.6 * (g1 * t1 + g2 * t2);
+        float2 sg = float2(dot(iM0, gv), dot(iM1, gv));
+        float ed = smoothstep(0.35, 1.3, length(sg)) * iE.w;
+        float sx = clamp(sg.x * 0.8, -1.0, 1.0);
+        c += half3(half(max(sx, 0.0)), half(0.35 * (1.0 - abs(sx))), half(max(-sx, 0.0))) * half(ed * 0.75);
+
         // микро-текстуры нет: поверхность гладкая, без полосок; плавность даёт только свет на складках
 
         // у края слой толще и мягче: синий френель и расфокус
@@ -187,6 +203,47 @@ half4 main(float2 fc) {
         c = mix(c, c * half(0.55) + half3(0.05, 0.13, 0.50) * fres, half(1.0 - smoothstep(0.0, 0.55, zr)) * half(0.6));
         col = c * half(mask);
         bodyA = half(mask);
+    }
+
+    // ---- горизонт событий: тёмная дыра в центре с яркой неоновой каймой; на вдохе (бас) кайма ярче, дыра чуть уже
+    float inh = iE.x;
+    float rh = 0.15 * (1.0 - 0.18 * inh) * (1.0 + 0.025 * h0);
+    float holeM = 1.0 - smoothstep(rh * 0.90, rh, r0);
+    col *= half(1.0 - holeM);
+    float ab = iE.w;
+    float wd = 0.030 + 0.010 * inh;
+    float kR = (r0 - rh * (1.0 + 0.12 * ab)) / wd;   // аберрация кайма: красный уходит наружу, синий внутрь
+    float kG = (r0 - rh) / wd;
+    float kB = (r0 - rh * (1.0 - 0.12 * ab)) / wd;
+    float ang = atan(p.y, p.x);
+    half3 rimBase = mix(half3(0.15, 0.95, 1.0), half3(1.0, 0.25, 0.85), half(0.5 + 0.5 * sin(ang * 2.0 + iA.x)));
+    half3 rim = rimBase * half3(half(exp(-kR * kR)), half(exp(-kG * kG)), half(exp(-kB * kB))) * half(1.25 + 0.80 * inh);
+    half3 glowH = rimBase * half(exp(-max(r0 - rh, 0.0) * 8.0) * (1.0 - holeM) * (0.22 + 0.30 * inh));
+    col += rim + glowH;
+
+    // искры, затягиваемые в дыру: по спирали, чем ближе, тем быстрее; считаются «обратно» от пикселя (без тригонометрии на искру)
+    if (r0 > rh && r0 < 0.97) {
+        float w = clamp((r0 - rh) / (0.97 - rh), 0.0, 1.0);
+        float up = sqrt(max(1.0 - w, 0.0));   // положение вдоль пути: 0 снаружи, 1 у каймы (радиус = rh + (0.97 - rh) * (1 - up²))
+        float ap = ang * 0.15915494;
+        float fadeS = smoothstep(0.0, 0.08, up) * (1.0 - smoothstep(0.90, 1.0, up));
+        float sw = 0.0075 + 0.004 * up;
+        half3 sp = half3(0.0);
+        for (int i = 0; i < 12; i++) {
+            float fi = float(i);
+            float sd = fract(fi * 0.7548776 + 0.13);
+            float spd = (3.0 + floor(fract(fi * 0.5698403 + 0.31) * 5.0)) / 16.0;
+            float tr = fract(sd + iT * spd) - up;   // >0: пиксель лежит позади головы искры, т.е. на её хвосте
+            if (tr > 0.0) {
+                float aS = fract(fi * 0.618034) + up * up * 0.42;
+                float da = fract(ap - aS + 0.5) - 0.5;
+                float dd = da * 6.2831853 * r0 / sw;
+                float b = exp(-tr * 14.0 - dd * dd) * fadeS;
+                half3 tc = mix(half3(0.25, 0.95, 1.0), half3(1.0, 0.35, 0.9), half(fract(fi * 0.381966 + 0.2)));
+                sp += tc * half(b);
+            }
+        }
+        col += sp * half(1.3);
     }
 
     // расфокусированное боке-свечение за краем: цвет по экрану, быстро затухает
@@ -224,6 +281,24 @@ private class VortexState {
     // музыка
     var peak = 0.3f
     var beat = 0f
+    var bPeak = 0.3f        // пик баса (для нормировки «вдоха»)
+    var lPeak = 0.3f        // пик общей громкости
+    var inhale = 0f         // сглажённый бас 0..1: вдох воронки
+    var loud = 0f           // сглаженная громкость 0..1: скорость вращения
+    var bAvg = 0f           // медленное среднее баса: удар = резкий скачок над ним
+    var cool = 0f           // пауза между ударами, с
+    var shock = -1f         // ход кольца-ударной волны 0..1 (-1 = нет)
+    var shockStr = 0f
+    var aber = 0f           // аберрация 0..1, затухает после удара
+    var rotT = 0f           // время вращения (ускоряется громкостью)
+    var sparkT = 0f         // время искр, по модулю 64
+
+    // центр вихря: аттрактор Лоренца + сглаживание
+    var lx = 1f
+    var ly = 1f
+    var lz = 20f
+    var ox = 0f
+    var oy = 0f
 
     /** Кнопка «Выход» была видна в момент касания: только такое касание может её нажать. */
     var armed = false
@@ -371,28 +446,77 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     st.clock += dt
     val ck = st.clock
 
-    // ---- музыка: нормируем и мягко сглаживаем; без разрешения на звук остаётся спокойное «дыхание»
+    // ---- центр ведёт плавная «странная» траектория (аттрактор Лоренца): непредсказуемо, но без рывков
+    val hs = dt * LORENZ_SPEED / 3f
+    repeat(3) {
+        val dx = 10f * (st.ly - st.lx)
+        val dy = st.lx * (28f - st.lz) - st.ly
+        val dz = st.lx * st.ly - 2.6667f * st.lz
+        st.lx += dx * hs
+        st.ly += dy * hs
+        st.lz += dz * hs
+    }
+    val kf = min(1f, dt * 3f)
+    st.ox += ((st.lx / 20f).coerceIn(-1f, 1f) - st.ox) * kf
+    st.oy += (((st.lz - 25f) / 25f).coerceIn(-1f, 1f) - st.oy) * kf
+
+    // ---- музыка: нормируем и мягко сглаживаем; без звука остаётся спокойное «дыхание»
     val raw = MusicPulse.bass.floatValue * 0.7f + MusicPulse.mid.floatValue * 0.3f
     st.peak = max(0.25f, max(st.peak - dt * 0.05f, raw))
     val tgt = (raw / st.peak).coerceIn(0f, 1f)
     st.beat += (tgt - st.beat) * min(1f, dt * (if (tgt > st.beat) 3.5f else 1.6f))
     val breath = 0.5f + 0.5f * sin(ck * 1.1f)
     val pulse = (st.beat + 0.20f * breath + MusicPulse.treb.floatValue * 0.2f).coerceIn(0f, 1.2f)
-    val amp = 0.095f + 0.030f * pulse              // размах складок
+
+    // 1) бас: вихрь «вдыхает» (быстро набирает, медленно отпускает)
+    val bassRaw = MusicPulse.bass.floatValue
+    st.bPeak = max(0.25f, max(st.bPeak - dt * 0.05f, bassRaw))
+    val bn = (bassRaw / st.bPeak).coerceIn(0f, 1f)
+    st.inhale += (bn - st.inhale) * min(1f, dt * (if (bn > st.inhale) 9f else 2.6f))
+    // 2) громкость ускоряет вращение
+    val loudRaw = bassRaw * 0.5f + MusicPulse.mid.floatValue * 0.35f + MusicPulse.treb.floatValue * 0.15f
+    st.lPeak = max(0.25f, max(st.lPeak - dt * 0.05f, loudRaw))
+    st.loud += ((loudRaw / st.lPeak).coerceIn(0f, 1f) - st.loud) * min(1f, dt * 2.2f)
+    st.rotT += dt * (1f + 0.9f * st.loud)
+    // 3) сильный удар: резкий скачок баса над его медленным средним пускает кольцо по складкам и вспышку аберрации
+    st.bAvg += (bn - st.bAvg) * min(1f, dt * 1.3f)
+    st.cool = max(0f, st.cool - dt)
+    if (bn > 0.62f && bn - st.bAvg > 0.26f && st.cool <= 0f) {
+        st.shock = 0f
+        st.shockStr = (0.6f + 0.6f * bn).coerceAtMost(1.1f)
+        st.aber = 1f
+        st.cool = 0.28f
+    }
+    if (st.shock >= 0f) {
+        st.shock += dt * 1.15f
+        if (st.shock > 1f) st.shock = -1f
+    }
+    st.aber *= exp(-dt * 5f)
+    val ringPos = if (st.shock >= 0f) 0.10f + 1.0f * (1f - (1f - st.shock) * (1f - st.shock)) else -5f
+    val ringStr = if (st.shock >= 0f) (1f - st.shock) * (1f - st.shock) * st.shockStr else 0f
+    st.sparkT = (st.sparkT + dt * (0.9f + 0.9f * st.loud + 0.5f * st.inhale)) % 64f
+
+    val amp = 0.105f + 0.030f * pulse              // размах складок
     val speed = 1f + 0.22f * pulse                 // скорость волн
     // фаза копится, поэтому скорость меняется без скачков; по модулю 2π, чтобы float не терял точность
     st.ph1 = (st.ph1 + dt * WAVE_SPEED * speed) % VTAU
-    st.ph2 = (st.ph2 + dt * 0.62f) % VTAU          // дыхание вмятин (было 0.52)
+    st.ph2 = (st.ph2 + dt * 0.62f) % VTAU          // дыхание вмятин
     st.hueT += dt * 0.035f
     val hd = 0.20f * sin(st.hueT * 8f)             // медленный дрейф цветов вдоль экрана
 
-    // ---- автономное 3D-вращение сразу по трём осям: плавные синусоиды с разным периодом
-    val yaw = 0.40f * ck + 0.55f * sin(ck * 0.13f)
-    val pitch = 0.50f * sin(ck * 0.11f + 1.0f) + 0.22f * sin(ck * 0.071f)
-    val roll = 0.38f * sin(ck * 0.087f + 2.0f)
+    // ---- автономное 3D-вращение сразу по трём осям: плавные синусоиды с разным периодом (время вращения ускоряет громкость)
+    val rt = st.rotT
+    val yaw = 0.40f * rt + 0.55f * sin(rt * 0.13f)
+    val pitch = 0.50f * sin(rt * 0.11f + 1.0f) + 0.22f * sin(rt * 0.071f)
+    val roll = 0.38f * sin(rt * 0.087f + 2.0f)
     val cy0 = cos(yaw); val sy0 = sin(yaw)
     val cp = cos(pitch); val sp = sin(pitch)
     val cr = cos(roll); val sr = sin(roll)
+
+    // ---- положение и размер вихря: центр плывёт по Лоренцу, на вдохе сфера чуть сжимается
+    val px = cx + st.ox * rad * 0.07f
+    val py = cy + st.oy * rad * ys * 0.08f
+    val radE = rad * (1f - 0.05f * st.inhale)
 
     // ---- фон: едва заметный тёмно-синий туман за сферой, дышит в такт музыке
     if (fog != null) drawCircle(fog, radius = rad * 1.9f, center = Offset(cx, cy), alpha = 0.35f + 0.25f * pulse)
@@ -401,16 +525,18 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     val br = st.brush
     if (sh != null && br != null && !st.failed) {
         try {
-            sh.setFloatUniform("iCR", cx, cy, rad)
+            sh.setFloatUniform("iCR", px, py, radE)
             sh.setFloatUniform("iA", st.ph1, amp, pulse, hd)
             sh.setFloatUniform("iM0", cr * cy0 - sr * sp * sy0, -sr * cp, cr * sy0 + sr * sp * cy0)
             sh.setFloatUniform("iM1", sr * cy0 + cr * sp * sy0, cr * cp, sr * sy0 - cr * sp * cy0)
             sh.setFloatUniform("iB", st.ph2)
             sh.setFloatUniform("iS", ys)
             sh.setFloatUniform("iM2", -cp * sy0, sp, cp * cy0)
+            sh.setFloatUniform("iE", st.inhale, ringPos, ringStr, st.aber)
+            sh.setFloatUniform("iT", st.sparkT)
             val reach = rad * V_REACH
             val reachY = reach * ys
-            clipRect(cx - reach, cy - reachY, cx + reach, cy + reachY) {
+            clipRect(px - reach, py - reachY, px + reach, py + reachY) {
                 drawRect(brush = br)
             }
             return
@@ -422,10 +548,10 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     drawCircle(
         Brush.radialGradient(
             listOf(Color(0xFFFF44DD), Color(0xFF7A3CFF), Color(0xFF2563EB), Color.Transparent),
-            center = Offset(cx, cy),
-            radius = rad * 1.15f
+            center = Offset(px, py),
+            radius = radE * 1.15f
         ),
-        radius = rad * 1.15f,
-        center = Offset(cx, cy)
+        radius = radE * 1.15f,
+        center = Offset(px, py)
     )
 }
