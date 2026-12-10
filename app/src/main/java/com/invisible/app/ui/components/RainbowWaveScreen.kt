@@ -24,7 +24,7 @@ import kotlin.math.min
 private const val RAINBOW_AGSL = """
 uniform float2 iR;    // x = ширина, y = высота полосы (px)
 uniform float4 iA;    // x = фаза, y = сдвиг оттенка 0..1, z = пульсация 0..1, w = опорная высота волны (px)
-uniform float2 iB;    // x = уровень музыки 0..1 (свечение, яркость), y = «выброс» шлейфа на удар 0..1
+uniform float3 iB;    // x = уровень музыки 0..1 (свечение, яркость), y = «выброс» шлейфа на удар 0..1, z = высокие частоты 0..1 (вспышка насыщенности)
 uniform float iOY;    // смещение полосы по вертикали (px), чтобы координаты волны были локальными
 
 const float TAU = 6.2831853;
@@ -47,8 +47,8 @@ half4 main(float2 fc) {
     float sk = 0.5 * (H / 340.0 + W / 1000.0);   // масштаб профиля: среднее по высоте и ширине (эталон: окно 1000x340)
 
     // цвет зависит только от положения по x: считаем один раз (сдвиг оттенка шлейфа за 1,3 с ничтожен)
-    float3 col1 = hsv(iA.y + t * 0.98, 0.90, 0.75);
-    float3 col2 = hsv(iA.y + 0.5 + t * 0.95, 0.75, 0.55);
+    float3 col1 = hsv(iA.y + t * 0.98, mix(0.90, 1.0, iB.z), 0.75 * (1.0 + 0.25 * iB.z));
+    float3 col2 = hsv(iA.y + 0.5 + t * 0.95, mix(0.75, 1.0, iB.z), 0.55 * (1.0 + 0.25 * iB.z));
 
     float3 acc = float3(0.0);
     for (int n = 0; n < N; n++) {
@@ -110,6 +110,7 @@ private class RainbowShaderHolder {
     var level = 0f      // быстро растёт, медленно спадает: свечение, яркость, скорость течения
     var slow = 0f       // медленное среднее: на его фоне ищем удары
     var kick = 0f       // «выброс» шлейфа на сильный удар
+    var treb = 0f       // высокие частоты: ускорение радуги и вспышка насыщенности
 
     fun ensure() {
         if (shader == null && !failed) {
@@ -133,6 +134,8 @@ private class RainbowShaderHolder {
  *  1) на бас ореол шире и ярче (форма не двигается),
  *  2) от громкости течёт быстрее на 35% (фаза копится, без рывков),
  *  3) на сильный удар шлейф на миг вытягивается и расходится от центра.
+ * [treble] - уровень высоких частот 0..1: радуга чуть быстрее сдвигается, а насыщенность на миг вспыхивает
+ * (форму волны не трогает).
  * Рассчитано на тёмный фон.
  */
 @Composable
@@ -140,6 +143,7 @@ fun RainbowWaveScreen(
     modifier: Modifier = Modifier,
     heightScale: Float = 1f,
     pulse: () -> Float = { 0f },
+    treble: () -> Float = { 0f },
 ) {
     val clock = frameSeconds()          // общий кадровый таймер из GraphicsKit.kt
     val holder = remember { RainbowShaderHolder() }
@@ -163,6 +167,9 @@ fun RainbowWaveScreen(
         // быстрый рост (~50 мс), медленный спад (~250 мс): ни дёрганья, ни залипания
         holder.level += (target - holder.level) * min(1f, dt * (if (target > holder.level) 18f else 4f))
         holder.slow += (target - holder.slow) * min(1f, dt * 1.5f)
+        // высокие: быстрый подъём (~40 мс), спад ~200 мс
+        val trTarget = treble().coerceIn(0f, 1f)
+        holder.treb += (trTarget - holder.treb) * min(1f, dt * (if (trTarget > holder.treb) 25f else 5f))
         // удар = резкий подъём над медленным средним, с порогом против шума
         val kickTarget = ((target - holder.slow - 0.10f).coerceAtLeast(0f) * 4f).coerceAtMost(1f)
         if (kickTarget > holder.kick) holder.kick += (kickTarget - holder.kick) * min(1f, dt * 20f)
@@ -171,7 +178,7 @@ fun RainbowWaveScreen(
         // фаза копится по кадрам (а не считается от времени), поэтому скорость меняется без рывков
         val speed = 1f + 0.35f * holder.level
         holder.phase = (holder.phase + dt * 0.70f * speed) % PHASE_WRAP
-        holder.hueT = (holder.hueT + dt * 0.024f * (1f + 0.5f * holder.level)) % 1f
+        holder.hueT = (holder.hueT + dt * 0.024f * (1f + 0.5f * holder.level + 1.2f * holder.treb)) % 1f
         val phase = holder.phase
         val hue = (0.52f + holder.hueT) % 1f
 
@@ -181,7 +188,7 @@ fun RainbowWaveScreen(
             try {
                 sh.setFloatUniform("iR", w, band)
                 sh.setFloatUniform("iA", phase, hue, holder.level, ref)
-                sh.setFloatUniform("iB", holder.level, holder.kick)
+                sh.setFloatUniform("iB", holder.level, holder.kick, holder.treb)
                 sh.setFloatUniform("iOY", top)
                 drawRect(brush = br, topLeft = Offset(0f, top), size = Size(w, band))
                 return@Canvas

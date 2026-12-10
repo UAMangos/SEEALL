@@ -46,6 +46,7 @@ fun RainbowWaveScreensaver(onExit: () -> Unit) {
     var shown by remember { mutableStateOf(true) }
     val armed = remember { booleanArrayOf(false) }
     val peak = remember { floatArrayOf(0.25f) }
+    val tpeak = remember { floatArrayOf(0.15f) }
     LaunchedEffect(touchTick) {
         shown = true
         delay(RW_HIDE_MS)
@@ -78,6 +79,12 @@ fun RainbowWaveScreensaver(onExit: () -> Unit) {
                 val raw = MusicPulse.bass.floatValue * 0.7f + MusicPulse.mid.floatValue * 0.3f
                 peak[0] = max(0.25f, max(peak[0] - 0.0005f, raw))
                 raw / peak[0]
+            },
+            treble = {
+                // высокие частоты, нормированные по своему недавнему пику
+                val raw = MusicPulse.treb.floatValue
+                tpeak[0] = max(0.15f, max(tpeak[0] - 0.0005f, raw))
+                raw / tpeak[0]
             }
         )
         VolumeButton(
