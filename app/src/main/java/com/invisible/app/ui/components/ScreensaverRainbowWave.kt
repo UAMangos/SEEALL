@@ -76,7 +76,7 @@ fun RainbowWaveScreensaver(onExit: () -> Unit) {
             heightScale = 3.4f,
             pulse = {
                 // бас + середина, нормированные по недавнему пику; без звука волна просто спокойно плывёт
-                val raw = MusicPulse.bass.floatValue * 0.7f + MusicPulse.mid.floatValue * 0.3f
+                val raw = max(MusicPulse.bass.floatValue * 0.7f + MusicPulse.mid.floatValue * 0.3f, MusicPulse.pulse.floatValue)
                 peak[0] = max(0.25f, max(peak[0] - 0.0005f, raw))
                 raw / peak[0]
             },

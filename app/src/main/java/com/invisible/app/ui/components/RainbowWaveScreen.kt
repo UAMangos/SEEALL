@@ -24,7 +24,7 @@ import kotlin.math.min
 private const val RAINBOW_AGSL = """
 uniform float2 iR;    // x = ширина, y = высота полосы (px)
 uniform float4 iA;    // x = фаза, y = сдвиг оттенка 0..1, z = пульсация 0..1, w = опорная высота волны (px)
-uniform float3 iB;    // x = уровень музыки 0..1 (свечение, яркость), y = «выброс» шлейфа на удар 0..1, z = высокие частоты 0..1 (вспышка насыщенности)
+uniform float4 iB;    // x = уровень музыки 0..1, y = «выброс» шлейфа на сильный удар 0..1, z = высокие частоты 0..1, w = «удар» (всплеск над средним) 0..1
 uniform float iOY;    // смещение полосы по вертикали (px), чтобы координаты волны были локальными
 
 const float TAU = 6.2831853;
@@ -53,12 +53,12 @@ half4 main(float2 fc) {
     float3 acc = float3(0.0);
     for (int n = 0; n < N; n++) {
         float fn = float(n);
-        float pn = iA.x - fn * 0.092 * (1.0 + 0.35 * iB.y);   // на удар шлейф вытягивается
+        float pn = iA.x - fn * 0.092 * (1.0 + 0.5 * iB.y);   // на удар шлейф вытягивается
         float c = 1.45 + 0.3 * sin(pn * 0.06);          // меньше волн на экране = плавные округлые дуги
-        float br = (1.0 + 0.08 * sin(pn * 0.18)) * (1.0 + iA.z * 0.18);
-        float sc = exp((0.026 + 0.014 * iB.y) * fn);              // шлейф «расходится» от центра, как в оригинале
+        float br = (1.0 + 0.08 * sin(pn * 0.18)) * (1.0 + 0.10 * iB.x + 0.22 * iB.w);   // волна «дышит» в такт
+        float sc = exp((0.026 + 0.030 * iB.y) * fn);              // шлейф «расходится» от центра, как в оригинале
         float wgt = 1.33 * exp(-(0.140 - 0.035 * iB.y) * fn) / (1.0 + 0.133 * fn);
-        float glow = 1.0 + 0.22 * iB.x;                  // на бас ореол шире
+        float glow = 1.0 + 0.15 * iB.x + 0.35 * iB.w;                  // на бас ореол шире
         float sgC = 8.5 * sk * glow * (1.0 + 0.133 * fn);
         float sgG = 26.0 * sk * glow * (1.0 + 0.133 * fn);
 
@@ -72,7 +72,7 @@ half4 main(float2 fc) {
         acc += (wgt * 0.56 * a2) * col2;
     }
 
-    acc *= 1.0 + 0.30 * iB.x;                        // на бас чуть ярче
+    acc *= 1.0 + 0.15 * iB.x + 0.50 * iB.w;           // на удар ярче
 
     // тональная компрессия, оттенок сохраняется
     float m = max(acc.r, max(acc.g, acc.b)) + 1e-4;
@@ -111,6 +111,7 @@ private class RainbowShaderHolder {
     var slow = 0f       // медленное среднее: на его фоне ищем удары
     var kick = 0f       // «выброс» шлейфа на сильный удар
     var treb = 0f       // высокие частоты: ускорение радуги и вспышка насыщенности
+    var punch = 0f      // всплеск над средним уровнем: волна «дышит» в такт, ореол и яркость
 
     fun ensure() {
         if (shader == null && !failed) {
@@ -131,9 +132,9 @@ private class RainbowShaderHolder {
  *
  * [heightScale] - во сколько раз увеличить высоту волны относительно оригинала (на телефоне в портрете ~2).
  * [pulse] - необязательный уровень музыки 0..1; 0 = спокойная волна. На него волна отвечает тремя способами:
- *  1) на бас ореол шире и ярче (форма не двигается),
- *  2) от громкости течёт быстрее на 35% (фаза копится, без рывков),
- *  3) на сильный удар шлейф на миг вытягивается и расходится от центра.
+ *  1) на каждый всплеск уровня волна «дышит» (чуть выше), ореол шире и ярче,
+ *  2) от громкости течёт быстрее до ~55% (фаза копится, без рывков),
+ *  3) на сильный удар шлейф заметно вытягивается и расходится от центра.
  * [treble] - уровень высоких частот 0..1: радуга чуть быстрее сдвигается, а насыщенность на миг вспыхивает
  * (форму волны не трогает).
  * Рассчитано на тёмный фон.
@@ -170,13 +171,16 @@ fun RainbowWaveScreen(
         // высокие: быстрый подъём (~40 мс), спад ~200 мс
         val trTarget = treble().coerceIn(0f, 1f)
         holder.treb += (trTarget - holder.treb) * min(1f, dt * (if (trTarget > holder.treb) 25f else 5f))
-        // удар = резкий подъём над медленным средним, с порогом против шума
-        val kickTarget = ((target - holder.slow - 0.10f).coerceAtLeast(0f) * 4f).coerceAtMost(1f)
+        // всплеск над средним: виден даже когда музыка играет ровно громко (иначе реакции не было бы заметно)
+        val punchTarget = ((target - holder.slow * 0.9f) * 2.2f).coerceIn(0f, 1f)
+        holder.punch += (punchTarget - holder.punch) * min(1f, dt * (if (punchTarget > holder.punch) 30f else 6f))
+        // сильный удар = резкий подъём над медленным средним, с порогом против шума
+        val kickTarget = ((target - holder.slow - 0.06f).coerceAtLeast(0f) * 5f).coerceAtMost(1f)
         if (kickTarget > holder.kick) holder.kick += (kickTarget - holder.kick) * min(1f, dt * 20f)
         else holder.kick = max(0f, holder.kick - dt * 2.5f)
 
         // фаза копится по кадрам (а не считается от времени), поэтому скорость меняется без рывков
-        val speed = 1f + 0.35f * holder.level
+        val speed = 1f + 0.55f * holder.level + 0.35f * holder.punch
         holder.phase = (holder.phase + dt * 0.70f * speed) % PHASE_WRAP
         holder.hueT = (holder.hueT + dt * 0.024f * (1f + 0.5f * holder.level + 1.2f * holder.treb)) % 1f
         val phase = holder.phase
@@ -187,8 +191,8 @@ fun RainbowWaveScreen(
         if (sh != null && br != null && !holder.failed) {
             try {
                 sh.setFloatUniform("iR", w, band)
-                sh.setFloatUniform("iA", phase, hue, holder.level, ref)
-                sh.setFloatUniform("iB", holder.level, holder.kick, holder.treb)
+                sh.setFloatUniform("iA", phase, hue, 0f, ref)
+                sh.setFloatUniform("iB", holder.level, holder.kick, holder.treb, holder.punch)
                 sh.setFloatUniform("iOY", top)
                 drawRect(brush = br, topLeft = Offset(0f, top), size = Size(w, band))
                 return@Canvas
