@@ -51,7 +51,10 @@ private const val CB_TWINKLE = 1.15f          // скорость мерцани
 private const val CB_RES = 0.72f              // доля разрешения экрана, в которой считается шейдер (дальше растягивается)
 private const val CB_MOOD_S = 45f             // сколько секунд длится одно «настроение» (палитра)
 private const val CB_BLEND_S = 7f             // за сколько секунд в конце настроение плавно перетекает в следующее
-private const val CB_CAM_H = 5.0f             // высота камеры над полом (должна совпадать с CAMH в шейдере)
+private const val CB_CAM_H = 4.0f             // высота камеры над полом (должна совпадать с CAMH в шейдере)
+private const val CB_FOCAL = 1.35f           // «зум» камеры в долях ширины экрана (должен совпадать с FOCAL в шейдере)
+private const val CB_TCOS = 0.5f             // cos наклона камеры вниз (60°; с TCOS/TSIN в шейдере): горизонт вне кадра, кубы заполняют весь экран
+private const val CB_TSIN = 0.866f            // sin наклона камеры (60°)
 private const val CB_TOUCH_Y = 0.03f          // уровень верха кубов в покое (REST в шейдере): на нём ищется точка касания
 private const val CB_BAND_FLOOR = 0.5f        // нижняя граница «потолка» полосы: усиление тихих полос не больше 2x
 private const val CB_BAND_UP = 12f            // скорость подъёма кубов за полосой (1/с): быстро
@@ -78,7 +81,7 @@ private val CB_SPD = floatArrayOf(0.85f, 1.30f, 1.00f, 0.80f)   // скорос�
  * У каждого куба свой порог и свой множитель высоты: тихий звук поднимает немногие, громкий почти все, но пол остаётся виден.
  * Касание: от пальца по полю бежит рябь, кубы под кольцом выезжают и вспыхивают.
  *
- * Производительность (Adreno 618, цель 90 FPS): луч идёт по сетке ячеек (DDA, до 44 шагов) и останавливается на полу;
+ * Производительность (Adreno 618, цель 90 FPS): луч идёт по сетке ячеек (DDA, до 60 шагов) и останавливается на полу;
  * sin и cos поворота камеры считаются на CPU раз за кадр и приходят uniform'ом iCS. Шейдер считается в пониженном
  * разрешении ([CB_RES]) и растягивается. Если шейдер не собрался, остаётся тёмный градиентный фон (заставка не падает).
  */
@@ -101,7 +104,12 @@ const float CS = 0.24;     // шаг сетки кубов в мире
 const float BR = 0.042;    // радиус скругления рёбер и углов
 const float BHX = 0.102;   // полуразмер куба по X и Z (вместе со скруглением; между кубами остаётся зазор)
 const float BHH = 5.0;     // длина куба вниз от верха: куб уходит глубоко под пол и растёт из него без скачков
-const float CAMH = 5.0;    // высота камеры над полом (пол лежит на y = 0)
+const float CAMH = 4.0;    // высота камеры над полом (пол лежит на y = 0)
+const float FOCAL = 1.35;  // «зум» камеры в долях ширины экрана
+const float TCOS = 0.5;    // cos наклона камеры вниз (60°)
+const float TSIN = 0.866;  // sin наклона камеры
+const float TTAN = 1.732;  // tan наклона камеры
+// наклон крутой, а поле широкое: горизонт и небо не попадают в кадр, кубы заполняют весь экран
 const float REST = 0.025;  // насколько верх куба торчит над полом в покое
 const float3 BG = float3(0.014, 0.020, 0.048);
 
@@ -147,7 +155,8 @@ float bandAt(float f) {
 float rise(float2 cw, float2 cl) {
     float h1 = hash21(cl);
     float h2 = hash21(cl + 17.3);
-    float pos = 7.0 - clamp(abs(cw.x) / (cw.y - iC.z + 2.5) * 17.0, 0.0, 7.0);   // край экрана = полоса 0 (бас), центр = полоса 7 (верха)
+    float dep = cw.y - iC.z + CAMH * TTAN;   // глубина точки вдоль взгляда (с точностью до множителя TCOS)
+    float pos = 7.0 - clamp(abs(cw.x) / dep * (7.0 / (0.40 * TCOS)), 0.0, 7.0);   // край экрана = полоса 0 (бас), центр = полоса 7 (верха)
     float b = bandAt(pos);
     float thr = 0.50 * h1;
     float r = clamp((b - thr) / (1.0 - thr), 0.0, 1.0);
@@ -184,10 +193,10 @@ half4 finish(float3 col, float2 fc) {
 
 half4 main(float2 fc) {
     float3 tint = pal(iA.w + 0.35);
-    float f = 1.15 * iR.x;
+    float f = FOCAL * iR.x;
     float u = (fc.x - 0.5 * iR.x) / f;
     float v = (0.5 * iR.y - fc.y) / f;
-    float3 d = normalize(float3(u, v * 0.809 - 0.588, v * 0.588 + 0.809));   // наклон камеры 36° вниз
+    float3 d = normalize(float3(u, v * TCOS - TSIN, v * TSIN + TCOS));   // наклон камеры 60° вниз
     float cyw = iCS.x;
     float syw = iCS.y;
     d = float3(d.x * cyw - d.z * syw, d.y, d.x * syw + d.z * cyw);
@@ -220,7 +229,7 @@ half4 main(float2 fc) {
     float hitT = 0.0;
     float2 hc = cell;
     float hgt = 0.0;
-    for (int i = 0; i < 44; i++) {
+    for (int i = 0; i < 60; i++) {
         if (tEnter >= tFloor) {
             break;   // луч уже дошёл до пола раньше, чем до следующей клетки
         }
@@ -260,7 +269,7 @@ half4 main(float2 fc) {
             cell.y += stp.y;
             tM.y += tD.y;
         }
-        if (tEnter > 14.0) {
+        if (tEnter > 18.0) {
             break;
         }
     }
@@ -325,7 +334,7 @@ half4 main(float2 fc) {
             col += mix(float3(1.0, 0.86, 0.58), neon, 0.45) * wm * step(0.58, wr) * sideM * (1.0 - edge) * 0.50;
         }
 
-        float fog = exp(-hitT * 0.12);
+        float fog = exp(-hitT * 0.05);   // лёгкая дымка: дальние кубы у верха экрана остаются видны
         col = mix(fogC, col, fog);
     } else {
         // ровный пол: тёмный, со светящимися швами клеток; шов горит ярче под выехавшими кубами (свет «из-под» них)
@@ -337,7 +346,7 @@ half4 main(float2 fc) {
         float fj = rise(fcw, fcell);
         float3 fneon = pal(0.5 * (fcw.x * 0.13 + fcw.y * 0.07) + iA.w);
         float3 floorC = float3(0.010, 0.014, 0.040) + fneon * seam * (0.10 + 0.55 * fj + 0.12 * iA.z);
-        col = mix(fogC, floorC, exp(-tFloor * 0.12));
+        col = mix(fogC, floorC, exp(-tFloor * 0.05));
     }
     return finish(col, fc);
 }
@@ -544,12 +553,12 @@ private fun DrawScope.drawCubes(st: CubesState, t: Float, w: Float, h: Float, fa
     // ---- касание: пересчитываем точку экрана в точку мира (пересечение луча камеры с уровнем верха кубов в покое) и запускаем рябь
     if (st.tPending) {
         st.tPending = false
-        val f = 1.15f * w
+        val f = CB_FOCAL * w
         val uu = (st.tNx * w - 0.5f * w) / f
         val vv = (0.5f * h - st.tNy * h) / f
         var dx = uu
-        var dy = vv * 0.809f - 0.588f
-        var dz = vv * 0.588f + 0.809f
+        var dy = vv * CB_TCOS - CB_TSIN
+        var dz = vv * CB_TSIN + CB_TCOS
         val inv = 1f / sqrt(dx * dx + dy * dy + dz * dz)
         dx *= inv
         dy *= inv

@@ -238,13 +238,13 @@ private fun ScreensaverRow(info: ScreensaverInfo, onPlay: () -> Unit) {
 /** Цвет кнопки «Выключить». */
 private val NeonOff = Color(0xFFFF4D6D)
 
-/** Тумблер «Пульс в такт музыке», переключатель микрофона и запрос доступа к звуку. */
+/** Тумблер «движение в такт» (по умолчанию выключен), переключатель микрофона и запрос доступа к звуку. */
 @Composable
 private fun PulseCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val flow = remember { SettingsRepository.isPulseEnabled(context) }
-    val enabled by flow.collectAsState(initial = true)
+    val enabled by flow.collectAsState(initial = false)
     remember { MusicPulse.loadPrefs(context) }
     val micOn by MusicPulse.micEnabled
     var granted by remember { mutableStateOf(MusicPulse.hasPermission(context)) }
@@ -270,7 +270,7 @@ private fun PulseCard() {
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "Пульс в такт музыке",
+                    text = "движение в такт",
                     style = BodyStyle.copy(
                         color = Color.White,
                         fontSize = 16.sp,

@@ -48,9 +48,9 @@ object SettingsRepository {
 
     private val PULSE_ENABLED = booleanPreferencesKey("saver_pulse")
 
-    /** Пульсируют ли заставки в такт музыке (по умолчанию да). */
+    /** Движутся ли заставки в такт музыке (по умолчанию нет). */
     fun isPulseEnabled(context: Context): Flow<Boolean> =
-        context.applicationContext.invisibleDataStore.data.map { prefs -> prefs[PULSE_ENABLED] ?: true }
+        context.applicationContext.invisibleDataStore.data.map { prefs -> prefs[PULSE_ENABLED] ?: false }
 
     suspend fun setPulseEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.invisibleDataStore.edit { prefs -> prefs[PULSE_ENABLED] = enabled }

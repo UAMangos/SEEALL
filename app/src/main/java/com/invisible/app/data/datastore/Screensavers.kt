@@ -21,10 +21,10 @@ object Screensavers {
 
     val all: List<ScreensaverInfo> = listOf(
         ScreensaverInfo(PLASMA, "1. Плазменный шар", "пульсирующий шар с плазмой и музыкой", true),
-        ScreensaverInfo(CUBES, "2. Неоновые кубики", "объёмные светящиеся кубики из неон-обсидиана", false),
+        ScreensaverInfo(CUBES, "2. Неоновые кубики", "неоновые кубики вылезают из пола в такт музыке, касание пускает рябь", false),
         ScreensaverInfo(CRACK, "3. Разбитый экран", "трещины растут, и экран гаснет", false),
         ScreensaverInfo(VORTEX, "4. Неоновый 3D-вихрь", "светящаяся 3D-сфера с глубокими складками", false),
-        ScreensaverInfo(WAVEGRID, "5. Волновая сетка", "светящиеся точки на наклонной плоскости", false),
+        ScreensaverInfo(WAVEGRID, "5. Волновая сетка", "текучая неоновая масса с воронкой, от ударов музыки бегут кольца", false),
         ScreensaverInfo(RAINBOW, "6. Радужная волна", "переливающаяся неоновая синусоида с шлейфом", false)
     )
 

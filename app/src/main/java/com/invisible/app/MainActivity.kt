@@ -165,7 +165,7 @@ fun AppRoot() {
     val enabledIds by enabledFlow.collectAsState(initial = listOf(Screensavers.PLASMA))
     var saverId by remember { mutableStateOf(Screensavers.PLASMA) }
     val pulseFlow = remember { SettingsRepository.isPulseEnabled(context) }
-    val pulseOn by pulseFlow.collectAsState(initial = true)
+    val pulseOn by pulseFlow.collectAsState(initial = false)
 
     // плавный переход заставки в приложение
     Crossfade(targetState = stage, animationSpec = tween(900), label = "stage") { s ->
