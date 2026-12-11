@@ -2758,17 +2758,13 @@ private fun signalQuality(dbm: Int?, level: Int, known: Boolean): Float = when {
     else -> (level / 4f).coerceIn(0f, 1f)
 }
 
-/** Число горящих делений шкалы над телефоном: > -75 → 4, > -85 → 3, > -105 → 2, иначе 1. */
-private fun signalBars(dbm: Int?, level: Int, known: Boolean): Int = when {
-    dbm != null -> when {
-        dbm > -75 -> 4
-        dbm > -85 -> 3
-        dbm > -105 -> 2
-        else -> 1
-    }
-    !known -> 3
-    else -> level.coerceIn(0, 4)
-}
+/**
+ * Число горящих делений шкалы над телефоном. Берётся тот же уровень Android (0..4), что показан в строке
+ * «Сигнал» («3 из 4» = 3 деления), чтобы шкала и текст всегда совпадали. Пока данные не прочитаны — 3.
+ * (Цвет и плотность волн по-прежнему ведёт реальный dBm через signalQuality.)
+ */
+private fun signalBars(dbm: Int?, level: Int, known: Boolean): Int =
+    if (!known) 3 else level.coerceIn(0, 4)
 
 // ============================================================================
 //  Внутренняя шахта вышки: кабель-рост, лестница и дуги безопасности (средний слой глубины)

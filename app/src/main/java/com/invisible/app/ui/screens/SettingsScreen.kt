@@ -53,12 +53,12 @@ import com.invisible.app.ui.theme.NeonGreen
 import kotlinx.coroutines.launch
 
 /**
- * Экран «Настройки»: главная страница с кнопкой «Заставка» (кнопка звука теперь на главном экране под «Настройки»). Всё, что относится к заставке
+ * Экран «Настройки»: главная страница с кнопкой «заставки» (кнопка звука теперь на главном экране под «Настройки»). Всё, что относится к заставке
  * (список заставок и пульс под музыку), живёт на странице «Заставка». Сюда будут добавляться другие пункты.
  */
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
-    // 0 — главная страница настроек, 1 — страница «Заставка»
+    // 0 — главная страница настроек, 1 — страница «заставки»
     var page by remember { mutableStateOf(0) }
     BackHandler(enabled = page != 0) { page = 0 }
 
@@ -79,7 +79,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 fillWidth = true
             ) {
                 Text(
-                    text = "Заставка",
+                    text = "заставки",
                     style = BodyStyle.copy(color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 )
             }
@@ -157,7 +157,7 @@ private fun ScreensaverPage(onBack: () -> Unit) {
     val enabledFlow = remember { SettingsRepository.enabledScreensavers(context) }
     val enabledIds by enabledFlow.collectAsState(initial = listOf(Screensavers.PLASMA))
 
-    ScreenScaffold(title = "Заставка", onBack = onBack, accent = NeonCyan) {
+    ScreenScaffold(title = "заставки", onBack = onBack, accent = NeonCyan) {
         NeonCard(color = NeonCyan) {
             Screensavers.all.forEach { info ->
                 ScreensaverRow(info) {
@@ -234,6 +234,9 @@ private fun ScreensaverRow(info: ScreensaverInfo, onPlay: () -> Unit) {
         )
     }
 }
+
+/** Цвет кнопки «Выключить». */
+private val NeonOff = Color(0xFFFF4D6D)
 
 /** Тумблер «Пульс в такт музыке», переключатель микрофона и запрос доступа к звуку. */
 @Composable
@@ -316,11 +319,21 @@ private fun PulseCard() {
             )
         }
         Spacer(Modifier.height(10.dp))
-        NeonButton(text = "Включить", color = NeonGreen) {
-            AudioEngine.click()
-            scope.launch { SettingsRepository.setPulseEnabled(context, true) }
-            MusicPulse.setMicEnabled(context, true)
-            if (!granted) launcher.launch(Manifest.permission.RECORD_AUDIO)
+        // «Включить» ↔ «Выключить»: пульс и микрофон включены вместе и разрешение выдано — предлагаем выключить
+        val pulseActive = enabled && micOn && granted
+        if (pulseActive) {
+            NeonButton(text = "Выключить", color = NeonOff) {
+                AudioEngine.click()
+                scope.launch { SettingsRepository.setPulseEnabled(context, false) }
+                MusicPulse.setMicEnabled(context, false)
+            }
+        } else {
+            NeonButton(text = "Включить", color = NeonGreen) {
+                AudioEngine.click()
+                scope.launch { SettingsRepository.setPulseEnabled(context, true) }
+                MusicPulse.setMicEnabled(context, true)
+                if (!granted) launcher.launch(Manifest.permission.RECORD_AUDIO)
+            }
         }
     }
 }

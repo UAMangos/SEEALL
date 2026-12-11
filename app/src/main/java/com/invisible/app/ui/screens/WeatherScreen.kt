@@ -100,6 +100,7 @@ import com.invisible.app.data.system.WeatherJokes
 import com.invisible.app.data.system.WeatherReport
 import com.invisible.app.data.system.WeatherTools
 import com.invisible.app.ui.components.HintText
+import com.invisible.app.ui.components.Neon3DButton
 import com.invisible.app.ui.components.NeonCard
 import com.invisible.app.ui.components.PermissionGate
 import com.invisible.app.ui.components.ScreenScaffold
@@ -491,7 +492,7 @@ private fun WeatherContent() {
             val barsDp = with(density) {
                 (WindowInsets.statusBars.getTop(this) + WindowInsets.navigationBars.getBottom(this)).toDp()
             }
-            val minH = (screenH - barsDp - 100.dp).coerceAtLeast(480.dp)
+            val minH = (screenH - barsDp - 150.dp).coerceAtLeast(480.dp)
 
             Column(
                 modifier = Modifier
@@ -560,9 +561,27 @@ private fun WeatherContent() {
                         .fillMaxWidth()
                         .padding(top = 16.dp, bottom = 4.dp)
                 ) {
-                    RoundTipButton(text = "нажми") {
-                        AudioEngine.playJokeButton()
-                        joke = WeatherJokes.pick(context, w.tempC, kind, w.windKmh, joke)
+                    Neon3DButton(
+                        color = NeonAmber,
+                        onClick = {
+                            AudioEngine.playJokeButton()
+                            joke = WeatherJokes.pick(context, w.tempC, kind, w.windKmh, joke)
+                        },
+                        depth = 5.dp,
+                        cornerRadius = 14.dp,
+                        horizontalPadding = 18.dp,
+                        verticalPadding = 7.dp
+                    ) {
+                        Text(
+                            text = "нажми",
+                            maxLines = 1,
+                            softWrap = false,
+                            style = TextStyle(
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
                     }
                 }
             }
@@ -615,90 +634,9 @@ private fun FitText(
 }
 
 /**
- * Маленькая объёмная кнопка: приглушённый оранжевый, тёмно-синий текст.
- * Видна «толщина» (нижний слой и тень), сверху блик; при нажатии верх вдавливается вниз.
- */
-@Composable
-private fun RoundTipButton(
-    text: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val src = remember { MutableInteractionSource() }
-    val pressed by src.collectIsPressedAsState()
-    val lift = if (pressed) 1.dp else 5.dp          // высота «подъёма» верхней грани
-    val face = 52.dp
-    Box(
-        modifier = modifier
-            .size(width = face, height = face + 6.dp)
-            .clickable(interactionSource = src, indication = null, onClick = onClick)
-    ) {
-        // мягкая тень на «земле»
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .size(width = face - 4.dp, height = 8.dp)
-                .drawBehind {
-                    drawOval(
-                        Brush.radialGradient(
-                            listOf(Color.Black.copy(alpha = if (pressed) 0.30f else 0.45f), Color.Transparent),
-                            radius = size.width * 0.55f
-                        )
-                    )
-                }
-        )
-        // боковая стенка (толщина кнопки)
-        Box(
-            Modifier
-                .offset(y = 6.dp)
-                .size(face)
-                .clip(CircleShape)
-                .background(Color(0xFF8F5520))
-        )
-        // верхняя грань
-        Box(
-            modifier = Modifier
-                .offset(y = 6.dp - lift)
-                .size(face)
-                .clip(CircleShape)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFFF0B574), Color(0xFFE39A4A), Color(0xFFC9803A))
-                    )
-                )
-                .border(
-                    1.dp,
-                    Brush.verticalGradient(listOf(Color(0xFFFFD9AA), Color(0xFFA8662A))),
-                    CircleShape
-                )
-                .drawBehind {
-                    // блик в верхней части
-                    drawOval(
-                        Brush.verticalGradient(
-                            listOf(Color(0xFFFFE6C4).copy(alpha = 0.55f), Color.Transparent),
-                            startY = 0f,
-                            endY = size.height * 0.5f
-                        ),
-                        topLeft = Offset(size.width * 0.14f, size.height * 0.06f),
-                        size = androidx.compose.ui.geometry.Size(size.width * 0.72f, size.height * 0.40f)
-                    )
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text,
-                maxLines = 1,
-                softWrap = false,
-                style = clearStyle(11, FontWeight.SemiBold, Color(0xFF0D2A5C), LabelFont).copy(shadow = null)
-            )
-        }
-    }
-}
-
-/**
  * Окно «совет синоптика»: без рамки, только мягкая стеклянная подложка с градиентом цвета.
  * Слева цветная планка, сверху «значок» с пульсирующей точкой, огромная кавычка-водяной знак,
- * текст курсивом, снизу тонкая линия-акцент; кнопка стоит внутри окна справа внизу.
+ * текст курсивом, снизу тонкая линия-акцент; кнопка стоит в шапке окна справа.
  */
 @Composable
 private fun AdviceFrame(
@@ -756,8 +694,10 @@ private fun AdviceFrame(
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = "СОВЕТ СИНОПТИКА",
-                    style = clearStyle(12, FontWeight.Bold, c1, LabelFont)
+                    style = clearStyle(12, FontWeight.Bold, c1, LabelFont),
+                    modifier = Modifier.weight(1f)
                 )
+                action()
             }
             Spacer(Modifier.height(10.dp))
             Text(
@@ -766,23 +706,16 @@ private fun AdviceFrame(
                     .copy(lineHeight = 26.sp, letterSpacing = 0.3.sp)
             )
             Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Box(
-                    Modifier
-                        .padding(bottom = 6.dp)
-                        .width(72.dp)
-                        .height(2.dp)
-                        .background(
-                            Brush.horizontalGradient(listOf(c1, c2, Color.Transparent)),
-                            RoundedCornerShape(1.dp)
-                        )
-                )
-                action()
-            }
+            Box(
+                Modifier
+                    .padding(bottom = 6.dp)
+                    .width(72.dp)
+                    .height(2.dp)
+                    .background(
+                        Brush.horizontalGradient(listOf(c1, c2, Color.Transparent)),
+                        RoundedCornerShape(1.dp)
+                    )
+            )
         }
     }
 }
