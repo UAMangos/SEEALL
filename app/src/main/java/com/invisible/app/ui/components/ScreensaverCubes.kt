@@ -38,38 +38,24 @@ import com.invisible.app.audio.MusicPulse
 import com.invisible.app.ui.screens.VolumeButton
 import com.invisible.app.ui.theme.NeonCyan
 import kotlinx.coroutines.delay
-import java.util.Calendar
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlin.random.Random
 
 private const val CB_TAU = (2.0 * PI).toFloat()
 private const val CB_HIDE_MS = 3000L          // через сколько кнопка «Выход» скрывается
-private const val CB_WAVE_SPEED = 1.15f       // скорость бега лёгкой волны по крышам (рад/с)
+private const val CB_TWINKLE = 1.15f          // скорость мерцания звёзд (рад/с)
 private const val CB_RES = 0.72f              // доля разрешения экрана, в которой считается шейдер (дальше растягивается)
 private const val CB_MOOD_S = 45f             // сколько секунд длится одно «настроение» (палитра)
 private const val CB_BLEND_S = 7f             // за сколько секунд в конце настроение плавно перетекает в следующее
-private const val CB_CAM_H = 5.0f             // высота камеры над землёй (должна совпадать с CAMH в шейдере)
-private const val CB_TOUCH_Y = 1.0f           // средний уровень крыш, на котором ищется точка касания
-
-// «проявление узора»: волна цвета собирает сердце или время, держит и растворяет обратно
-private const val CB_PAT_FIRST_S = 6f         // через сколько секунд после старта первый узор
-private const val CB_PAT_WAIT_MIN = 16f       // пауза между узорами: от ... до ... секунд
-private const val CB_PAT_WAIT_MAX = 24f
-private const val CB_PAT_IN_S = 2.4f          // за сколько секунд волна собирает узор
-private const val CB_PAT_HOLD_S = 2.6f        // сколько секунд узор держится целиком
-private const val CB_PAT_OUT_S = 2.4f         // за сколько секунд узор растворяется
-
-private const val CB_FRONT_FROM = -0.25f       // где стартует фронт волны узора (диагональная координата экрана, с запасом за левый нижний угол)
-private const val CB_FRONT_TO = 1.35f          // где фронт заканчивает (с запасом за правый верхний угол)
-private const val CB_BAND_FLOOR = 0.5f         // нижняя граница «потолка» полосы: усиление тихих полос не больше 2x
-
-// маски сегментов цифр 0..9 для семисегментного узора времени (a=1, b=2, c=4, d=8, e=16, f=32, g=64)
-private val CB_SEG = floatArrayOf(63f, 6f, 91f, 79f, 102f, 109f, 125f, 7f, 127f, 111f)
+private const val CB_CAM_H = 5.0f             // высота камеры над полом (должна совпадать с CAMH в шейдере)
+private const val CB_TOUCH_Y = 0.03f          // уровень верха кубов в покое (REST в шейдере): на нём ищется точка касания
+private const val CB_BAND_FLOOR = 0.5f        // нижняя граница «потолка» полосы: усиление тихих полос не больше 2x
+private const val CB_BAND_UP = 12f            // скорость подъёма кубов за полосой (1/с): быстро
+private const val CB_BAND_DOWN = 2.6f         // скорость опускания кубов (1/с): медленно, чтобы не дёргались
 
 // палитры «настроений»: 5 цветов по кругу (цвета кубиков плывут вдоль них); жёсткой маджент нет — мягкая орхидея
 private val CB_PALS = arrayOf(
@@ -82,39 +68,28 @@ private val CB_PALS = arrayOf(
     // 3 «Закат»: фиолет, орхидея, коралл-розовый, тёплый янтарь, синий
     floatArrayOf(0.55f, 0.40f, 1.00f, 0.85f, 0.46f, 0.98f, 1.00f, 0.50f, 0.72f, 1.00f, 0.72f, 0.38f, 0.30f, 0.60f, 1.00f)
 )
-private val CB_AMP = floatArrayOf(0.85f, 1.20f, 1.00f, 0.80f)   // размах лёгкой волны по настроениям
-private val CB_SPD = floatArrayOf(0.85f, 1.30f, 1.00f, 0.80f)   // скорость волн по настроениям
+private val CB_SPD = floatArrayOf(0.85f, 1.30f, 1.00f, 0.80f)   // скорость мерцания по настроениям
 
 /**
- * Шейдер «Неоновые кубики: город-эквалайзер». Скруглённые блоки стоят на ровном полу (y = 0) и вылезают из него вверх, как поршни;
- * они читаются как ночной город:
- * у каждого блока своя высота (небоскрёбы выше к центру, окна светятся на боковых гранях). Блоки подпрыгивают в такт музыке
- * по 8 частотным полосам [MusicPulse.bands]: басы по краям экрана, высокие в центре (полоса привязана к столбцу экрана, а не к миру,
- * поэтому на любой глубине получается вертикальный «эквалайзер»). Без звука здания тихо «дышат», по крышам идёт лёгкая волна.
+ * Шейдер «Неоновые кубики: эквалайзер на полу». Ровный тёмный пол (y = 0) и сетка длинных скруглённых кубов, которые уходят под пол.
+ * В покое над полом виден только тонкий неоновый верх каждого куба (толщина REST), поэтому понятно, что это длинные столбы.
+ * Музыка ([MusicPulse.bands], 8 полос): кубы выезжают из пола вверх, басы по краям экрана, высокие в центре
+ * (полоса привязана к столбцу экрана, поэтому на любой глубине получается вертикальный «эквалайзер»).
+ * У каждого куба свой порог и свой множитель высоты: тихий звук поднимает немногие, громкий почти все, но пол остаётся виден.
+ * Касание: от пальца по полю бежит рябь, кубы под кольцом выезжают и вспыхивают.
  *
- * Проявление узора: раз в ~20 с по экрану от нижнего левого угла к правому верхнему бежит волна цвета, оставляя за собой сердце
- * или время (часы сверху, минуты снизу, крупные цифры). Узор считается в экранных координатах, поэтому не искажается перспективой:
- * блоки узора поднимаются и горят белым, остальные опускаются и тускнеют; через пару секунд вторая волна растворяет узор обратно.
- *
- * Касание: от пальца по крышам бежит рябь (блоки под кольцом приподнимаются и вспыхивают).
- *
- * Производительность (Adreno 618, цель 90 FPS): луч идёт по сетке ячеек (DDA, до 44 шагов), высота ячейки — несколько хэшей и
- * 2 синуса; sin и cos поворота камеры считаются на CPU раз за кадр и приходят uniform'ом iCS (в шаге луча их нет);
- * тяжёлых рядов синусов, «заворачивания» координат, ближнего поиска гало и импульсов по швам больше нет.
- * Расчёт узора включается только на время его показа. Шейдер считается в пониженном разрешении ([CB_RES]) и растягивается.
- * Если шейдер не собрался, остаётся тёмный градиентный фон (заставка не падает).
+ * Производительность (Adreno 618, цель 90 FPS): луч идёт по сетке ячеек (DDA, до 44 шагов) и останавливается на полу;
+ * sin и cos поворота камеры считаются на CPU раз за кадр и приходят uniform'ом iCS. Шейдер считается в пониженном
+ * разрешении ([CB_RES]) и растягивается. Если шейдер не собрался, остаётся тёмный градиентный фон (заставка не падает).
  */
 private const val CUBES_AGSL = """
 uniform float2 iR;    // размер буфера в пикселях
-uniform float4 iA;    // x = фаза лёгкой волны (0..2π), y = размах волны, z = пульс музыки 0..1.2, w = дрейф палитры (0..1)
-uniform float2 iB;    // фазы медленной скрутки волны (0..2π)
+uniform float4 iA;    // x = фаза мерцания звёзд (0..2π), y = «дыхание» 0..1, z = пульс музыки 0..1.2, w = дрейф палитры (0..1)
 uniform float3 iC;    // x = покачивание камеры по курсу (рад), y = смещение высоты камеры, z = дрейф камеры по Z
 uniform float2 iCS;   // x = cos(iC.x), y = sin(iC.x): поворот камеры по курсу, считается на CPU раз за кадр
 uniform float4 iE;    // xy = точка касания в мире (x, z), z = возраст ряби (<0 — нет)
-uniform float iF;     // время в секундах (для мерцания окон и «дыхания» зданий)
-uniform float4 iG;    // x = фронт волны, собирающей узор (<-5 — узора нет), y = фронт волны, растворяющей узор, z = вид узора (0 сердце, 1 время)
-uniform float4 iT;    // маски сегментов цифр времени: часы (десятки, единицы), минуты (десятки, единицы)
-uniform float4 iBa;   // уровни частотных полос 0..3 (бас -> низкая середина)
+uniform float iF;     // время в секундах (для мерцания окон и «дыхания» окантовки)
+uniform float4 iBa;   // уровни частотных полос 0..3 (бас -> низкая середина), уже сглаженные
 uniform float4 iBb;   // уровни частотных полос 4..7 (середина -> верха)
 uniform float3 iP0;   // палитра настроения: 5 цветов по кругу
 uniform float3 iP1;
@@ -122,12 +97,12 @@ uniform float3 iP2;
 uniform float3 iP3;
 uniform float3 iP4;
 
-const float CS = 0.24;     // шаг сетки блоков в мире
+const float CS = 0.24;     // шаг сетки кубов в мире
 const float BR = 0.042;    // радиус скругления рёбер и углов
-const float BHX = 0.102;   // полуразмер блока по X и Z (вместе со скруглением; между блоками остаётся зазор)
-const float BHH = 5.0;     // длина блока вниз от крыши: блок уходит глубоко под пол, поэтому растёт из него без скачков
+const float BHX = 0.102;   // полуразмер куба по X и Z (вместе со скруглением; между кубами остаётся зазор)
+const float BHH = 5.0;     // длина куба вниз от верха: куб уходит глубоко под пол и растёт из него без скачков
 const float CAMH = 5.0;    // высота камеры над полом (пол лежит на y = 0)
-const float PLY = 1.0;     // уровень, на который проецируются центры блоков при расчёте узора
+const float REST = 0.025;  // насколько верх куба торчит над полом в покое
 const float3 BG = float3(0.014, 0.020, 0.048);
 
 float sq2(float x) {
@@ -138,14 +113,14 @@ float hash21(float2 p) {
     return fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
 }
 
-// рябь от касания: два гребня бегут наружу и затухают
+// рябь от касания: два гребня бегут наружу и затухают (в единицах высоты куба над покоем)
 float lift(float2 c0) {
     if (iE.z < 0.0) {
         return 0.0;
     }
     float rt = length(c0 - iE.xy);
-    return 0.50 * exp(-sq2((rt - 2.0 * iE.z) / 0.42)) * exp(-1.0 * iE.z)
-         + 0.22 * exp(-sq2((rt - 1.2 * iE.z) / 0.55)) * exp(-1.5 * iE.z);
+    return 0.90 * exp(-sq2((rt - 2.0 * iE.z) / 0.42)) * exp(-1.0 * iE.z)
+         + 0.40 * exp(-sq2((rt - 1.2 * iE.z) / 0.55)) * exp(-1.5 * iE.z);
 }
 
 // «выдавливание» под кольцом от касания: 0..1
@@ -154,14 +129,6 @@ float touchW(float2 c0) {
         return 0.0;
     }
     return exp(-sq2((length(c0 - iE.xy) - 2.0 * iE.z) / 0.42)) * exp(-1.0 * iE.z);
-}
-
-// лёгкая плавная волна по крышам + рябь от касания
-float H(float2 c) {
-    float w1 = sin(c.x * 0.90 + c.y * 0.55 - iA.x);
-    float w2 = sin(c.y * 1.10 - c.x * 0.40 + iA.x * 0.7 + 1.7 * sin(c.x * 0.60 + iB.x));
-    float tw = sin(c.y * 0.35 - iB.y) * sin(c.x * 0.50 + iB.x * 0.6);
-    return iA.y * 0.30 * (0.55 * w1 + 0.45 * w2 + 0.40 * tw) + lift(c);
 }
 
 // уровень полосы по номеру
@@ -176,95 +143,18 @@ float bandAt(float f) {
     return mix(bv(i0), bv(min(i0 + 1.0, 7.0)), f - i0);
 }
 
-// высота здания: x = собственная высота (небоскрёбы выше к центру), y = прыжок от музыки и тихое дыхание
-float2 cityParts(float2 cw, float2 cl) {
+// насколько куб выехал из покоя от музыки: у каждого куба свой порог (h1) и свой множитель высоты (h2)
+float rise(float2 cw, float2 cl) {
     float h1 = hash21(cl);
     float h2 = hash21(cl + 17.3);
-    float down = exp(-abs(cw.x) * 0.22);
-    float base = 0.06 + h1 * h1 * (1.10 + 1.40 * down);   // много низких кубиков у самого пола, высокие реже и ближе к центру
     float pos = 7.0 - clamp(abs(cw.x) / (cw.y - iC.z + 2.5) * 17.0, 0.0, 7.0);   // край экрана = полоса 0 (бас), центр = полоса 7 (верха)
     float b = bandAt(pos);
-    float idle = 0.5 + 0.5 * sin(iF * 0.9 + h2 * 6.2831);
-    float jump = b * (0.45 + 0.90 * h2) + 0.08 * idle;
-    return float2(base, min(jump, 1.6));
+    float thr = 0.50 * h1;
+    float r = clamp((b - thr) / (1.0 - thr), 0.0, 1.0);
+    return min(r * (0.60 + 1.70 * h2), 2.4);
 }
 
-// проекция центра блока на экран (в долях экрана); при выходе за камеру x < -5
-float2 screenOf(float2 cw) {
-    float cyw = iCS.x;
-    float syw = iCS.y;
-    float3 w = float3(cw.x, PLY - (CAMH + iC.y), cw.y - iC.z);
-    float3 q = float3(w.x * cyw + w.z * syw, w.y, -w.x * syw + w.z * cyw);
-    float vc = q.y * 0.809 + q.z * 0.588;
-    float wc = -q.y * 0.588 + q.z * 0.809;
-    if (wc < 0.2) {
-        return float2(-9.0, 0.0);
-    }
-    return float2(0.5 + 1.15 * q.x / wc, 0.5 - 1.15 * (vc / wc) * (iR.x / iR.y));
-}
-
-float segR(float2 p, float2 c, float2 h) {
-    return step(abs(p.x - c.x), h.x) * step(abs(p.y - c.y), h.y);
-}
-
-float segOn(float m, float b) {
-    return mod(floor(m / b + 0.01), 2.0);
-}
-
-// одна семисегментная цифра в локальных координатах (единицы — ширина экрана)
-float digitMask(float2 p, float m) {
-    float hw = 0.16;
-    float hh = 0.27;
-    float ht = 0.05;
-    float s = segOn(m, 1.0) * segR(p, float2(0.0, hh - ht), float2(hw, ht));
-    s = max(s, segOn(m, 2.0) * segR(p, float2(hw - ht, 0.5 * hh), float2(ht, 0.5 * hh)));
-    s = max(s, segOn(m, 4.0) * segR(p, float2(hw - ht, -0.5 * hh), float2(ht, 0.5 * hh)));
-    s = max(s, segOn(m, 8.0) * segR(p, float2(0.0, -(hh - ht)), float2(hw, ht)));
-    s = max(s, segOn(m, 16.0) * segR(p, float2(-(hw - ht), -0.5 * hh), float2(ht, 0.5 * hh)));
-    s = max(s, segOn(m, 32.0) * segR(p, float2(-(hw - ht), 0.5 * hh), float2(ht, 0.5 * hh)));
-    s = max(s, segOn(m, 64.0) * segR(p, float2(0.0, 0.0), float2(hw, ht)));
-    return s;
-}
-
-// время: часы в верхнем ряду, минуты в нижнем
-float timeMask(float2 p) {
-    if (abs(p.x) > 0.40 || abs(p.y) > 0.66) {
-        return 0.0;
-    }
-    bool top = p.y > 0.0;
-    float ry = p.y - (top ? 0.36 : -0.36);
-    float m1 = top ? iT.x : iT.z;
-    float m2 = top ? iT.y : iT.w;
-    return max(digitMask(float2(p.x + 0.20, ry), m1), digitMask(float2(p.x - 0.20, ry), m2));
-}
-
-// сердце: (x²+y²-1)³ - x²y³ <= 0
-float heartMask(float2 p) {
-    float x = p.x / 0.40;
-    float y = p.y / 0.40 + 0.10;
-    float a = x * x + y * y - 1.0;
-    return step(a * a * a - x * x * y * y * y, 0.0);
-}
-
-// состояние узора для блока: x = собран ли (0..1, между двумя волнами), y = входит ли в рисунок, z = диагональная координата волны
-float3 patAt(float2 cw) {
-    float2 s = screenOf(cw);
-    if (s.x < -5.0) {
-        return float3(0.0);
-    }
-    float sd = 0.6 * s.x + 0.4 * (1.0 - s.y);
-    float gi = smoothstep(0.0, 0.14, iG.x - sd);
-    float go = smoothstep(0.0, 0.14, iG.y - sd);
-    float g = gi * (1.0 - go);
-    float m = 0.0;
-    if (g > 0.001) {
-        float2 p = float2(s.x - 0.5, (0.5 - s.y) * iR.y / iR.x - 0.06);
-        m = iG.z < 0.5 ? heartMask(p) : timeMask(p);
-    }
-    return float3(g, m, sd);
-}
-
-// расстояние до скруглённого блока (b = полуразмеры «внутренней» коробки, r = радиус скругления)
+// расстояние до скруглённого куба (b = полуразмеры «внутренней» коробки, r = радиус скругления)
 float sdBox(float3 p, float3 b, float r) {
     float3 q = abs(p) - b;
     return length(max(q, float3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
@@ -317,7 +207,6 @@ half4 main(float2 fc) {
     }
     float3 ro = float3(0.0, CAMH + iC.y, iC.z);
     float3 bb = float3(BHX - BR, 0.5 * BHH - BR, BHX - BR);
-    bool patOn = iG.x > -5.0;
 
     float tFloor = (0.0 - ro.y) / d.y;   // где луч встречает ровный пол (y = 0)
     float2 dxz = float2(abs(d.x) < 0.0001 ? 0.0001 : d.x, abs(d.z) < 0.0001 ? 0.0001 : d.z);
@@ -336,22 +225,14 @@ half4 main(float2 fc) {
             break;   // луч уже дошёл до пола раньше, чем до следующей клетки
         }
         float2 cw = (cell + 0.5) * CS;
-        float2 cp = cityParts(cw, cell);
-        float hg = cp.x + cp.y;
-        if (patOn) {
-            // узор: блоки рисунка поднимаются, остальные опускаются, прыжки от музыки на это время приглушены
-            float3 pa = patAt(cw);
-            float tgt = 0.10 + 0.10 * hash21(cell + 3.1) + pa.y * 1.50 + 0.10 * cp.y;
-            hg = mix(hg, tgt, pa.x);
-        }
-        hg += 0.7 * H(cw);   // в провале волны низкий блок уходит под пол и снова вылезает из него
+        float hg = REST + rise(cw, cell) + lift(cw);
         float tExit = min(tM.x, tM.y);
         float tyTop = (hg - ro.y) / d.y;
         float t0 = max(tEnter, tyTop);
-        float t1 = min(tExit, tFloor);   // видна только часть блока выше пола
+        float t1 = min(tExit, tFloor);   // видна только часть куба выше пола
         float3 ctr = float3(cw.x, hg - 0.5 * BHH, cw.y);
         if (t0 < t1) {
-            // луч проходит через объём ячейки: короткая трассировка скруглённого блока
+            // луч проходит через объём ячейки: короткая трассировка скруглённого куба
             float t = t0;
             for (int k = 0; k < 8; k++) {
                 float dd = sdBox(ro + d * t - ctr, bb, BR);
@@ -394,43 +275,28 @@ half4 main(float2 fc) {
         float3 q = abs(lp) - bb;
         float3 qm = max(q, float3(0.0));
         float ql = length(qm);
-        float3 nB = float3(0.0, 1.0, 0.0);
+        float3 n = float3(0.0, 1.0, 0.0);
         if (ql > 0.0001) {
-            nB = sign(lp) * (qm / ql);
+            n = sign(lp) * (qm / ql);
         }
-        float topM = smoothstep(0.55, 0.95, nB.y);
+        float topM = smoothstep(0.55, 0.95, n.y);
 
-        // нормаль лёгкой волны: верхи слегка «наклоняются» вместе с ней
-        float e = 0.08;
-        float hp0 = H(p.xz);
-        float gx = (H(p.xz + float2(e, 0.0)) - hp0) / e;
-        float gz = (H(p.xz + float2(0.0, e)) - hp0) / e;
-        float3 nS = normalize(float3(-gx, 1.0, -gz));
-        float3 n = normalize(mix(nB, nS, 0.06 + 0.20 * topM));
-
-        // узор: x = собран ли блок, y = входит ли в рисунок, z = положение волны
-        float3 pa = float3(0.0);
-        if (patOn) {
-            pa = patAt(cc);
-        }
-        float gm = pa.x * pa.y;
-
-        // выше здание — ярче оттенок
-        float crest = clamp((hgt - 0.3) / 2.6, 0.0, 1.0);
-        float hue = 0.5 * (cc.x * 0.13 + cc.y * 0.07) + iA.w + 0.14 * crest + 0.05 * gx;
+        // выше куб, ярче оттенок
+        float crest = clamp((hgt - REST) / 2.2, 0.0, 1.0);
+        float hue = 0.5 * (cc.x * 0.13 + cc.y * 0.07) + iA.w + 0.14 * crest;
         float3 neon = pal(hue);
-        float ao = mix(0.30, 1.0, smoothstep(0.0, 0.40, p.y));   // тёмный контактный шов у основания: блок стоит на полу
-        float tg = touchW(cc);                       // кольцо от касания: блоки под ним ярче
-        float pop = 1.4 * tg + 1.2 * gm;
+        float ao = mix(0.30, 1.0, smoothstep(0.0, 0.40, p.y));   // тёмный контактный шов у пола: куб стоит на полу
+        float tg = touchW(cc);                                   // кольцо от касания: кубы под ним ярче
+        float pop = 1.4 * tg;
 
-        // сплошной непрозрачный корпус: глубокий тёмно-индиговый, матовый, с лёгким оттенком цвета блока
+        // сплошной непрозрачный корпус: глубокий тёмно-индиговый, матовый, с лёгким оттенком цвета куба
         float hs = hash21(hc);
         float3 body = mix(float3(0.030, 0.038, 0.115), float3(0.062, 0.078, 0.175), 0.55 * hs + 0.45 * crest) + neon * 0.05;
         float3 L = normalize(float3(-0.40, 0.80, -0.45));
         float lit = clamp(0.5 + 0.5 * dot(n, L), 0.0, 1.0);
         col = (body * (0.55 + 1.55 * lit * lit) + float3(0.012, 0.022, 0.075) * (0.5 + 0.5 * n.y)) * ao;
 
-        col += neon * topM * crest * 0.035;
+        col += neon * topM * (0.030 + 0.035 * crest);
 
         // неоновая окантовка по скруглённым рёбрам и углам (qmd = второй по величине компонент q: ноль у ребра)
         float qmx = max(q.x, max(q.y, q.z));
@@ -438,42 +304,37 @@ half4 main(float2 fc) {
         float qmd = q.x + q.y + q.z - qmx - qmn;
         float edge = smoothstep(0.002, 0.028, qmd);
         float corner = smoothstep(-0.012, 0.006, qmn);
-        float eb = (0.70 + 0.95 * crest + 0.55 * iA.z) * (0.70 + 0.30 * smoothstep(0.0, 0.7, nB.y));
+        float idle = 0.5 + 0.5 * sin(iF * 0.9 + hs * 6.2831);   // у каждого куба своё тихое «дыхание» окантовки
+        float eb = (0.55 + 0.95 * crest + 0.55 * iA.z) * (0.70 + 0.30 * smoothstep(0.0, 0.7, n.y));
+        eb *= 0.80 + 0.14 * idle + 0.06 * iA.y;
         eb = (min(eb, 1.45) + 0.60 * pop) * (0.55 + 0.45 * ao);
         col += neon * eb * edge * edge;
         col += float3(0.90, 0.97, 1.0) * corner * (0.08 + 0.26 * crest + 0.12 * iA.z + 0.20 * pop);
         col += neon * smoothstep(-0.030, 0.004, qmd) * 0.07 * (0.5 + crest);
         col += neon * tg * (0.10 + 0.25 * topM);
 
-        // окна на боковых гранях: сетка привязана к миру (не ползёт, когда здание подпрыгивает), часть окон тихо мерцает
-        float sideM = (1.0 - smoothstep(0.15, 0.55, abs(nB.y))) * smoothstep(0.04, 0.30, p.y);   // окна только над полом
+        // окна на боковых гранях (видны, когда куб выехал): сетка привязана к миру, часть окон тихо мерцает
+        float sideM = (1.0 - smoothstep(0.15, 0.55, abs(n.y))) * smoothstep(0.04, 0.30, p.y);
         if (sideM > 0.01) {
-            float fu = abs(nB.x) > abs(nB.z) ? lp.z : lp.x;
+            float fu = abs(n.x) > abs(n.z) ? lp.z : lp.x;
             float2 wc = float2(fu * 20.0, p.y * 9.0);
             float2 wi = floor(wc);
             float2 wq = fract(wc) - 0.5;
             float wm = step(abs(wq.x), 0.30) * step(abs(wq.y), 0.34);
-            float wr = hash21(wi + hc * 1.73 + floor(iF * 0.12 + hash21(hc) * 7.0));
+            float wr = hash21(wi + hc * 1.73 + floor(iF * 0.12 + hs * 7.0));
             col += mix(float3(1.0, 0.86, 0.58), neon, 0.45) * wm * step(0.58, wr) * sideM * (1.0 - edge) * 0.50;
         }
-
-        // узор: блоки рисунка горят светлым, остальные тускнеют; на фронте обеих волн вспыхивает цвет
-        col += mix(float3(1.0, 0.97, 0.94), neon, 0.30) * topM * gm * 0.95;
-        col += neon * gm * 0.22;
-        col *= 1.0 - 0.30 * pa.x * (1.0 - pa.y);
-        float wf = exp(-sq2((iG.x - pa.z) / 0.05)) + exp(-sq2((iG.y - pa.z) / 0.05));
-        col += neon * wf * (0.22 + 0.55 * topM) + float3(0.90, 0.97, 1.0) * wf * edge * edge * 0.45;
 
         float fog = exp(-hitT * 0.12);
         col = mix(fogC, col, fog);
     } else {
-        // ровный пол: тёмный, со светящимися швами клеток; шов горит ярче под поднятыми блоками (свет «из-под» них)
+        // ровный пол: тёмный, со светящимися швами клеток; шов горит ярче под выехавшими кубами (свет «из-под» них)
         float3 pf = ro + d * tFloor;
         float2 fcell = floor(pf.xz / CS);
         float2 fl = fract(pf.xz / CS) - 0.5;
         float seam = smoothstep(0.30, 0.50, max(abs(fl.x), abs(fl.y)));
         float2 fcw = (fcell + 0.5) * CS;
-        float fj = cityParts(fcw, fcell).y;
+        float fj = rise(fcw, fcell);
         float3 fneon = pal(0.5 * (fcw.x * 0.13 + fcw.y * 0.07) + iA.w);
         float3 floorC = float3(0.010, 0.014, 0.040) + fneon * seam * (0.10 + 0.55 * fj + 0.12 * iA.z);
         col = mix(fogC, floorC, exp(-tFloor * 0.12));
@@ -487,14 +348,13 @@ private class CubesState {
     var lastT = -1f
     var clock = 0f
     var ph1 = 0f
-    var phA = 0f
-    var phB = 0f
     var hueT = 0f
 
     // музыка
     var peak = 0.3f
     var beat = 0f
     val bn = FloatArray(MusicPulse.BAND_COUNT)   // уровни 8 полос после лёгкой подгонки усиления
+    val bs = FloatArray(MusicPulse.BAND_COUNT)   // те же уровни после сглаживания: быстрый подъём, медленный спад
     val bpk = FloatArray(MusicPulse.BAND_COUNT) { 1f }   // медленный «потолок» каждой полосы для подгонки усиления
 
     // камера
@@ -509,16 +369,6 @@ private class CubesState {
     var tX = 0f
     var tZ = 0f
     var tAge = -1f
-
-    // проявление узора: 0 = пауза, 1 = волна собирает, 2 = держится, 3 = волна растворяет
-    var patPhase = 0
-    var patClock = 0f
-    var patWait = CB_PAT_FIRST_S
-    var patCount = 0
-    var patKind = 0f
-    var frontIn = -9f
-    var frontOut = -9f
-    val digits = FloatArray(4)
 
     val pal = FloatArray(15)
 
@@ -540,25 +390,13 @@ private class CubesState {
             }
         }
     }
-
-    /** Берёт текущее время для узора «время»: часы и минуты по две цифры (вызывается раз за узор, не в каждом кадре). */
-    fun loadTimeDigits() {
-        val c = Calendar.getInstance()
-        val hh = c.get(Calendar.HOUR_OF_DAY)
-        val mm = c.get(Calendar.MINUTE)
-        digits[0] = CB_SEG[hh / 10]
-        digits[1] = CB_SEG[hh % 10]
-        digits[2] = CB_SEG[mm / 10]
-        digits[3] = CB_SEG[mm % 10]
-    }
 }
 
 /**
- * Заставка «Неоновые кубики: город-эквалайзер»: ночной город из светящихся блоков в перспективе.
- * Музыка ([MusicPulse]): блоки подпрыгивают по 8 частотным полосам, басы по краям экрана, высокие в центре; без звука здания тихо «дышат».
- * Раз в 16-24 с волна цвета собирает на экране сердце или текущее время, держит его и растворяет.
+ * Заставка «Неоновые кубики: эквалайзер на полу»: ровный пол и сетка длинных неоновых кубов, в покое торчащих над ним тонкими плитками.
+ * Музыка ([MusicPulse]): кубы выезжают из пола по 8 частотным полосам, басы по краям экрана, высокие в центре; быстро вверх, медленно вниз.
  * Каждые ~45 с меняется «настроение» (палитра), камера медленно дышит и дрейфует.
- * Касание в любом месте пускает рябь от пальца. Идёт бесконечно, пока пользователь сам не выйдет: кнопкой «Выход» или жестом «Назад».
+ * Касание в любом месте пускает рябь от пальца: кубы под кольцом выезжают. Идёт бесконечно, пока пользователь сам не выйдет: кнопкой «Выход» или жестом «Назад».
  * Кнопка через 3 с плавно гаснет и возвращается на 3 с от любого касания; невидимая кнопка не нажимается (первое касание её только показывает).
  * Параметр называется onTap, как раньше, чтобы не менять вызов в ScreensaverHost.
  */
@@ -649,12 +487,6 @@ fun NeonCubesScreensaver(onTap: () -> Unit) {
     }
 }
 
-/** Фронт волны узора: плавный разгон и торможение от -0.25 до 1.35 (диагональная координата экрана 0..1 с запасом на кубики у краёв). */
-private fun patFront(k: Float): Float {
-    val x = k.coerceIn(0f, 1f)
-    return CB_FRONT_FROM + (CB_FRONT_TO - CB_FRONT_FROM) * (x * x * (3f - 2f * x))
-}
-
 private fun DrawScope.drawCubes(st: CubesState, t: Float, w: Float, h: Float, fallback: Brush) {
     // ---- время кадра
     val dt = if (st.lastT < 0f) 0.008f else (t - st.lastT).coerceIn(0f, 0.05f)
@@ -675,7 +507,6 @@ private fun DrawScope.drawCubes(st: CubesState, t: Float, w: Float, h: Float, fa
     for (j in 0 until 15) {
         st.pal[j] = pa[j] + (pb[j] - pa[j]) * kb
     }
-    val moodAmp = CB_AMP[ia] + (CB_AMP[ib] - CB_AMP[ia]) * kb
     val moodSpd = CB_SPD[ia] + (CB_SPD[ib] - CB_SPD[ia]) * kb
 
     // ---- музыка: общий пульс нормируем и мягко сглаживаем; без звука остаётся спокойное «дыхание»
@@ -686,20 +517,19 @@ private fun DrawScope.drawCubes(st: CubesState, t: Float, w: Float, h: Float, fa
     val breath = 0.5f + 0.5f * sin(ck * 1.1f)
     val pulse = (st.beat + 0.20f * breath).coerceIn(0f, 1.2f)
 
-    // ---- 8 полос: у каждой свой медленный «потолок», чтобы тихие верха были так же видны, как бас (усиление не больше 2x)
+    // ---- 8 полос: у каждой свой медленный «потолок», чтобы тихие верха были так же видны, как бас (усиление не больше 2x);
+    // затем сглаживание: кубы быстро выезжают за звуком и медленно опускаются
     val src = MusicPulse.bands
     for (i in 0 until MusicPulse.BAND_COUNT) {
         val v = src[i].coerceIn(0f, 1f)
         st.bpk[i] = max(CB_BAND_FLOOR, max(st.bpk[i] - dt * 0.04f, v))
         st.bn[i] = (v / st.bpk[i]).coerceIn(0f, 1f)
+        val k = if (st.bn[i] > st.bs[i]) CB_BAND_UP else CB_BAND_DOWN
+        st.bs[i] += (st.bn[i] - st.bs[i]) * min(1f, dt * k)
     }
 
-    val amp = (0.74f + 0.42f * pulse) * moodAmp   // размах лёгкой волны по крышам растёт в такт музыке
-    val speed = (1f + 0.22f * pulse) * moodSpd    // скорость волны
-    // фазы копятся, поэтому скорость меняется без скачков; по модулю 2π, чтобы float не терял точность
-    st.ph1 = (st.ph1 + dt * CB_WAVE_SPEED * speed) % CB_TAU
-    st.phA = (st.phA + dt * 0.45f) % CB_TAU
-    st.phB = (st.phB + dt * 0.36f) % CB_TAU
+    // фаза мерцания звёзд копится, поэтому скорость меняется без скачков; по модулю 2π, чтобы float не терял точность
+    st.ph1 = (st.ph1 + dt * CB_TWINKLE * moodSpd) % CB_TAU
     st.hueT += dt * 0.035f
     val hd = (st.hueT * 0.9f) % 1f                // медленный дрейф цвета (в шейдере fract)
 
@@ -711,7 +541,7 @@ private fun DrawScope.drawCubes(st: CubesState, t: Float, w: Float, h: Float, fa
     val cyw = cos(st.sway)
     val syw = sin(st.sway)
 
-    // ---- касание: пересчитываем точку экрана в точку мира (пересечение луча камеры с уровнем крыш) и запускаем рябь
+    // ---- касание: пересчитываем точку экрана в точку мира (пересечение луча камеры с уровнем верха кубов в покое) и запускаем рябь
     if (st.tPending) {
         st.tPending = false
         val f = 1.15f * w
@@ -738,61 +568,20 @@ private fun DrawScope.drawCubes(st: CubesState, t: Float, w: Float, h: Float, fa
         if (st.tAge > 4.5f) st.tAge = -1f
     }
 
-    // ---- проявление узора: пауза -> волна собирает -> держится -> волна растворяет
-    st.patClock += dt
-    when (st.patPhase) {
-        0 -> if (st.patClock >= st.patWait) {
-            st.patPhase = 1
-            st.patClock = 0f
-            st.patKind = (st.patCount % 2).toFloat()   // сердце и время чередуются
-            st.patCount++
-            if (st.patKind > 0.5f) st.loadTimeDigits()
-            st.frontIn = CB_FRONT_FROM
-            st.frontOut = -9f
-        }
-        1 -> {
-            st.frontIn = patFront(st.patClock / CB_PAT_IN_S)
-            if (st.patClock >= CB_PAT_IN_S) {
-                st.patPhase = 2
-                st.patClock = 0f
-                st.frontIn = CB_FRONT_TO
-            }
-        }
-        2 -> if (st.patClock >= CB_PAT_HOLD_S) {
-            st.patPhase = 3
-            st.patClock = 0f
-            st.frontOut = CB_FRONT_FROM
-        }
-        else -> {
-            st.frontOut = patFront(st.patClock / CB_PAT_OUT_S)
-            if (st.patClock >= CB_PAT_OUT_S) {
-                st.patPhase = 0
-                st.patClock = 0f
-                st.patWait = CB_PAT_WAIT_MIN + (CB_PAT_WAIT_MAX - CB_PAT_WAIT_MIN) * Random.nextFloat()
-                st.frontIn = -9f      // iG.x < -5: шейдер полностью отключает расчёт узора
-                st.frontOut = -9f
-            }
-        }
-    }
-
     val sh = st.shader
     val br = st.brush
     if (sh != null && br != null && !st.failed) {
         try {
             val p = st.pal
-            val bn = st.bn
-            val dg = st.digits
+            val bs = st.bs
             sh.setFloatUniform("iR", w, h)
-            sh.setFloatUniform("iA", st.ph1, amp, pulse, hd)
-            sh.setFloatUniform("iB", st.phA, st.phB)
+            sh.setFloatUniform("iA", st.ph1, breath, pulse, hd)
             sh.setFloatUniform("iC", st.sway, st.camY, st.drift)
             sh.setFloatUniform("iCS", cyw, syw)
             sh.setFloatUniform("iE", st.tX, st.tZ, st.tAge, 0f)
             sh.setFloatUniform("iF", ck % 1000f)
-            sh.setFloatUniform("iG", st.frontIn, st.frontOut, st.patKind, 0f)
-            sh.setFloatUniform("iT", dg[0], dg[1], dg[2], dg[3])
-            sh.setFloatUniform("iBa", bn[0], bn[1], bn[2], bn[3])
-            sh.setFloatUniform("iBb", bn[4], bn[5], bn[6], bn[7])
+            sh.setFloatUniform("iBa", bs[0], bs[1], bs[2], bs[3])
+            sh.setFloatUniform("iBb", bs[4], bs[5], bs[6], bs[7])
             sh.setFloatUniform("iP0", p[0], p[1], p[2])
             sh.setFloatUniform("iP1", p[3], p[4], p[5])
             sh.setFloatUniform("iP2", p[6], p[7], p[8])
