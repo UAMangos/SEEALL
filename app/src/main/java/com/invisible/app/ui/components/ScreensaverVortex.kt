@@ -296,7 +296,7 @@ private class VortexState {
 @Composable
 fun NeonVortexScreensaver(onExit: () -> Unit) {
     BackHandler { onExit() }
-    PulseDriver(active = true)
+    // пульсом управляет MainActivity по настройке «Настройки → Заставка → пульс»: здесь его принудительно не включаем
     val time = frameSeconds()
     val st = remember { VortexState() }
     val ydpi = LocalContext.current.resources.displayMetrics.ydpi   // физические пиксели на дюйм: для точного «сантиметра»

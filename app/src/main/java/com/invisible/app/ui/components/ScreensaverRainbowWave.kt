@@ -41,7 +41,7 @@ private const val RW_HIDE_MS = 3000L          // через сколько кн�
 @Composable
 fun RainbowWaveScreensaver(onExit: () -> Unit) {
     BackHandler { onExit() }
-    PulseDriver(active = true)
+    // пульсом управляет MainActivity по настройке «Настройки → Заставка → пульс»: здесь его принудительно не включаем
     var touchTick by remember { mutableIntStateOf(0) }
     var shown by remember { mutableStateOf(true) }
     val armed = remember { booleanArrayOf(false) }

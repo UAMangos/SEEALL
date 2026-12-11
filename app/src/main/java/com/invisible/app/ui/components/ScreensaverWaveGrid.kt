@@ -253,7 +253,7 @@ private class WaveGridState {
 @Composable
 fun WaveGridScreensaver(onExit: () -> Unit) {
     BackHandler { onExit() }
-    PulseDriver(active = true)
+    // пульсом управляет MainActivity по настройке «Настройки → Заставка → пульс»: здесь его принудительно не включаем
     val time = frameSeconds()
     val st = remember { WaveGridState() }
     var touchTick by remember { mutableIntStateOf(0) }
