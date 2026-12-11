@@ -37,25 +37,49 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** Полная длительность эффекта, мс. Звук AudioEngine.playExit() рассчитан на те же моменты. */
-private const val PLASMA_MS = 4200
+/**
+ * Полная длительность эффекта, мс. Звук AudioEngine.playExit() рассчитан на те же моменты:
+ * дрожь 0-0,58 с, мелкие пиксели 0,58-1,66 с, крупные 1,66-2,69 с, спираль 2,69-4,86 с,
+ * сжатие ядра 4,86-5,18 с, ударная волна 5,18-6,21 с, гашение 6,08-6,4 с.
+ */
+private const val PLASMA_MS = 6400
+
+/** Конец дрожи экрана, доля p. */
+private const val TREMBLE_END = 0.09f
+
+/** Начало и конец «лестницы» размеров пикселей (мелкие -> крупные), доля p. */
+private const val PIX_START = 0.09f
+private const val PIX_END = 0.42f
+
+/** Размеры блоков по ступеням, px на экране 1080 по короткой стороне (масштабируются под экран). */
+private val PIX_STEPS = floatArrayOf(2f, 3f, 4f, 6f, 8f, 12f, 16f, 24f, 32f, 40f)
+
+/** Начало спирали (мозаика начинает закручиваться и втягиваться), доля p. */
+private const val COLLAPSE_START = 0.42f
 
 /** Конец коллапса (содержимое экрана полностью втянуто в ядро), доля p. */
-private const val COLLAPSE_END = 0.70f
+private const val COLLAPSE_END = 0.76f
 
 /** Начало ударной волны, доля p (сразу после короткого сжатия ядра). */
-private const val WAVE_START = 0.76f
+private const val WAVE_START = 0.81f
 
 /** Конец движения ударной волны, доля p. */
-private const val WAVE_END = 0.96f
+private const val WAVE_END = 0.97f
 
 /** Начало финального гашения в чёрный, доля p. */
-private const val FADE_START = 0.94f
+private const val FADE_START = 0.95f
 
 /** Максимальный оборот закрутки в центре, радиан (около двух витков). */
 private const val TWIST_MAX = 12.5f
+
+/** Максимальный размах дрожи экрана, px (на экране 1080). */
+private const val SHAKE_PX = 8f
+
+/** Максимальный разброс цветовых каналов при дрожи, px (на экране 1080). */
+private const val CHROMA_PX = 5.5f
 
 /** Снимок экрана не больше этой стороны, px (на 1080x2400 снимок идёт в полном разрешении). */
 private const val PLASMA_MAX_SIDE = 2400f
@@ -64,15 +88,21 @@ private const val PLASMA_MAX_SIDE = 2400f
 private const val PLASMA_CAPTURE_TIMEOUT_MS = 400L
 
 /**
- * AGSL: один полноэкранный проход, один объект вместо 22 шаров.
+ * AGSL: один полноэкранный проход.
  *
- * Содержимое экрана (снимок uTex) закручивается и втягивается к центру: обратное отображение с масштабом m (1 -> 0)
- * и закруткой, сильнее всего у центра; три отсчёта с чуть разным углом дают вращательное размытие. По мере втягивания
- * картинка окрашивается в голубой неон. В центре плазменное ядро: белое горячее пятно, голубое гало и спиральные
- * «рукава». Одна ударная волна: тонкое светлое кольцо, мягкое гало и короткий след. Затем гашение (uB.w).
+ * Сценарий: дрожь экрана (смещение и лёгкий разброс цветов) -> распад на пиксели (блоки растут ступенями от
+ * мелких к крупным, у крупных тонкая неоновая кромка и мерцание) -> мозаика закручивается и втягивается к центру
+ * (обратное отображение с масштабом m 1 -> 0 и закруткой; три отсчёта с чуть разным углом дают вращательное
+ * размытие) -> плазменное ядро: белое горячее пятно, голубое гало и спиральные «рукава» -> одна ударная волна ->
+ * гашение (uB.w). Картинка по мере втягивания окрашивается в голубой неон.
  *
  * uRes — размер экрана, px; uK — пикселей снимка на пиксель экрана; uA = (m, закрутка рад, радиус ядра px, энергия ядра);
- * uB = (время с, радиус волны px, яркость волны, затемнение); uSm — размах вращательного размытия; uHas — есть ли снимок.
+ * uB = (время с, радиус волны px, яркость волны, затемнение); uP = (размер блока px, яркость кромки блоков,
+ * разброс цветов px, зерно мерцания); uShake — смещение дрожи, px; uSm — размах вращательного размытия;
+ * uHas — есть ли снимок.
+ *
+ * Выборка дорогая только там, где нужна: блоков меньше 8 px — одна точка, крупнее — четыре; разброс цветов
+ * (три выборки) только в начале; вне кадра выборки пропускаются.
  */
 private const val PLASMA_AGSL = """
 uniform shader uTex;
@@ -80,8 +110,40 @@ uniform float2 uRes;
 uniform float2 uK;
 uniform float4 uA;
 uniform float4 uB;
+uniform float4 uP;
+uniform float2 uShake;
 uniform float uSm;
 uniform float uHas;
+
+half3 tx(float2 s) {
+    return uTex.eval(clamp(s, float2(0.0), uRes - 1.0) * uK).rgb;
+}
+
+// цвет блока: среднее по четырём точкам (у крупных), мерцание и неоновая кромка
+half3 blk(float2 s) {
+    float b = uP.x;
+    if (b < 1.5) {
+        return tx(s);
+    }
+    float2 id = floor(s / b);
+    float2 ctr = (id + 0.5) * b;
+    half3 col;
+    if (b < 8.0) {
+        col = tx(ctr);
+    } else {
+        float o = b * 0.25;
+        col = (tx(ctr + float2(-o, -o)) + tx(ctr + float2(o, -o)) + tx(ctr + float2(-o, o)) + tx(ctr + float2(o, o))) * 0.25;
+    }
+    float h = fract(sin(dot(id, float2(12.9898, 78.233)) + uP.w * 3.17) * 43758.5453);
+    col *= half(1.0 + (h - 0.5) * 0.22);
+    float2 f = fract(s / b);
+    float2 e = min(f, 1.0 - f);
+    float d = min(e.x, e.y) * b;
+    float edge = smoothstep(1.6, 0.0, d) * uP.y;
+    float lum = float(dot(col, half3(0.30, 0.59, 0.11)));
+    col += half3(0.0, 0.953, 1.0) * half(edge * (0.10 + 0.9 * lum));
+    return col;
+}
 
 half4 main(float2 fc) {
     float2 c = uRes * 0.5;
@@ -95,20 +157,41 @@ half4 main(float2 fc) {
     float tw = uA.y * inv * inv;
     float2 q = p / mm;
 
-    // содержимое экрана: закрутка и втягивание, три отсчёта дают вращательное размытие
+    // содержимое экрана: дрожь, пиксели, закрутка и втягивание
     half3 acc = half3(0.0);
     float cov = 0.0;
     if (uHas > 0.5 && m > 0.02) {
-        float fade = smoothstep(0.02, 0.12, m) * 0.33333334;
-        for (int i = 0; i < 3; i++) {
-            float a = tw * (1.0 + (float(i) - 1.0) * uSm);
-            float cs = cos(a);
-            float sn = sin(a);
-            float2 s = c + float2(q.x * cs - q.y * sn, q.x * sn + q.y * cs);
+        float fade = smoothstep(0.02, 0.12, m);
+        if (uA.y < 0.001) {
+            // до спирали: одна выборка (при разбросе цветов три)
+            float2 s = c + q + uShake;
             float2 e = min(s, uRes - s);
             float cv = clamp(min(e.x, e.y), 0.0, 1.0);
-            acc += uTex.eval(clamp(s, float2(0.0), uRes - 1.0) * uK).rgb * half(cv * fade);
-            cov += cv * fade;
+            if (cv > 0.0) {
+                half3 col;
+                if (uP.z > 0.3) {
+                    col = half3(blk(s + float2(uP.z, 0.0)).r, blk(s).g, blk(s - float2(uP.z, 0.0)).b);
+                } else {
+                    col = blk(s);
+                }
+                acc = col * half(cv * fade);
+                cov = cv * fade;
+            }
+        } else {
+            // спираль: три отсчёта с разным углом дают вращательное размытие
+            fade *= 0.33333334;
+            for (int i = 0; i < 3; i++) {
+                float a = tw * (1.0 + (float(i) - 1.0) * uSm);
+                float cs = cos(a);
+                float sn = sin(a);
+                float2 s = c + float2(q.x * cs - q.y * sn, q.x * sn + q.y * cs) + uShake;
+                float2 e = min(s, uRes - s);
+                float cv = clamp(min(e.x, e.y), 0.0, 1.0);
+                if (cv > 0.0) {
+                    acc += blk(s) * half(cv * fade);
+                    cov += cv * fade;
+                }
+            }
         }
     }
 
@@ -180,6 +263,8 @@ private class PlasmaGfx {
         shader.setInputShader("uTex", linear(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)))
         shader.setFloatUniform("uHas", 0f)
         shader.setFloatUniform("uK", 1f, 1f)
+        shader.setFloatUniform("uP", 1f, 0f, 0f, 0f)
+        shader.setFloatUniform("uShake", 0f, 0f)
     }
 
     private fun linear(b: Bitmap): BitmapShader {
@@ -230,10 +315,10 @@ private class PlasmaGfx {
 }
 
 /**
- * Эффект «Коллапс в плазменное ядро», 4,2 секунды. Всё содержимое экрана закручивается и втягивается к голубой
- * неоновой точке в центре, как плазменный шар (p 0..0.70). Короткое сжатие ядра, затем одна изящная неоновая
- * ударная волна от центра за край экрана (p 0.76..0.96) и гашение в чёрный. Один объект вместо 22 шаров.
- * Время ядра и волны идёт от единого кадрового таймера frameSeconds(); ход эффекта p — от Animatable.
+ * Эффект «Плазменный коллапс», 6,4 секунды: дрожь экрана, распад на пиксели (мелкие -> крупные), мозаика
+ * закручивается в спираль и втягивается в голубое неоновое ядро, короткое сжатие ядра, одна неоновая
+ * ударная волна от центра за край экрана и гашение в чёрный. Один полноэкранный шейдер.
+ * Время дрожи, ядра и волны идёт от единого кадрового таймера frameSeconds(); ход эффекта p — от Animatable.
  * Имя и сигнатура прежние, вызывающий код не меняется.
  */
 @Composable
@@ -256,27 +341,52 @@ fun ExitOverlayBubbles(onDone: () -> Unit) {
             .drawBehind { drawPlasmaExit(progress.value, clock.value, gfx) }
     )
 }
-
+/**
+ * Один кадр эффекта. p — ход 0..1; time — кадровое время, с (для дрожи, ядра и мерцания блоков).
+ * Фазы: дрожь (0..TREMBLE_END), «лестница» пикселей (PIX_START..PIX_END), спираль (COLLAPSE_START..COLLAPSE_END),
+ * сжатие ядра, ударная волна (WAVE_START..WAVE_END) и гашение (FADE_START..1).
+ */
 private fun DrawScope.drawPlasmaExit(p: Float, time: Float, g: PlasmaGfx) {
     if (!g.ready) return
     val w = size.width
     val h = size.height
     val u = density
     val r0 = sqrt(w * w + h * h) * 0.5f
+    val sc = min(w, h) / 1080f
+
+    // дрожь: нарастает до конца TREMBLE_END, затем затухает к началу крупных блоков
+    val shakeRamp = plasmaSmooth(p / TREMBLE_END) * (1f - plasmaSmooth((p - TREMBLE_END) / 0.21f))
+    val shakeA = SHAKE_PX * sc * shakeRamp
+    val shx = shakeA * (sin(time * 52f) * 0.6f + sin(time * 97f + 1.3f) * 0.4f)
+    val shy = shakeA * (sin(time * 61f + 0.7f) * 0.6f + sin(time * 113f) * 0.4f)
+
+    // разброс цветовых каналов: только в начале, пока блоки мелкие
+    val chromaRamp = plasmaSmooth(p / TREMBLE_END) * (1f - plasmaSmooth((p - TREMBLE_END) / 0.17f))
+    val chroma = CHROMA_PX * sc * chromaRamp
+
+    // «лестница» пикселей: размер блока меняется скачками, а не плавно
+    val steps = PIX_STEPS.size
+    val stepIdx = if (p < PIX_START) -1 else min(steps - 1, ((p - PIX_START) / (PIX_END - PIX_START) * steps).toInt())
+    val block = if (stepIdx < 0) 1f else max(2f, PIX_STEPS[stepIdx] * sc)
+    val seed = (max(stepIdx, 0) * 7 + (time * 10f).toInt() % 97).toFloat()
+
+    // неоновая кромка блоков растёт вместе с размером и слабеет к концу спирали
+    val kc = ((p - COLLAPSE_START) / (COLLAPSE_END - COLLAPSE_START)).coerceIn(0f, 1f)
+    val edgeSize = if (stepIdx < 0) 0f else plasmaSmooth((PIX_STEPS[stepIdx] - 6f) / 34f)
+    val edge = 0.9f * edgeSize * (1f - 0.5f * kc)
 
     // коллапс: медленный старт и всё более сильное втягивание
-    val k = (p / COLLAPSE_END).coerceIn(0f, 1f)
-    val kk = k.pow(2.2f)
+    val kk = kc.pow(2.2f)
     val m = 1f - kk
-    val twist = TWIST_MAX * k.pow(1.4f)
-    val smear = 0.03f + 0.10f * k
+    val twist = TWIST_MAX * kc.pow(1.4f)
+    val smear = 0.03f + 0.10f * kc
 
-    // ядро: загорается, растёт, коротко сжимается и после волны гаснет
+    // ядро: загорается вместе со спиралью, растёт, коротко сжимается и после волны гаснет
     val coreR: Float
     val energy: Float
     if (p < COLLAPSE_END) {
         coreR = u * (3f + 30f * kk.pow(1.1f))
-        energy = (0.20f + 0.80f * kk) * plasmaSmooth(p / 0.10f)
+        energy = (0.20f + 0.80f * kk) * plasmaSmooth(kc / 0.15f)
     } else if (p < WAVE_START) {
         val s = plasmaSmooth((p - COLLAPSE_END) / (WAVE_START - COLLAPSE_END))
         coreR = u * (33f - 20f * s)
@@ -305,6 +415,8 @@ private fun DrawScope.drawPlasmaExit(p: Float, time: Float, g: PlasmaGfx) {
     sh.setFloatUniform("uK", g.texW / w, g.texH / h)
     sh.setFloatUniform("uA", m, twist, coreR, energy)
     sh.setFloatUniform("uB", time, waveR, waveA, fade)
+    sh.setFloatUniform("uP", block, edge, if (chroma < 0.3f) 0f else chroma, seed)
+    sh.setFloatUniform("uShake", shx, shy)
     sh.setFloatUniform("uSm", smear)
     drawRect(g.brush)
 }
