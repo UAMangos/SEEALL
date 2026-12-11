@@ -45,12 +45,16 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.random.Random
 
 private const val CB_TAU = (2.0 * PI).toFloat()
 private const val CB_HIDE_MS = 3000L          // через сколько кнопка «Выход» скрывается
 private const val CB_WAVE_SPEED = 1.15f       // скорость бега волны по ленте (рад/с)
 private const val CB_RES = 0.72f              // доля разрешения экрана, в которой считается шейдер (дальше растягивается)
 private const val CB_MOOD_S = 45f             // сколько секунд длится одно «настроение» (палитра + характер волн)
+private const val CB_GLOSS_DUR = 2.8f        // сколько секунд блик едет по экрану
+private const val CB_GLOSS_MIN = 8f          // пауза между бликами: от ... до ... секунд
+private const val CB_GLOSS_MAX = 10f
 private const val CB_BLEND_S = 7f             // за сколько секунд в конце настроение плавно перетекает в следующее
 
 // палитры «настроений»: 5 цветов по кругу (цвета кубиков плывут вдоль них); жёсткой маджент нет — мягкая орхидея
@@ -92,6 +96,7 @@ uniform float2 iB;    // фазы медленной скрутки (0..2π)
 uniform float3 iC;    // x = покачивание камеры по курсу (рад), y = смещение высоты камеры, z = дрейф камеры по Z
 uniform float4 iD;    // xyz = возраст трёх кольцевых волн (сек, <0 — нет), w = огибающая «подпрыгивания» кубиков на бит
 uniform float4 iE;    // xy = точка касания в мире (x, z), z = возраст ряби (<0 — нет), w = зерно выбора подпрыгивающих кубиков
+uniform float2 iF;    // x = время для импульсов по швам (сек), y = положение глянцевого блика (диагональная координата; -9 — блика нет)
 uniform float3 iP0;   // палитра настроения: 5 цветов по кругу
 uniform float3 iP1;
 uniform float3 iP2;
@@ -135,6 +140,28 @@ float lift(float2 c0) {
         s += 0.22 * exp(-sq2((rt - 1.2 * iE.z) / 0.55)) * exp(-1.5 * iE.z);
     }
     return s;
+}
+
+// «выдавливание» под кольцом от касания: 0..1, гребень кольца бежит наружу и затухает
+float touchW(float2 c0) {
+    if (iE.z < 0.0) {
+        return 0.0;
+    }
+    return exp(-sq2((length(c0 - iE.xy) - 2.0 * iE.z) / 0.42)) * exp(-1.0 * iE.z);
+}
+
+// световой импульс, бегущий вдоль одной линии кубиков (id = номер ряда/колонки, pos = координата ячейки вдоль линии):
+// у ~14% линий бежит точка с хвостом, скорость и направление у каждой линии свои
+float pulseLine(float id, float pos, float t, float L, float off) {
+    float h = hash21(float2(id, 3.7));
+    if (h < 0.86) {
+        return 0.0;
+    }
+    float dir = hash21(float2(id, 9.1)) < 0.5 ? -1.0 : 1.0;
+    float sp = 3.0 + 5.0 * hash21(float2(id, 5.3));
+    float head = fract((t * sp * dir) / L + h * 7.0) * L + off;
+    float d = (head - pos) * dir;
+    return d > 0.0 ? exp(-d * 0.40) : exp(-d * d * 5.0);
 }
 
 // высота ленты в точке мира (x, z): три бегущие волны + скрутка по диагонали + кольца и рябь
@@ -305,7 +332,8 @@ half4 main(float2 fc) {
         float crest = clamp(hgt / (1.4 * max(iA.y, 0.2)) + 0.5, 0.0, 1.0);
         float hue = 0.5 * (cc.x * 0.13 + cc.y * 0.07) + iA.w + 0.14 * crest + 0.05 * gx;
         float3 neon = pal(hue);
-        float pop = hop(hc) * (1.0 / 0.36);
+        float tg = touchW(cc);                       // кольцо от касания: кубики под ним ярче
+        float pop = hop(hc) * (1.0 / 0.36) + 1.4 * tg;
 
         // сплошной непрозрачный корпус: глубокий тёмно-индиговый, матово-глянцевый, с лёгким оттенком цвета кубика
         float hs = fract(sin(dot(hc, float2(12.9898, 78.233))) * 43758.5453);
@@ -346,6 +374,16 @@ half4 main(float2 fc) {
         col += neon * eb * edge * edge;
         col += float3(0.90, 0.97, 1.0) * corner * (0.08 + 0.26 * crest + 0.12 * iA.z + 0.20 * pop);
         col += neon * smoothstep(-0.030, 0.004, qmd) * 0.07 * (0.5 + crest);
+        col += neon * tg * (0.10 + 0.25 * topM);
+
+        // бегущие импульсы по швам: светящаяся точка с хвостом пробегает по неоновым рёбрам ряда или колонки
+        float pr = max(pulseLine(hc.y, hc.x, iF.x, 44.0, -22.0), pulseLine(hc.x + 500.0, hc.y, iF.x, 80.0, 0.0));
+        col += mix(float3(0.90, 0.97, 1.0), neon, 0.45) * pr * (edge * edge * 1.9 + corner * 0.7 + 0.03);
+
+        // глянцевый проход: широкий блик скользит по диагонали экрана, «обсидиановые» грани на секунду отражают его
+        float gb = exp(-sq2((fc.x / iR.x - 0.55 * fc.y / iR.y - iF.y) / 0.17));
+        col += mix(float3(0.85, 0.95, 1.0), neon, 0.25) * gb * (0.10 + 0.45 * topM + 0.35 * fres + 0.15 * lit);
+        col += neon * gb * edge * edge * 0.8;
 
         float fog = exp(-hitT * 0.12);
         col = mix(fogC, col, fog);
@@ -371,6 +409,8 @@ private class CubesState {
     var phA = 0f
     var phB = 0f
     var hueT = 0f
+    var glossT = 6f              // время с последнего блика (первый проход через ~3 с после старта)
+    var glossWait = 9f           // пауза до следующего блика
 
     // музыка
     var peak = 0.3f
@@ -420,7 +460,8 @@ private class CubesState {
  * Заставка «Неоновые кубики»: стена светящихся кубиков в перспективе, плавно изгибающаяся как гибкая лента.
  * Музыка ([MusicPulse]): на сильный бит от центра бежит кольцевая волна и часть кубиков подпрыгивает вспышкой; без звука — спокойное дыхание.
  * Каждые ~45 с меняется «настроение» (палитра и характер волн), камера медленно дышит и дрейфует.
- * Касание в любом месте пускает рябь от пальца. Идёт бесконечно, пока пользователь сам не выйдет: кнопкой «Выход» или жестом «Назад».
+ * Касание в любом месте пускает рябь от пальца (кубики под кольцом ещё и вспыхивают).
+ * По швам иногда бегут световые импульсы, а раз в 8-10 с по экрану скользит глянцевый блик. Идёт бесконечно, пока пользователь сам не выйдет: кнопкой «Выход» или жестом «Назад».
  * Кнопка через 3 с плавно гаснет и возвращается на 3 с от любого касания; невидимая кнопка не нажимается (первое касание её только показывает).
  * Параметр называется onTap, как раньше, чтобы не менять вызов в ScreensaverHost.
  */
@@ -613,6 +654,15 @@ private fun DrawScope.drawCubes(st: CubesState, t: Float, w: Float, h: Float, fa
         if (st.tAge > 4.5f) st.tAge = -1f
     }
 
+    // ---- глянцевый проход: раз в 8-10 с блик плавно едет по диагонали экрана
+    st.glossT += dt
+    if (st.glossT >= st.glossWait) {
+        st.glossT = 0f
+        st.glossWait = CB_GLOSS_MIN + (CB_GLOSS_MAX - CB_GLOSS_MIN) * Random.nextFloat()
+    }
+    val gp = st.glossT / CB_GLOSS_DUR
+    val glossPos = if (gp < 1f) -0.80f + 2.05f * (gp * gp * (3f - 2f * gp)) else -9f
+
     val sh = st.shader
     val br = st.brush
     if (sh != null && br != null && !st.failed) {
@@ -624,6 +674,7 @@ private fun DrawScope.drawCubes(st: CubesState, t: Float, w: Float, h: Float, fa
             sh.setFloatUniform("iD", st.ring[0], st.ring[1], st.ring[2], hopEnv)
             sh.setFloatUniform("iE", st.tX, st.tZ, st.tAge, st.seed)
             val p = st.pal
+            sh.setFloatUniform("iF", ck % 1000f, glossPos)
             sh.setFloatUniform("iP0", p[0], p[1], p[2])
             sh.setFloatUniform("iP1", p[3], p[4], p[5])
             sh.setFloatUniform("iP2", p[6], p[7], p[8])
