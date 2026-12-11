@@ -86,7 +86,8 @@ private val CB_AMP = floatArrayOf(0.85f, 1.20f, 1.00f, 0.80f)   // размах 
 private val CB_SPD = floatArrayOf(0.85f, 1.30f, 1.00f, 0.80f)   // скорость волн по настроениям
 
 /**
- * Шейдер «Неоновые кубики: город-эквалайзер». Стена СПЛОШНЫХ скруглённых блоков стоит в перспективе и читается как ночной город:
+ * Шейдер «Неоновые кубики: город-эквалайзер». Скруглённые блоки стоят на ровном полу (y = 0) и вылезают из него вверх, как поршни;
+ * они читаются как ночной город:
  * у каждого блока своя высота (небоскрёбы выше к центру, окна светятся на боковых гранях). Блоки подпрыгивают в такт музыке
  * по 8 частотным полосам [MusicPulse.bands]: басы по краям экрана, высокие в центре (полоса привязана к столбцу экрана, а не к миру,
  * поэтому на любой глубине получается вертикальный «эквалайзер»). Без звука здания тихо «дышат», по крышам идёт лёгкая волна.
@@ -124,8 +125,8 @@ uniform float3 iP4;
 const float CS = 0.24;     // шаг сетки блоков в мире
 const float BR = 0.042;    // радиус скругления рёбер и углов
 const float BHX = 0.102;   // полуразмер блока по X и Z (вместе со скруглением; между блоками остаётся зазор)
-const float BHH = 5.0;     // длина блока вниз от крыши (с запасом, чтобы низ никогда не был виден)
-const float CAMH = 5.0;    // высота камеры
+const float BHH = 5.0;     // длина блока вниз от крыши: блок уходит глубоко под пол, поэтому растёт из него без скачков
+const float CAMH = 5.0;    // высота камеры над полом (пол лежит на y = 0)
 const float PLY = 1.0;     // уровень, на который проецируются центры блоков при расчёте узора
 const float3 BG = float3(0.014, 0.020, 0.048);
 
@@ -180,7 +181,7 @@ float2 cityParts(float2 cw, float2 cl) {
     float h1 = hash21(cl);
     float h2 = hash21(cl + 17.3);
     float down = exp(-abs(cw.x) * 0.22);
-    float base = 0.30 + h1 * h1 * (0.90 + 1.30 * down);
+    float base = 0.06 + h1 * h1 * (1.10 + 1.40 * down);   // много низких кубиков у самого пола, высокие реже и ближе к центру
     float pos = 7.0 - clamp(abs(cw.x) / (cw.y - iC.z + 2.5) * 17.0, 0.0, 7.0);   // край экрана = полоса 0 (бас), центр = полоса 7 (верха)
     float b = bandAt(pos);
     float idle = 0.5 + 0.5 * sin(iF * 0.9 + h2 * 6.2831);
@@ -318,6 +319,7 @@ half4 main(float2 fc) {
     float3 bb = float3(BHX - BR, 0.5 * BHH - BR, BHX - BR);
     bool patOn = iG.x > -5.0;
 
+    float tFloor = (0.0 - ro.y) / d.y;   // где луч встречает ровный пол (y = 0)
     float2 dxz = float2(abs(d.x) < 0.0001 ? 0.0001 : d.x, abs(d.z) < 0.0001 ? 0.0001 : d.z);
     float2 stp = sign(dxz);
     float2 tD = abs(float2(CS, CS) / dxz);
@@ -330,21 +332,23 @@ half4 main(float2 fc) {
     float2 hc = cell;
     float hgt = 0.0;
     for (int i = 0; i < 44; i++) {
+        if (tEnter >= tFloor) {
+            break;   // луч уже дошёл до пола раньше, чем до следующей клетки
+        }
         float2 cw = (cell + 0.5) * CS;
         float2 cp = cityParts(cw, cell);
         float hg = cp.x + cp.y;
         if (patOn) {
             // узор: блоки рисунка поднимаются, остальные опускаются, прыжки от музыки на это время приглушены
             float3 pa = patAt(cw);
-            float tgt = 0.45 + 0.25 * hash21(cell + 3.1) + pa.y * 1.10 + 0.15 * cp.y;
+            float tgt = 0.10 + 0.10 * hash21(cell + 3.1) + pa.y * 1.50 + 0.10 * cp.y;
             hg = mix(hg, tgt, pa.x);
         }
-        hg += H(cw);
+        hg += 0.7 * H(cw);   // в провале волны низкий блок уходит под пол и снова вылезает из него
         float tExit = min(tM.x, tM.y);
         float tyTop = (hg - ro.y) / d.y;
-        float tyBot = (hg - BHH - ro.y) / d.y;
         float t0 = max(tEnter, tyTop);
-        float t1 = min(tExit, tyBot);
+        float t1 = min(tExit, tFloor);   // видна только часть блока выше пола
         float3 ctr = float3(cw.x, hg - 0.5 * BHH, cw.y);
         if (t0 < t1) {
             // луч проходит через объём ячейки: короткая трассировка скруглённого блока
@@ -415,6 +419,7 @@ half4 main(float2 fc) {
         float crest = clamp((hgt - 0.3) / 2.6, 0.0, 1.0);
         float hue = 0.5 * (cc.x * 0.13 + cc.y * 0.07) + iA.w + 0.14 * crest + 0.05 * gx;
         float3 neon = pal(hue);
+        float ao = mix(0.30, 1.0, smoothstep(0.0, 0.40, p.y));   // тёмный контактный шов у основания: блок стоит на полу
         float tg = touchW(cc);                       // кольцо от касания: блоки под ним ярче
         float pop = 1.4 * tg + 1.2 * gm;
 
@@ -423,7 +428,7 @@ half4 main(float2 fc) {
         float3 body = mix(float3(0.030, 0.038, 0.115), float3(0.062, 0.078, 0.175), 0.55 * hs + 0.45 * crest) + neon * 0.05;
         float3 L = normalize(float3(-0.40, 0.80, -0.45));
         float lit = clamp(0.5 + 0.5 * dot(n, L), 0.0, 1.0);
-        col = body * (0.55 + 1.55 * lit * lit) + float3(0.012, 0.022, 0.075) * (0.5 + 0.5 * n.y);
+        col = (body * (0.55 + 1.55 * lit * lit) + float3(0.012, 0.022, 0.075) * (0.5 + 0.5 * n.y)) * ao;
 
         col += neon * topM * crest * 0.035;
 
@@ -434,14 +439,14 @@ half4 main(float2 fc) {
         float edge = smoothstep(0.002, 0.028, qmd);
         float corner = smoothstep(-0.012, 0.006, qmn);
         float eb = (0.70 + 0.95 * crest + 0.55 * iA.z) * (0.70 + 0.30 * smoothstep(0.0, 0.7, nB.y));
-        eb = min(eb, 1.45) + 0.60 * pop;
+        eb = (min(eb, 1.45) + 0.60 * pop) * (0.55 + 0.45 * ao);
         col += neon * eb * edge * edge;
         col += float3(0.90, 0.97, 1.0) * corner * (0.08 + 0.26 * crest + 0.12 * iA.z + 0.20 * pop);
         col += neon * smoothstep(-0.030, 0.004, qmd) * 0.07 * (0.5 + crest);
         col += neon * tg * (0.10 + 0.25 * topM);
 
         // окна на боковых гранях: сетка привязана к миру (не ползёт, когда здание подпрыгивает), часть окон тихо мерцает
-        float sideM = 1.0 - smoothstep(0.15, 0.55, abs(nB.y));
+        float sideM = (1.0 - smoothstep(0.15, 0.55, abs(nB.y))) * smoothstep(0.04, 0.30, p.y);   // окна только над полом
         if (sideM > 0.01) {
             float fu = abs(nB.x) > abs(nB.z) ? lp.z : lp.x;
             float2 wc = float2(fu * 20.0, p.y * 9.0);
@@ -462,7 +467,16 @@ half4 main(float2 fc) {
         float fog = exp(-hitT * 0.12);
         col = mix(fogC, col, fog);
     } else {
-        col = fogC + float3(0.03, 0.02, 0.09) * exp(-6.0 * (d.y + 1.0));
+        // ровный пол: тёмный, со светящимися швами клеток; шов горит ярче под поднятыми блоками (свет «из-под» них)
+        float3 pf = ro + d * tFloor;
+        float2 fcell = floor(pf.xz / CS);
+        float2 fl = fract(pf.xz / CS) - 0.5;
+        float seam = smoothstep(0.30, 0.50, max(abs(fl.x), abs(fl.y)));
+        float2 fcw = (fcell + 0.5) * CS;
+        float fj = cityParts(fcw, fcell).y;
+        float3 fneon = pal(0.5 * (fcw.x * 0.13 + fcw.y * 0.07) + iA.w);
+        float3 floorC = float3(0.010, 0.014, 0.040) + fneon * seam * (0.10 + 0.55 * fj + 0.12 * iA.z);
+        col = mix(fogC, floorC, exp(-tFloor * 0.12));
     }
     return finish(col, fc);
 }
