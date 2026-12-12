@@ -26,6 +26,16 @@ object SettingsRepository {
         context.applicationContext.invisibleDataStore.edit { prefs -> prefs[BUTTON_STYLE] = style }
     }
 
+    private val COMPASS_MODE = stringPreferencesKey("compass_mode")
+
+    /** Последний выбранный режим Compass: "limb" (по умолчанию), "arrow", "bearing", "electro", "magnet". */
+    fun compassMode(context: Context): Flow<String> =
+        context.applicationContext.invisibleDataStore.data.map { prefs -> prefs[COMPASS_MODE] ?: "limb" }
+
+    suspend fun setCompassMode(context: Context, mode: String) {
+        context.applicationContext.invisibleDataStore.edit { prefs -> prefs[COMPASS_MODE] = mode }
+    }
+
     /** Включена ли заставка [id]. Пока пользователь ничего не менял, действует значение по умолчанию. */
     fun isScreensaverEnabled(context: Context, id: String): Flow<Boolean> {
         val key = booleanPreferencesKey("saver_$id")

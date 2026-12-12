@@ -14,6 +14,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -149,12 +151,11 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                 contentAlignment = Alignment.Center
             ) {
                 val gap = 16.dp
-                val byWidth: Dp = (maxWidth - gap) / 2
-                // плитки вытянуты по вертикали на TILE_EXTRA_H (+7 dp): высоту строки учитываем при расчёте стороны
-                val byHeight: Dp = (maxHeight - gap * 2 - TILE_EXTRA_H * 3) / 3
-                val side: Dp = minOf(byWidth, byHeight)
+                // сетка 2×4 со скроллом: сторона считается только от ширины, по высоте плитки не ужимаются
+                val side: Dp = (maxWidth - gap) / 2
 
                 Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(gap),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -169,6 +170,11 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                         NeonTile("SOTA", "сигнал · дистанция", 4, phaseState, 0.80f, side) { onNavigate("cellular") }
                         NeonTile("Погода", "небо · что надеть", 5, phaseState, 0.90f, side) { onNavigate("weather") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        NeonTile("Compass", "азимут · север", COMPASS_KIND, phaseState, 0.30f, side) { onNavigate("compass") }
+                        // место под 8-ю плитку (Black BOX): пока пусто, того же размера, что плитка
+                        Spacer(Modifier.size(side, side + TILE_EXTRA_H))
                     }
                 }
             }
@@ -282,6 +288,9 @@ private fun CopyrightFooter(phaseState: State<Float>, onClick: () -> Unit) {
 /** Добавка к высоте плитки (≈1.1 мм): плитки стройнее, вокруг значка больше воздуха. Размер значка не меняется. */
 private val TILE_EXTRA_H = 7.dp
 
+/** Индекс значка плитки Compass в drawTileIcon. */
+private const val COMPASS_KIND = 6
+
 @Composable
 private fun NeonTile(
     title: String,
@@ -347,7 +356,7 @@ private fun NeonTile(
             ) {
                 if (!pressed) {
                     pressed = true
-                    AudioEngine.tile(kind)
+                    AudioEngine.tile(if (kind == COMPASS_KIND) 3 else kind)
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     scope.launch { ripple.animateTo(1f, tween(520)) }
                     scope.launch {
@@ -698,6 +707,36 @@ private fun DrawScope.drawTileIcon(kind: Int, color: Color, c: Offset, s: Float,
                 close()
             }
             drawPath(cloud, color, style = Stroke(sw, cap = cap, join = StrokeJoin.Round))
+        }
+        COMPASS_KIND -> { // компас: кольцо, 4 засечки, стрелка (без букв)
+            val r = s * 0.72f
+            drawCircle(color, r, c, style = Stroke(sw))
+            for (i in 0 until 4) {
+                val a = (i * 90f * (PI / 180.0)).toFloat()
+                val ax = sin(a)
+                val ay = -cos(a)
+                drawLine(
+                    color,
+                    Offset(c.x + ax * r * 0.72f, c.y + ay * r * 0.72f),
+                    Offset(c.x + ax * r * 0.94f, c.y + ay * r * 0.94f),
+                    sw,
+                    cap = cap
+                )
+            }
+            // стрелка-ромб, повёрнутая на 35°
+            val ang = (35f * (PI / 180.0)).toFloat()
+            val ux = sin(ang)
+            val uy = -cos(ang)
+            val px = -uy
+            val py = ux
+            val tip = Offset(c.x + ux * r * 0.55f, c.y + uy * r * 0.55f)
+            val tail = Offset(c.x - ux * r * 0.55f, c.y - uy * r * 0.55f)
+            val lft = Offset(c.x - px * r * 0.16f, c.y - py * r * 0.16f)
+            val rgt = Offset(c.x + px * r * 0.16f, c.y + py * r * 0.16f)
+            drawLine(color, tip, lft, sw * 0.8f, cap = cap)
+            drawLine(color, tip, rgt, sw * 0.8f, cap = cap)
+            drawLine(color, tail, lft, sw * 0.8f, cap = cap)
+            drawLine(color, tail, rgt, sw * 0.8f, cap = cap)
         }
         else -> { // вышка
             val top = Offset(c.x, c.y - s * 0.55f)

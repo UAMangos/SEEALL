@@ -12,6 +12,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.invisible.app.ui.screens.BluetoothScreen
 import com.invisible.app.ui.screens.CellularScreen
+import com.invisible.app.ui.screens.CompassScreen
 import com.invisible.app.ui.screens.DeviceScreen
 import com.invisible.app.ui.screens.GpsSonarScreen
 import com.invisible.app.ui.screens.HomeScreen
@@ -52,6 +53,7 @@ fun AppNavGraph() {
         composable("gps") { GpsSonarScreen(onBack = { navController.popBackStack() }) }
         composable("cellular") { CellularScreen(onBack = { navController.popBackStack() }) }
         composable("weather") { WeatherScreen(onBack = { navController.popBackStack() }) }
+        composable("compass") { CompassScreen(onBack = { navController.popBackStack() }) }
         composable("settings") { SettingsScreen(onBack = { navController.popBackStack() }) }
         composable("mail") {
             MailScreen(
