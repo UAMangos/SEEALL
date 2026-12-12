@@ -15,11 +15,18 @@ import kotlin.math.sin
 /** Координата старше этого возраста не используется для склонения: честно показываем МАГН. */
 private const val LOCATION_MAX_AGE_MS = 30L * 60L * 1000L
 
-/** Минимальная пауза между любыми хаптик-событиями. */
+/** Минимальная пауза между хаптик-событиями. */
 private const val HAPTIC_GAP_MS = 250L
 
 /** Кулдаун коллбэка onMagneticAnomaly. */
 private const val ANOMALY_COOLDOWN_MS = 8000L
+
+/** Кулдаун одиночной волны «Магнита» (не меньше 0.8 с, чтобы не было стробоскопа) и её длительность. */
+private const val WAVE_COOLDOWN_MS = 1000L
+private const val WAVE_LIFE_S = 1.0f
+
+/** Сколько пик |B| держится на месте, прежде чем начать оползать. */
+private const val PEAK_HOLD_S = 1.5f
 
 private const val TWO_PI = 6.2831855f
 
@@ -28,9 +35,9 @@ private const val GNSS_MIN_SPEED_MPS = 1.5f
 private const val GNSS_MAX_AGE_MS = 5000L
 
 /**
- * Вся математика Compass: один раз за кадр читает [CompassReading] и считает состояния для всех режимов.
- * Фильтры углов работают только через (sin, cos) и atan2, шаг по dt: k = 1 - exp(-dt / tau),
- * поэтому поведение не зависит от частоты кадров (90 / 120 Гц).
+ * Вся математика Compass: один раз за кадр читает [CompassReading] и считает состояния двух режимов
+ * («Стрелка» и «Магнит»). Фильтры углов работают только через (sin, cos) и atan2, шаг по dt:
+ * k = 1 - exp(-dt / tau), поэтому поведение не зависит от частоты кадров (LTPO 24–120 Гц).
  * Для отрисовки наружу торчат обычные поля; единственное snapshot-состояние — [frame].
  */
 class CompassEngine(private val reading: CompassReading) {
@@ -40,56 +47,69 @@ class CompassEngine(private val reading: CompassReading) {
         private set
 
     // ---------- события наружу ----------
+    /** Хаптик на N/E/S/W. */
     var onCardinalTick: (() -> Unit)? = null
-    var onBearingLock: (() -> Unit)? = null
 
     /** Чистый коллбэк для будущего Black BOX: аргумент — |B| в мкТл. Кулдаун 8 с. */
     var onMagneticAnomaly: ((Float) -> Unit)? = null
 
     var gnssCourse: CompassGnssCourse? = null
 
-    // ---------- выход для отрисовки ----------
+    // ---------- выход для отрисовки: курс ----------
     var ready = false
     var isTrue = false
 
-    /** Курс для «вязкого» лимба (tau 0.12 с). */
-    var limbDeg = 0f
+    /** Курс с вязкостью tau 0.12 с: циферблат «Магнита», хаптик N/E/S/W, метка GNSS. */
+    var headingDeg = 0f
 
-    /** Курс с лёгким сглаживанием (tau 0.06 с): табло и вход пружины. */
+    /** Курс с лёгким сглаживанием (tau 0.06 с): вход пружины стрелки. */
     var fastDeg = 0f
 
     /** Курс стрелки: пружина с лёгким затухающим перелётом. */
     var arrowDeg = 0f
 
-    var rumbIdx = 0
-
     var levelX = 0f
     var levelY = 0f
     var levelZ = 1f
 
-    var rateDps = 0f
-    var steady = false
-
-    var fieldUt = 0f
-    var bxF = 0f
-    var byF = 0f
-    var inclination = 0f
-    var anomaly01 = 0f
-    var ring01 = 0f
-    var peakPos = 0f
-    var wavePhase = 0f
-
-    var hasTarget = false
-    var targetDeg = 0f
-    var errDeg = 0f
-    var flash = 0f
-
     /** Курс GNSS в текущей системе отсчёта или NaN, если метку показывать нельзя. */
     var gnssDeg = Float.NaN
 
+    // ---------- выход для отрисовки: магнитное поле ----------
+    /** true, когда пришло первое измерение магнитометра. */
+    var fieldReady = false
+
+    /** |B| и компоненты, мкТл, сглаженные (tau 0.25 с). */
+    var fieldUt = 0f
+    var bxF = 0f
+    var byF = 0f
+    var bzF = 0f
+
+    /**
+     * Направление горизонтального вектора (Bx, By) в экранных осях (Y вниз), единичный вектор.
+     * Если горизонтальная составляющая почти нулевая, держится последнее уверенное значение.
+     */
+    var fieldDx = 1f
+    var fieldDy = 0f
+
+    /** Доля вертикальной составляющей |Bz| / |B| в [0, 1]: глубина (толщина и контраст линий). */
+    var depth01 = 0f
+
+    /** Отклонение |B| от земной нормы 25–65 мкТл, [0, 1]. */
+    var anomaly01 = 0f
+
+    /** Одиночная волна от центра: 1 в момент скачка, линейно падает до 0 за [WAVE_LIFE_S]. */
+    var wave01 = 0f
+
+    /** Пик |B|: держится [PEAK_HOLD_S], затем плавно оползает к текущему значению. */
+    var peakUt = 0f
+
+    /** Фаза течения линий, радианы. */
+    var wavePhase = 0f
+
     // ---------- внутреннее ----------
-    private var limbS = 0f
-    private var limbC = 1f
+    private var headS = 0f
+    private var headC = 1f
     private var fastS = 0f
     private var fastC = 1f
     private var arrowVel = 0f
@@ -100,18 +120,16 @@ class CompassEngine(private val reading: CompassReading) {
     private var nowMs = 0L
     private var lastHapticMs = -1_000_000L
     private var lastAnomalyMs = -1_000_000L
+    private var lastWaveMs = -1_000_000L
 
     private val cardArmed = BooleanArray(4)
-    private var inLock = false
-    private var targetIsTrue = false
-
-    private var steadyT = 0f
 
     private var fieldInit = false
     private var fieldFast = 0f
     private var fieldSlow = 0f
     private var spikeArmed = true
     private var outOfNorm = false
+    private var peakHoldT = 0f
 
     private var levelInit = false
 
@@ -131,31 +149,16 @@ class CompassEngine(private val reading: CompassReading) {
         locTimeMs = loc.timeMs
     }
 
-    /** Фиксирует текущий курс как цель пеленга. */
-    fun lockTarget() {
-        if (!ready) return
-        targetDeg = limbDeg
-        targetIsTrue = isTrue
-        hasTarget = true
-        inLock = false
-    }
-
-    fun clearTarget() {
-        hasTarget = false
-        inLock = false
-        flash = 0f
-    }
-
     private fun k(dt: Float, tau: Float): Float = 1f - exp(-dt / tau)
 
     private fun currentDeclination(): Float =
         if (!declination.isNaN() && System.currentTimeMillis() - locTimeMs <= LOCATION_MAX_AGE_MS) declination
         else Float.NaN
 
-    private fun haptic(kind: Int) {
+    private fun cardinalHaptic() {
         if (nowMs - lastHapticMs < HAPTIC_GAP_MS) return
         lastHapticMs = nowMs
-        if (kind == 0) onCardinalTick?.invoke() else onBearingLock?.invoke()
+        onCardinalTick?.invoke()
     }
 
     private fun fireAnomaly(valueUt: Float) {
@@ -170,12 +173,8 @@ class CompassEngine(private val reading: CompassReading) {
         val r = reading
 
         if (r.hasHeading) stepHeading(dt, r)
-        if (ready) {
-            stepBearing(dt)
-            stepCardinals()
-        }
+        if (ready) stepCardinals()
         stepLevel(dt, r)
-        stepRate(dt, r)
         stepField(dt, r)
         stepGnss()
 
@@ -200,26 +199,25 @@ class CompassEngine(private val reading: CompassReading) {
         val c = cos(az * DEG2RAD)
 
         if (!ready) {
-            limbS = s; limbC = c
+            headS = s; headC = c
             fastS = s; fastC = c
-            limbDeg = az; fastDeg = az; arrowDeg = az
+            headingDeg = az; fastDeg = az; arrowDeg = az
             arrowVel = 0f
-            rumbIdx = sectorOf(az)
             ready = true
             return
         }
 
-        // вязкий лимб
+        // вязкий курс: циферблат «Магнита» и хаптик
         val kl = k(dt, 0.12f)
-        limbS += (s - limbS) * kl
-        limbC += (c - limbC) * kl
-        val ml = hypot(limbS, limbC)
+        headS += (s - headS) * kl
+        headC += (c - headC) * kl
+        val ml = hypot(headS, headC)
         if (ml > 1e-4f) {
-            limbS /= ml; limbC /= ml
+            headS /= ml; headC /= ml
         }
-        limbDeg = wrap360(atan2(limbS, limbC) * RAD2DEG)
+        headingDeg = wrap360(atan2(headS, headC) * RAD2DEG)
 
-        // быстрый фильтр: табло, румб, вход пружины
+        // быстрый фильтр: вход пружины стрелки
         val kf = k(dt, 0.06f)
         fastS += (s - fastS) * kf
         fastC += (c - fastC) * kf
@@ -243,46 +241,23 @@ class CompassEngine(private val reading: CompassReading) {
         }
         arrowDeg = wrap360(ang)
         arrowVel = vel
-
-        // румб с гистерезисом ±1.5° от границ сектора (сектор 22.5°)
-        val off = abs(angleDiff(fastDeg, rumbIdx * 22.5f))
-        if (off > 11.25f + 1.5f) rumbIdx = sectorOf(fastDeg)
     }
 
-    private fun sectorOf(deg: Float): Int = ((deg + 11.25f) / 22.5f).toInt() % 16
-
-    private fun stepBearing(dt: Float) {
-        if (hasTarget && targetIsTrue != isTrue) clearTarget()
-        if (hasTarget) {
-            errDeg = angleDiff(targetDeg, limbDeg)
-            val ae = abs(errDeg)
-            if (!inLock && ae < 2f) {
-                inLock = true
-                flash = 1f
-                haptic(1)
-            } else if (inLock && ae > 4f) {
-                inLock = false
-            }
-        } else {
-            errDeg = 0f
-        }
-        flash *= exp(-dt / 0.25f)
-    }
-
+    /** Хаптик только на N/E/S/W: срабатывает в пределах 2°, перевооружается за 5°, пауза между тиками >= 250 мс. */
     private fun stepCardinals() {
-        val idx = ((limbDeg + 45f) / 90f).toInt() % 4
-        val dist = abs(angleDiff(limbDeg, idx * 90f))
+        val idx = ((headingDeg + 45f) / 90f).toInt() % 4
+        val dist = abs(angleDiff(headingDeg, idx * 90f))
         if (dist < 2f) {
             if (cardArmed[idx]) {
                 cardArmed[idx] = false
-                haptic(0)
+                cardinalHaptic()
             }
         } else if (dist > 5f) {
             cardArmed[idx] = true
         }
         // остальные стороны перевооружаем, когда курс далеко от них
         for (j in 0 until 4) {
-            if (j != idx && abs(angleDiff(limbDeg, j * 90f)) > 5f) cardArmed[j] = true
+            if (j != idx && abs(angleDiff(headingDeg, j * 90f)) > 5f) cardArmed[j] = true
         }
     }
 
@@ -298,10 +273,14 @@ class CompassEngine(private val reading: CompassReading) {
         levelZ += (r.levelZ - levelZ) * kk
     }
 
-    private fun stepRate(dt: Float, r: CompassReading) {
-        rateDps += (r.gyroDps - rateDps) * k(dt, 0.12f)
-        if (rateDps < 3f) steadyT += dt else steadyT = 0f
-        steady = steadyT >= 0.4f
+    /** Направление (Bx, By) на экране и глубина по |Bz|: считается из уже сглаженных компонент. */
+    private fun updateFieldDerived() {
+        val bxy = hypot(bxF, byF)
+        if (bxy > 1.5f) {
+            fieldDx = bxF / bxy
+            fieldDy = -byF / bxy
+        }
+        depth01 = (abs(bzF) / maxOf(fieldUt, 1f)).coerceIn(0f, 1f)
     }
 
     private fun stepField(dt: Float, r: CompassReading) {
@@ -309,8 +288,12 @@ class CompassEngine(private val reading: CompassReading) {
         val b = r.fieldUt
         if (!fieldInit) {
             fieldInit = true
+            fieldReady = true
             fieldUt = b; fieldFast = b; fieldSlow = b
-            bxF = r.bxUt; byF = r.byUt
+            bxF = r.bxUt; byF = r.byUt; bzF = r.bzUt
+            peakUt = b
+            peakHoldT = PEAK_HOLD_S
+            updateFieldDerived()
             return
         }
 
@@ -318,22 +301,37 @@ class CompassEngine(private val reading: CompassReading) {
         fieldUt += (b - fieldUt) * kHold
         bxF += (r.bxUt - bxF) * kHold
         byF += (r.byUt - byF) * kHold
-        val incTarget = if (b > 1f) -r.bzUt / b else 0f
-        inclination += (incTarget - inclination) * k(dt, 0.4f)
+        bzF += (r.bzUt - bzF) * kHold
+        updateFieldDerived()
 
-        // резкий скачок: быстрая средняя против медленной
+        // резкий скачок |B|: быстрая средняя против медленной (разность пропорциональна d|B|/dt)
         fieldFast += (b - fieldFast) * k(dt, 0.05f)
         fieldSlow += (b - fieldSlow) * k(dt, 0.8f)
         val jump = abs(fieldFast - fieldSlow)
         if (spikeArmed && jump > 10f) {
             spikeArmed = false
-            ring01 = 1f
+            // одиночная волна: не чаще раза в WAVE_COOLDOWN_MS
+            if (nowMs - lastWaveMs >= WAVE_COOLDOWN_MS) {
+                lastWaveMs = nowMs
+                wave01 = 1f
+            }
             fireAnomaly(fieldFast)
         } else if (!spikeArmed && jump < 4f) {
             spikeArmed = true
         }
+        if (wave01 > 0f) wave01 = (wave01 - dt / WAVE_LIFE_S).coerceAtLeast(0f)
 
-        // выход |B| за пределы земной нормы (с гистерезисом)
+        // пик |B|: новый максимум держится PEAK_HOLD_S, потом плавно оползает к текущему значению
+        if (fieldFast >= peakUt) {
+            peakUt = fieldFast
+            peakHoldT = PEAK_HOLD_S
+        } else if (peakHoldT > 0f) {
+            peakHoldT -= dt
+        } else {
+            peakUt += (fieldFast - peakUt) * k(dt, 0.5f)
+        }
+
+        // выход |B| за пределы земной нормы (с гистерезисом): только для onMagneticAnomaly
         if (!outOfNorm && (fieldUt < 20f || fieldUt > 75f)) {
             outOfNorm = true
             fireAnomaly(fieldUt)
@@ -346,10 +344,6 @@ class CompassEngine(private val reading: CompassReading) {
         val target = ((d - 0.9f) / 2.1f).coerceIn(0f, 1f)
         anomaly01 += (target - anomaly01) * k(dt, 0.3f)
 
-        ring01 *= exp(-dt / 0.55f)
-
-        peakPos += dt * (0.12f + 0.55f * anomaly01)
-        if (peakPos >= 1f) peakPos -= 1f
         wavePhase += dt * (0.8f + 3f * anomaly01)
         if (wavePhase > TWO_PI) wavePhase -= TWO_PI
     }

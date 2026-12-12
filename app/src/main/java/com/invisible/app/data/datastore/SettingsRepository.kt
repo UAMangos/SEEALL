@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -28,12 +29,20 @@ object SettingsRepository {
 
     private val COMPASS_MODE = stringPreferencesKey("compass_mode")
 
-    /** Последний выбранный режим Compass: "limb" (по умолчанию), "arrow", "bearing", "electro", "magnet". */
+    /**
+     * Последний выбранный режим Compass: "arrow" (по умолчанию) или "magnet".
+     * Всё остальное — пусто, нет значения, удалённые режимы "limb" / "bearing" / "electro",
+     * любой неизвестный мусор — молча считается "arrow". Ошибка чтения DataStore тоже даёт "arrow".
+     */
     fun compassMode(context: Context): Flow<String> =
-        context.applicationContext.invisibleDataStore.data.map { prefs -> prefs[COMPASS_MODE] ?: "limb" }
+        context.applicationContext.invisibleDataStore.data
+            .map { prefs -> if (prefs[COMPASS_MODE] == "magnet") "magnet" else "arrow" }
+            .catch { emit("arrow") }
 
     suspend fun setCompassMode(context: Context, mode: String) {
-        context.applicationContext.invisibleDataStore.edit { prefs -> prefs[COMPASS_MODE] = mode }
+        context.applicationContext.invisibleDataStore.edit { prefs ->
+            prefs[COMPASS_MODE] = if (mode == "magnet") "magnet" else "arrow"
+        }
     }
 
     /** Включена ли заставка [id]. Пока пользователь ничего не менял, действует значение по умолчанию. */
