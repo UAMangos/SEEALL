@@ -680,7 +680,7 @@ private fun AdviceFrame(
                 .padding(end = 14.dp, top = 0.dp)
         )
         Column(
-            modifier = Modifier.padding(start = 22.dp, end = 14.dp, top = 14.dp, bottom = 8.dp)
+            modifier = Modifier.padding(start = 22.dp, end = 14.dp, top = 14.dp, bottom = 14.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -810,6 +810,7 @@ private fun WeatherHero(
         Box(
             Modifier
                 .fillMaxSize()
+            .verticalScroll(rememberScrollState())
                 .graphicsLayer {
                     compositingStrategy = CompositingStrategy.Offscreen
                     alpha = 0.55f   // подложка погоды прозрачная
@@ -856,6 +857,7 @@ private fun WeatherHero(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+            .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 14.dp)
         ) {
             Spacer(Modifier.weight(0.7f))   // данные выше середины блока
@@ -882,7 +884,7 @@ private fun WeatherHero(
                     )
                 }
             }
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
