@@ -371,6 +371,7 @@ private val PlanetGreen = Color(0xFF7CFF6B)
 private val SunCore = Color(0xFFFFE9A8)
 private val PLANET_COLORS = arrayOf(Accent, Cyan, PlanetMagenta, PlanetGreen)
 private val PLANET_R = floatArrayOf(11f, 8.5f, 9.5f, 8f)
+private val LOCK_COLORS = arrayOf(Accent, Cyan, PlanetMagenta, PlanetGreen)
 
 // ---- Небесная сфера ----
 private val SkyDeep = Color(0xFF0A1636)
@@ -1274,12 +1275,14 @@ private fun DrawScope.drawNorthLock(g: Gfx, e: CompassEngine) {
     val cy = h * 0.40f
     val r = minOf(w * 0.44f, h * 0.36f)
     val c = Offset(cx, cy)
+    val idx = e.lockShown
+    val col = LOCK_COLORS[idx]
 
     if (n >= 0.01f) {
         val tl = Offset(cx - r, cy - r)
         val sz = Size(r * 2f, r * 2f)
         val half = 14f + 22f * n
-        drawArc(Accent.al(0.25f * n), -90f - half, 2f * half, false, tl, sz, style = g.glowWide)
+        drawArc(col.al(0.25f * n), -90f - half, 2f * half, false, tl, sz, style = g.glowWide)
         drawArc(Color.White.al(0.90f * n), -90f - half * 0.6f, 1.2f * half, false, tl, sz, style = g.ring)
 
         // короткие лучи наружу, самый длинный по центру
@@ -1290,7 +1293,7 @@ private fun DrawScope.drawNorthLock(g: Gfx, e: CompassEngine) {
             val len = (7f + 9f * (1f - abs(i) / 4f)) * u * (0.4f + 0.6f * n) * (1f + 0.7f * bst)
             val r0 = r + 5f * u
             drawLine(
-                Accent.al(0.8f * n * (1f - abs(i) / 5f)),
+                col.al(0.8f * n * (1f - abs(i) / 5f)),
                 Offset(cx + r0 * sn, cy - r0 * co),
                 Offset(cx + (r0 + len) * sn, cy - (r0 + len) * co),
                 1.8f * u
@@ -1300,13 +1303,13 @@ private fun DrawScope.drawNorthLock(g: Gfx, e: CompassEngine) {
         // увеличенная буква N поверх обычной
         val ly = cy - r * 0.66f
         scale(1f + 0.5f * n, Offset(cx, ly)) {
-            drawCentered(g.cardLetters[0], cx, ly, Accent.al(n))
+            drawCentered(g.cardLetters[idx], cx, ly, col.al(n))
         }
     }
 
     if (bst >= 0.01f) {
         val q = 1f - bst
-        drawCircle(Accent.al(bst * bst * 0.7f), r * (0.5f + 0.55f * q), c, style = g.ring)
+        drawCircle(col.al(bst * bst * 0.7f), r * (0.5f + 0.55f * q), c, style = g.ring)
     }
 }
 
@@ -1368,15 +1371,16 @@ private fun DrawScope.drawPlanets(g: Gfx, e: CompassEngine, cx: Float, cy: Float
         val px = cx + rad * sin(ang)
         val py = cy - rad * cos(ang)
         val p = Offset(px, py)
-        val rr = PLANET_R[i] * u * ks
+        val lk = if (e.lockShown == i) e.northLock01 else 0f
+        val rr = PLANET_R[i] * u * ks * (1f + 0.35f * lk)
 
         drawLine(col.al(0.14f * a * k), c, p, 1f * u)
-        drawCircle(col.al(0.16f * a * k), rr * 2.5f, p)
+        drawCircle(col.al((0.16f + 0.30f * lk) * a * k), rr * (2.5f + 0.8f * lk), p)
         drawCircle(col.al(0.28f * a * k), rr * 1.5f, p)
         drawCircle(col.al(0.95f * a * k), rr, p)
         drawCircle(Color.Black.al(0.28f * a * k), rr * 0.55f, Offset(px + rr * 0.30f, py + rr * 0.32f))
         drawCircle(Color.White.al(0.55f * a * k), rr * 0.26f, Offset(px - rr * 0.33f, py - rr * 0.35f))
-        if (i != 0 || e.northLock01 < 0.05f) {
+        if (lk < 0.05f) {
             drawCentered(g.cardLetters[i], px, py, BgVoid.al(0.92f * a * k))
         }
         if (i == 0) {
@@ -1538,7 +1542,7 @@ private fun DrawScope.drawSphere(g: Gfx, e: CompassEngine, cx: Float, cy: Float,
     val p0 = Offset(g.skyX[0], g.skyY[0])
     val pd = 0.55f + 0.45f * (0.5f + 0.5f * g.skyZ[0])
     val pulse = 0.85f + 0.15f * sin(e.orbitPhase * 3f)
-    val nl = e.northLock01
+    val nl = if (e.lockShown == 0) e.northLock01 else 0f
     val hr = (9f + 7f * nl) * u * pulse
     val ray = hr * (2.0f + 1.2f * nl)
     drawCircle(Accent.al(0.14f * sa * pd), hr * 1.8f, p0)

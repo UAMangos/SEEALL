@@ -119,6 +119,10 @@ class CompassEngine(private val reading: CompassReading) {
     /** Плавно 0..1, пока телефон смотрит на север в пределах ±3° (с гистерезисом). */
     var northLock01 = 0f
 
+    /** Какая сторона света защёлкнута (0 N, 1 E, 2 S, 3 W): держит последнее значение, пока northLock01 гаснет. */
+    var lockShown = 0
+    private var lockIdx = -1
+
     /** 1 в момент «защёлки» севера, падает до 0 за [NORTH_BURST_S]. */
     var northBurst01 = 0f
 
@@ -481,15 +485,20 @@ class CompassEngine(private val reading: CompassReading) {
 
         // север защёлкнулся: ждём конца входной анимации, чтобы вспышка не совпала со стартом
         if (ready && intro01 >= 1f) {
-            val dn = abs(angleDiff(headingDeg, 0f))
-            if (!northOn && dn <= NORTH_ON_DEG) {
-                northOn = true
-                northBurst01 = 1f
-            } else if (northOn && dn > NORTH_OFF_DEG) {
-                northOn = false
+            if (lockIdx < 0) {
+                for (j in 0 until 4) {
+                    if (abs(angleDiff(headingDeg, j * 90f)) <= NORTH_ON_DEG) {
+                        lockIdx = j
+                        lockShown = j
+                        northBurst01 = 1f
+                        break
+                    }
+                }
+            } else if (abs(angleDiff(headingDeg, lockIdx * 90f)) > NORTH_OFF_DEG) {
+                lockIdx = -1
             }
         }
-        northLock01 += ((if (northOn) 1f else 0f) - northLock01) * k(dt, 0.12f)
+        northLock01 += ((if (lockIdx >= 0) 1f else 0f) - northLock01) * k(dt, 0.12f)
         if (northBurst01 > 0f) northBurst01 = (northBurst01 - dt / NORTH_BURST_S).coerceAtLeast(0f)
 
         // бусины: быстрее при сильном поле и при помехе
