@@ -34,6 +34,11 @@ private const val TWO_PI = 6.2831855f
 private const val INTRO_S = 1.6f
 private const val CARD_FLASH_S = 0.7f
 private const val CALIB_FLASH_S = 0.9f
+private const val NORTH_BURST_S = 0.9f
+
+/** «Север защёлкнулся»: вход в зону ±3°, выход за 6° (гистерезис). */
+private const val NORTH_ON_DEG = 3f
+private const val NORTH_OFF_DEG = 6f
 
 /** Минимальная скорость GNSS, при которой курс движения считается уверенным. */
 private const val GNSS_MIN_SPEED_MPS = 1.5f
@@ -103,6 +108,22 @@ class CompassEngine(private val reading: CompassReading) {
     /** 1 в момент, когда точность восстановилась, падает до 0 за [CALIB_FLASH_S]. */
     var calibFlash01 = 0f
 
+    /** Наклон телефона для параллакса (экранные оси, Y вниз), медленно сглажен, примерно ±0.35. */
+    var parX = 0f
+    var parY = 0f
+
+    /** Фаза северного сияния, радианы (период ~18 с). */
+    var auroraPhase = 0f
+
+    /** Плавно 0..1, пока телефон смотрит на север в пределах ±3° (с гистерезисом). */
+    var northLock01 = 0f
+
+    /** 1 в момент «защёлки» севера, падает до 0 за [NORTH_BURST_S]. */
+    var northBurst01 = 0f
+
+    /** Фаза бусин на силовых линиях «Магнита», 0..1, скорость зависит от |B| и помехи. */
+    var beadPhase = 0f
+
     // ---------- выход для отрисовки: магнитное поле ----------
     /** true, когда пришло первое измерение магнитометра. */
     var fieldReady = false
@@ -142,6 +163,7 @@ class CompassEngine(private val reading: CompassReading) {
     private var fastC = 1f
     private var introT = 0f
     private var calibWas = false
+    private var northOn = false
 
     private var declination = Float.NaN
     private var locTimeMs = 0L
@@ -402,6 +424,32 @@ class CompassEngine(private val reading: CompassReading) {
             if (calibPhase > TWO_PI) calibPhase -= TWO_PI
         }
         if (calibFlash01 > 0f) calibFlash01 = (calibFlash01 - dt / CALIB_FLASH_S).coerceAtLeast(0f)
+
+        // параллакс: медленное сглаживание наклона (Y перевёрнут в экранную ось)
+        val kp = k(dt, 0.18f)
+        parX += (levelX.coerceIn(-0.35f, 0.35f) - parX) * kp
+        parY += (-levelY.coerceIn(-0.35f, 0.35f) - parY) * kp
+
+        // северное сияние: плавное течение, период кратен 2π, шва нет
+        auroraPhase += dt * 0.35f
+        if (auroraPhase > TWO_PI) auroraPhase -= TWO_PI
+
+        // север защёлкнулся: ждём конца входной анимации, чтобы вспышка не совпала со стартом
+        if (ready && intro01 >= 1f) {
+            val dn = abs(angleDiff(headingDeg, 0f))
+            if (!northOn && dn <= NORTH_ON_DEG) {
+                northOn = true
+                northBurst01 = 1f
+            } else if (northOn && dn > NORTH_OFF_DEG) {
+                northOn = false
+            }
+        }
+        northLock01 += ((if (northOn) 1f else 0f) - northLock01) * k(dt, 0.12f)
+        if (northBurst01 > 0f) northBurst01 = (northBurst01 - dt / NORTH_BURST_S).coerceAtLeast(0f)
+
+        // бусины: быстрее при сильном поле и при помехе
+        beadPhase += dt * (0.10f + 0.45f * (fieldUt / 70f).coerceIn(0f, 1.4f) + 0.5f * anomaly01)
+        if (beadPhase >= 1f) beadPhase -= 1f
     }
 
     private fun stepGnss() {

@@ -7,7 +7,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -48,6 +48,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -84,6 +86,7 @@ import com.invisible.app.ui.theme.TextSecondary
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -96,7 +99,7 @@ private enum class CompassMode(val id: String, val title: String, val descriptio
     ),
     MAGNET(
         "magnet", "Магнит",
-        "Силовые линии: в норме 25–65 мкТл текут спокойно, при помехе гнутся к (Bx, By) и сгущаются. Толщина — Bz, метка на шкале держит пик 1.5 с."
+        "Силовые линии с бегущими бусинами: в норме 25–65 мкТл поток спокоен, при помехе линии гнутся к (Bx, By), а бусины сгущаются и искрят."
     );
 
     companion object {
@@ -197,7 +200,7 @@ fun CompassScreen(
         mode = m
         scope.launch {
             blend.snapTo(0f)
-            blend.animateTo(1f, tween(250, easing = FastOutSlowInEasing))
+            blend.animateTo(1f, tween(650, easing = LinearEasing))
         }
         scope.launch { SettingsRepository.setCompassMode(context, m.id) }
     }
@@ -246,8 +249,9 @@ fun CompassScreen(
                 val m = mode ?: return@Canvas
                 if (!engine.ready) return@Canvas
                 val b = blend.value
-                if (b < 1f) drawMode(gfx, engine, prevMode, 1f - b)
-                drawMode(gfx, engine, m, b)
+                drawAurora(gfx, engine)
+                if (b < 1f) drawModeSwitch(gfx, engine, prevMode, m, b) else drawMode(gfx, engine, m, 1f)
+                drawNorthLock(gfx, engine)
                 drawCalibration(gfx, engine)
             }
 
@@ -343,6 +347,14 @@ private const val S_MINUS = 11
 private const val S_DOT = 12
 
 private const val TWO_PI_F = 6.2831855f
+private const val RAD_TO_DEG = 57.29578f
+
+/** Северное сияние: число лент и точек на ленту. */
+private const val AURORA_RIBBONS = 3
+private const val AURORA_PTS = 24
+
+/** Бусин на каждой силовой линии «Магнита». */
+private const val BEADS_PER_LINE = 3
 
 /** Число сегментов шлейфа стрелки. */
 private const val TRAIL_SEGS = 6
@@ -395,6 +407,20 @@ private class Gfx(d: Density, tm: TextMeasurer) {
 
     /** Ободок шлейфа стрелки. */
     val trail = Stroke(3f * u, cap = StrokeCap.Round)
+
+    /** Три прохода ленты сияния: широкий и бледный, средний, узкий и яркий (мягкость без blur). */
+    val auroraWide = Stroke(44f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val auroraMid = Stroke(26f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val auroraCore = Stroke(12f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+    /** Палитра сияния по курсу: N зелёный, E голубой, S фиолетовый, W розовый. */
+    val auroraPal: Array<Color> = arrayOf(
+        Color(0xFF2EE6A6), NeonCyan, Color(0xFF8A5CFF), Color(0xFFFF4DA6)
+    )
+
+    /** Точки силовых линий текущего кадра: по них бегут бусины. */
+    val lx = FloatArray(FIELD_LINES * (FIELD_SEGS + 1))
+    val ly = FloatArray(FIELD_LINES * (FIELD_SEGS + 1))
 
     /** Толщина линий поля по глубине Bz: от 0.9 до 2.5 dp, заранее создана. */
     val fieldStrokes: Array<Stroke> = Array(FIELD_STROKES) {
@@ -703,45 +729,85 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     }
     drawLevelRing(g, e, cx, cy, r, a)
 
-    // светящийся шлейф за остриём: длина по угловой скорости, затухает от острия к хвосту
-    val tr = (e.arrowVel * 0.10f).coerceIn(-70f, 70f)
-    val atr = abs(tr)
-    if (atr > 3f && e.intro01 >= 1f) {
-        val rr = r * 0.66f
-        val fade = (atr / 14f).coerceAtMost(1f)
-        val seg = tr / TRAIL_SEGS
-        val tl = Offset(cx - rr, cy - rr)
-        val sz = Size(rr * 2f, rr * 2f)
-        for (s in 0 until TRAIL_SEGS) {
-            val k = 1f - s / TRAIL_SEGS.toFloat()
-            val start = needle + seg * s - 90f
-            drawArc(Accent.al(0.20f * k * fade * a), start, seg, true, tl, sz)
-            drawArc(Accent.al(0.85f * k * k * fade * a), start, seg, false, tl, sz, style = g.trail)
+    // объём: стрелка парит над циферблатом и сдвигается против наклона, а тень остаётся «на стекле»
+    val nx = -e.parX * r * 0.10f
+    val ny = -e.parY * r * 0.10f
+
+    // фигура стрелки в неповёрнутых координатах: общая для тени, свечения и заливки
+    g.path.reset()
+    g.path.moveTo(cx, cy - r * 0.66f)
+    g.path.lineTo(cx - r * 0.10f, cy)
+    g.path.lineTo(cx + r * 0.10f, cy)
+    g.path.close()
+    g.path2.reset()
+    g.path2.moveTo(cx, cy + r * 0.66f)
+    g.path2.lineTo(cx - r * 0.10f, cy)
+    g.path2.lineTo(cx + r * 0.10f, cy)
+    g.path2.close()
+
+    translate(left = 2.5f * u, top = 4f * u) {
+        rotate(degrees = needle, pivot = c) {
+            drawPath(g.path, Color.Black.al(0.38f * a))
+            drawPath(g.path2, Color.Black.al(0.30f * a))
         }
     }
 
-    rotate(degrees = needle, pivot = c) {
-        g.path.reset()
-        g.path.moveTo(cx, cy - r * 0.66f)
-        g.path.lineTo(cx - r * 0.10f, cy)
-        g.path.lineTo(cx + r * 0.10f, cy)
-        g.path.close()
-        drawPath(g.path, Accent.al(0.25f * a), style = g.glowWide)
-        drawPath(g.path, Accent.al(0.95f * a))
-        drawCircle(Color.White.al(0.9f * a), 3f * u, Offset(cx, cy - r * 0.64f))
+    translate(left = nx, top = ny) {
+        // светящийся шлейф за остриём: длина по угловой скорости, затухает от острия к хвосту
+        val tr = (e.arrowVel * 0.10f).coerceIn(-70f, 70f)
+        val atr = abs(tr)
+        if (atr > 3f && e.intro01 >= 1f) {
+            val rr = r * 0.66f
+            val fade = (atr / 14f).coerceAtMost(1f)
+            val seg = tr / TRAIL_SEGS
+            val tl = Offset(cx - rr, cy - rr)
+            val sz = Size(rr * 2f, rr * 2f)
+            for (s in 0 until TRAIL_SEGS) {
+                val k = 1f - s / TRAIL_SEGS.toFloat()
+                val start = needle + seg * s - 90f
+                drawArc(Accent.al(0.20f * k * fade * a), start, seg, true, tl, sz)
+                drawArc(Accent.al(0.85f * k * k * fade * a), start, seg, false, tl, sz, style = g.trail)
+            }
+        }
 
-        g.path2.reset()
-        g.path2.moveTo(cx, cy + r * 0.66f)
-        g.path2.lineTo(cx - r * 0.10f, cy)
-        g.path2.lineTo(cx + r * 0.10f, cy)
-        g.path2.close()
-        drawPath(g.path2, Cyan.al(0.30f * a))
-        drawPath(g.path2, Cyan.al(0.85f * a), style = g.thin)
+        rotate(degrees = needle, pivot = c) {
+            drawPath(g.path, Accent.al(0.25f * a), style = g.glowWide)
+            drawPath(g.path, Accent.al(0.95f * a))
+            drawCircle(Color.White.al(0.9f * a), 3f * u, Offset(cx, cy - r * 0.64f))
+            drawPath(g.path2, Cyan.al(0.30f * a))
+            drawPath(g.path2, Cyan.al(0.85f * a), style = g.thin)
+        }
+        drawCircle(Color.White.al(0.9f * a), 3.5f * u, c)
     }
-    drawCircle(Color.White.al(0.9f * a), 3.5f * g.u, c)
     drawLevelDot(e, cx, cy, r, a)
 
+    drawGlare(g, e, cx, cy, r, a)
     drawReadout(g, e, e.arrowDeg, cx, h, cy + r, a)
+}
+
+/**
+ * Блик на «стекле»: мягкое пятно из вложенных кругов и яркая дужка на ободе. Оба смещаются против
+ * наклона телефона, поэтому циферблат ощущается объёмным. Круги целиком остаются внутри кольца.
+ */
+private fun DrawScope.drawGlare(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float) {
+    val mag = (hypot(e.parX, e.parY) / 0.2f).coerceAtMost(1f)
+    val gx = (-0.22f - e.parX).coerceIn(-0.40f, 0.40f) * r
+    val gy = (-0.30f - e.parY).coerceIn(-0.40f, 0.40f) * r
+    val p = Offset(cx + gx, cy + gy)
+    val k = 0.025f * a * (0.6f + 0.4f * mag)
+    drawCircle(Color.White.al(k), r * 0.30f, p)
+    drawCircle(Color.White.al(k), r * 0.24f, p)
+    drawCircle(Color.White.al(k), r * 0.18f, p)
+    drawCircle(Color.White.al(k), r * 0.12f, p)
+    drawCircle(Color.White.al(k), r * 0.06f, p)
+
+    // дужка отражения на ободе — со стороны пятна
+    val ang = atan2(gy, gx) * RAD_TO_DEG
+    val rr = r * 0.985f
+    drawArc(
+        Color.White.al((0.18f + 0.50f * mag) * a), ang - 22f, 44f, false,
+        Offset(cx - rr, cy - rr), Size(rr * 2f, rr * 2f), style = g.ring
+    )
 }
 
 // ---------- 2. Магнит ----------
@@ -895,13 +961,38 @@ private fun DrawScope.drawFieldLines(g: Gfx, e: CompassEngine, a: Float, cx: Flo
             // проход 2: центр линии (середина) ложится на свою полосу, добавляется бегущая волна
             val ox = cx - g.fx[m]
             val oy = cy + (i - mid) * spacing - g.fy[m]
+            val base = i * (FIELD_SEGS + 1)
+            val y0 = oy + amp * sin(phase)
+            g.lx[base] = ox
+            g.ly[base] = y0
             g.path.reset()
-            g.path.moveTo(ox, oy + amp * sin(phase))
+            g.path.moveTo(ox, y0)
             for (j in 1..FIELD_SEGS) {
-                g.path.lineTo(ox + g.fx[j], oy + g.fy[j] + amp * sin(j * ds * waveK + phase))
+                val px = ox + g.fx[j]
+                val py = oy + g.fy[j] + amp * sin(j * ds * waveK + phase)
+                g.lx[base + j] = px
+                g.ly[base + j] = py
+                g.path.lineTo(px, py)
             }
             if (k > 0.12f) drawPath(g.path, col.al(0.10f * k * weight * a), style = g.glowWide)
             drawPath(g.path, col.al((0.14f + 0.62f * weight) * contrast * pulse * a), style = stroke)
+
+            // бусины бегут вдоль линии слева направо; у центра сгущаются, при помехе разлетаются искрами
+            for (bd in 0 until BEADS_PER_LINE) {
+                var t = e.beadPhase + i * 0.29f + bd / BEADS_PER_LINE.toFloat()
+                t -= t.toInt()
+                val sc = t + 0.55f * sin(t * TWO_PI_F) / TWO_PI_F
+                val pos = sc.coerceIn(0f, 0.9999f) * FIELD_SEGS
+                val j0 = pos.toInt()
+                val fr = pos - j0
+                val bx = g.lx[base + j0] + (g.lx[base + j0 + 1] - g.lx[base + j0]) * fr
+                var by = g.ly[base + j0] + (g.ly[base + j0 + 1] - g.ly[base + j0]) * fr
+                if (k > 0.15f) by += k * 9f * u * sin(e.wavePhase * 3f + i * 2.3f + bd * 4.1f)
+                val edge = sin(t * 3.1415927f)
+                val bc = Offset(bx, by)
+                drawCircle(col.al(0.30f * edge * a), (3.6f + 1.6f * depth) * u, bc)
+                drawCircle(Color.White.al(0.90f * edge * a), (1.5f + 0.9f * depth) * u, bc)
+            }
         }
     }
 }
@@ -1049,5 +1140,140 @@ private class CompassAccuracyWatcher(
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
         onLow(accuracy <= CALIB_SHOW_UP_TO)
+    }
+}
+
+/**
+ * Северное сияние за циферблатом: три ленты, каждая из трёх проходов обводки разной ширины
+ * (мягкое свечение без blur). Цвет зависит от курса, при помехе смещается к янтарному,
+ * фон слегка сдвигается по наклону телефона. Рисуется один раз за кадр, под режимами.
+ */
+private fun DrawScope.drawAurora(g: Gfx, e: CompassEngine) {
+    val ik = e.intro01
+    val vis = if (ik >= 1f) 1f else ((ik - 0.2f) * 1.25f).coerceIn(0f, 1f)
+    if (vis <= 0f) return
+
+    val w = size.width
+    val h = size.height
+    val cy = h * 0.40f
+    val r = minOf(w * 0.44f, h * 0.36f)
+    val hp = e.headingDeg / 90f
+    val k = e.anomaly01
+    val sx = e.parX * r * 0.06f
+    val sy = e.parY * r * 0.06f
+    val step = w / AURORA_PTS
+    val ph = e.auroraPhase
+
+    for (j in 0 until AURORA_RIBBONS) {
+        val pf = (hp + j * 0.7f) % 4f
+        val i0 = pf.toInt().coerceIn(0, 3)
+        val i1 = (i0 + 1) % 4
+        var col = lerp(g.auroraPal[i0], g.auroraPal[i1], pf - i0)
+        if (k > 0f) col = lerp(col, Accent, 0.6f * k)
+
+        val baseY = cy + r * (-0.80f + 0.46f * j) + sy
+        val amp = r * (0.07f + 0.02f * j)
+        g.path.reset()
+        for (s in 0..AURORA_PTS) {
+            val xr = s.toFloat() / AURORA_PTS * TWO_PI_F
+            val y = baseY +
+                amp * sin(xr * (1.5f + 0.5f * j) + ph + j * 1.7f) +
+                amp * 0.5f * sin(xr * 3f - 2f * ph + j)
+            val x = s * step + sx
+            if (s == 0) g.path.moveTo(x, y) else g.path.lineTo(x, y)
+        }
+        drawPath(g.path, col.al(0.045f * vis), style = g.auroraWide)
+        drawPath(g.path, col.al(0.060f * vis), style = g.auroraMid)
+        drawPath(g.path, col.al(0.100f * vis), style = g.auroraCore)
+    }
+}
+
+/**
+ * «Север защёлкнулся»: когда телефон смотрит на север (±3°), вокруг N на ободе разгорается дуга,
+ * расходятся короткие лучи, буква N увеличивается, а в момент защёлки идёт кольцо-вспышка.
+ */
+private fun DrawScope.drawNorthLock(g: Gfx, e: CompassEngine) {
+    val n = e.northLock01
+    val bst = e.northBurst01
+    if (n < 0.01f && bst < 0.01f) return
+
+    val u = g.u
+    val w = size.width
+    val h = size.height
+    val cx = w / 2f
+    val cy = h * 0.40f
+    val r = minOf(w * 0.44f, h * 0.36f)
+    val c = Offset(cx, cy)
+
+    if (n >= 0.01f) {
+        val tl = Offset(cx - r, cy - r)
+        val sz = Size(r * 2f, r * 2f)
+        val half = 14f + 22f * n
+        drawArc(Accent.al(0.25f * n), -90f - half, 2f * half, false, tl, sz, style = g.glowWide)
+        drawArc(Color.White.al(0.90f * n), -90f - half * 0.6f, 1.2f * half, false, tl, sz, style = g.ring)
+
+        // короткие лучи наружу, самый длинный по центру
+        for (i in -3..3) {
+            val ang = i * 11f * DEG2RAD
+            val sn = sin(ang)
+            val co = cos(ang)
+            val len = (7f + 9f * (1f - abs(i) / 4f)) * u * (0.4f + 0.6f * n) * (1f + 0.7f * bst)
+            val r0 = r + 5f * u
+            drawLine(
+                Accent.al(0.8f * n * (1f - abs(i) / 5f)),
+                Offset(cx + r0 * sn, cy - r0 * co),
+                Offset(cx + (r0 + len) * sn, cy - (r0 + len) * co),
+                1.8f * u
+            )
+        }
+
+        // увеличенная буква N поверх обычной
+        val ly = cy - r * 0.66f
+        scale(1f + 0.5f * n, Offset(cx, ly)) {
+            drawCentered(g.cardLetters[0], cx, ly, Accent.al(n))
+        }
+    }
+
+    if (bst >= 0.01f) {
+        val q = 1f - bst
+        drawCircle(Accent.al(bst * bst * 0.7f), r * (0.5f + 0.55f * q), c, style = g.ring)
+    }
+}
+
+/**
+ * Переход между режимами (0..1): старый режим сворачивается в точку, в середине вспышка,
+ * новый разворачивается из точки с лёгким перелётом, от центра уходит кольцо.
+ */
+private fun DrawScope.drawModeSwitch(g: Gfx, e: CompassEngine, prev: CompassMode, next: CompassMode, b: Float) {
+    val u = g.u
+    val w = size.width
+    val h = size.height
+    val cx = w / 2f
+    val cy = h * 0.40f
+    val r = minOf(w * 0.44f, h * 0.36f)
+    val c = Offset(cx, cy)
+
+    if (b < 0.45f) {
+        val p = b / 0.45f
+        val s = 1f - p * p * p
+        if (s > 0.02f) scale(s, c) { drawMode(g, e, prev, s) }
+    } else if (b > 0.55f) {
+        val p = (b - 0.55f) / 0.45f
+        val s = easeOutBack(p)
+        if (s > 0.02f) scale(s, c) { drawMode(g, e, next, (p * 1.6f).coerceAtMost(1f)) }
+    }
+
+    // вспышка в точке схлопывания
+    val f = (1f - abs(b - 0.5f) / 0.14f).coerceIn(0f, 1f)
+    if (f > 0f) {
+        drawCircle(Cyan.al(0.35f * f), 16f * u * (0.5f + f), c)
+        drawCircle(Color.White.al(0.95f * f), 5f * u * (0.6f + f), c)
+    }
+    // расходящееся кольцо после вспышки
+    if (b > 0.5f) {
+        val q = (b - 0.5f) / 0.5f
+        val iq = 1f - q
+        drawCircle(Color.White.al(iq * iq * 0.8f), r * (0.06f + 1.04f * q), c, style = g.ring)
+        drawCircle(Cyan.al(iq * iq * 0.4f), r * (0.06f + 0.9f * q), c, style = g.glow)
     }
 }
