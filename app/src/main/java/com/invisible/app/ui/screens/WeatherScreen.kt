@@ -694,9 +694,13 @@ private fun AdviceFrame(
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = "СОВЕТ СИНОПТИКА",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     style = clearStyle(12, FontWeight.Bold, c1, LabelFont),
                     modifier = Modifier.weight(1f)
                 )
+                Spacer(Modifier.width(10.dp))
                 action()
             }
             Spacer(Modifier.height(10.dp))
@@ -805,12 +809,11 @@ private fun WeatherHero(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(230.dp)
+            .height(170.dp)
     ) {
         Box(
             Modifier
                 .fillMaxSize()
-            .verticalScroll(rememberScrollState())
                 .graphicsLayer {
                     compositingStrategy = CompositingStrategy.Offscreen
                     alpha = 0.55f   // подложка погоды прозрачная
@@ -857,10 +860,9 @@ private fun WeatherHero(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-            .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 14.dp)
         ) {
-            Spacer(Modifier.weight(0.7f))   // данные выше середины блока
+            Spacer(Modifier.weight(0.45f))   // данные чуть выше середины блока
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 Text(tempText(w.tempC), style = shadowed(68, FontWeight.Light, font = DisplayFont))
                 Column(
@@ -884,7 +886,7 @@ private fun WeatherHero(
                     )
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.weight(0.55f))
         }
     }
 }
