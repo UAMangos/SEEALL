@@ -2,6 +2,10 @@ package com.invisible.app.ui.screens
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -87,7 +92,7 @@ import kotlin.math.sin
 private enum class CompassMode(val id: String, val title: String, val description: String) {
     ARROW(
         "arrow", "Стрелка",
-        "Круг неподвижен, N сверху. Стрелка показывает на север и слегка перелетает при повороте. Пузырёк в центре — наклон телефона."
+        "Круг неподвижен, N сверху. Стрелка слегка перелетает и оставляет светящийся шлейф, метки шкалы загораются у острия. Пузырёк — наклон телефона."
     ),
     MAGNET(
         "magnet", "Магнит",
@@ -126,6 +131,9 @@ fun CompassScreen(
     }
     val gfx = remember(density) { Gfx(density, textMeasurer) }
 
+    // следит только за точностью магнитометра: при низкой точности включается анимация калибровки
+    val watcher = remember { CompassAccuracyWatcher(context) { low -> engine.needsCalibration = low } }
+
     // выбранный режим: null, пока не прочитан из DataStore (до этого рисуется только фон)
     var mode by remember { mutableStateOf<CompassMode?>(null) }
     var prevMode by remember { mutableStateOf(CompassMode.ARROW) }
@@ -145,15 +153,27 @@ fun CompassScreen(
         val owner = context.findLifecycleOwner()
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> sensors.start()
-                Lifecycle.Event.ON_PAUSE -> sensors.stop()
+                Lifecycle.Event.ON_RESUME -> {
+                    sensors.start()
+                    watcher.start()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    sensors.stop()
+                    watcher.stop()
+                }
                 else -> Unit
             }
         }
-        if (owner != null) owner.lifecycle.addObserver(observer) else sensors.start()
+        if (owner != null) {
+            owner.lifecycle.addObserver(observer)
+        } else {
+            sensors.start()
+            watcher.start()
+        }
         onDispose {
             owner?.lifecycle?.removeObserver(observer)
             sensors.stop()
+            watcher.stop()
         }
     }
 
@@ -228,6 +248,7 @@ fun CompassScreen(
                 val b = blend.value
                 if (b < 1f) drawMode(gfx, engine, prevMode, 1f - b)
                 drawMode(gfx, engine, m, b)
+                drawCalibration(gfx, engine)
             }
 
             if (!sensors.hasRotationSensor) {
@@ -321,6 +342,20 @@ private const val S_PLUS = 10
 private const val S_MINUS = 11
 private const val S_DOT = 12
 
+private const val TWO_PI_F = 6.2831855f
+
+/** Число сегментов шлейфа стрелки. */
+private const val TRAIL_SEGS = 6
+
+/** Число точек «хвоста» в анимации калибровки. */
+private const val CALIB_DOTS = 16
+
+/**
+ * Анимация калибровки включается, когда точность магнитометра не выше этого уровня.
+ * LOW = только плохая точность; SENSOR_STATUS_ACCURACY_MEDIUM покажет её заметно чаще.
+ */
+private const val CALIB_SHOW_UP_TO = SensorManager.SENSOR_STATUS_ACCURACY_LOW
+
 /** Силовые линии «Магнита»: 6–8 кривых, FIELD_SEGS сегментов каждая. */
 private const val FIELD_LINES = 7
 private const val FIELD_SEGS = 36
@@ -355,6 +390,12 @@ private class Gfx(d: Density, tm: TextMeasurer) {
     val glow = Stroke(7f * u)
     val ring = Stroke(2f * u)
 
+    /** Широкий мягкий контур для неонового свечения стрелки и силовых линий. */
+    val glowWide = Stroke(10f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+    /** Ободок шлейфа стрелки. */
+    val trail = Stroke(3f * u, cap = StrokeCap.Round)
+
     /** Толщина линий поля по глубине Bz: от 0.9 до 2.5 dp, заранее создана. */
     val fieldStrokes: Array<Stroke> = Array(FIELD_STROKES) {
         Stroke((0.9f + it * 0.32f) * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -387,6 +428,7 @@ private class Gfx(d: Density, tm: TextMeasurer) {
     val lblBx = tm.measure("Bx", smallStyle)
     val lblBy = tm.measure("By", smallStyle)
     val lblBz = tm.measure("Bz", smallStyle)
+    val lblCalib = tm.measure("Покачайте телефон «восьмёркой»", smallStyle)
 
     fun advance(gi: Int): Float = if (gi <= 9) cell else glyphs[gi].size.width.toFloat()
 
@@ -474,24 +516,47 @@ private fun DrawScope.drawMode(g: Gfx, e: CompassEngine, mode: CompassMode, a: F
     }
 }
 
-/** Циферблат: тик каждые 5°, цифры и буквы по радиусу. [azDeg] — курс, который стоит под визиром. */
-private fun DrawScope.drawDial(g: Gfx, cx: Float, cy: Float, r: Float, azDeg: Float, a: Float, ring: Color) {
+/**
+ * Циферблат: тик каждые 5°, цифры и буквы по радиусу. [azDeg] — курс, который стоит под визиром.
+ * [intro] 0..1 — входная анимация: метки зажигаются по кругу от N, затем проявляются цифры.
+ * [needleDeg] — экранный угол острия (по часовой от верха, NaN — нет): метки рядом с ним загораются,
+ * [needleBoost] усиливает это свечение (вспышка на N/E/S/W).
+ */
+private fun DrawScope.drawDial(
+    g: Gfx, cx: Float, cy: Float, r: Float, azDeg: Float, a: Float, ring: Color,
+    intro: Float = 1f, needleDeg: Float = Float.NaN, needleBoost: Float = 1f
+) {
     val u = g.u
     val c = Offset(cx, cy)
     val rot = -azDeg * DEG2RAD
     val cr = cos(rot)
     val sr = sin(rot)
 
-    drawCircle(ring.al(0.10f * a), r + 3f * u, c, style = g.glow)
-    drawCircle(ring.al(0.85f * a), r, c, style = g.thin)
-    drawCircle(Cyan.al(0.22f * a), r * 0.80f, c, style = g.thin)
+    val playing = intro < 1f
+    val front = intro * 1.35f
+    val ringK = if (playing) (intro * 3f).coerceIn(0f, 1f) else 1f
+    val labelK = if (playing) ((intro - 0.35f) * 2f).coerceIn(0f, 1f) else 1f
+    val hasNeedle = !needleDeg.isNaN()
+
+    drawCircle(ring.al(0.10f * a * ringK), r + 3f * u, c, style = g.glow)
+    drawCircle(ring.al(0.85f * a * ringK), r, c, style = g.thin)
+    drawCircle(Cyan.al(0.22f * a * ringK), r * 0.80f, c, style = g.thin)
 
     for (i in 0 until 72) {
+        var vis = 1f
+        var flare = 0f
+        if (playing) {
+            val s = front - i / 72f
+            vis = (s * 6f).coerceIn(0f, 1f)
+            if (vis <= 0f) continue
+            flare = (1f - abs(s) * 9f).coerceIn(0f, 1f)
+        }
+
         val sn = g.sin5[i] * cr + g.cos5[i] * sr
         val cs = g.cos5[i] * cr - g.sin5[i] * sr
-        val len: Float
-        val width: Float
-        val col: Color
+        var len: Float
+        var width: Float
+        var col: Color
         when {
             i == 0 -> {
                 len = 0.17f; width = 3f * u; col = Accent.al(a)
@@ -509,22 +574,43 @@ private fun DrawScope.drawDial(g: Gfx, cx: Float, cy: Float, r: Float, azDeg: Fl
                 len = 0.045f; width = 1f * u; col = Cyan.al(0.32f * a)
             }
         }
+
+        // свечение у острия стрелки
+        if (hasNeedle) {
+            val d = abs(angleDiff(i * 5f, needleDeg))
+            val p = (1f - d / 30f).coerceIn(0f, 1f)
+            val gk = (p * p * needleBoost).coerceAtMost(1f)
+            if (gk > 0f) {
+                col = lerp(col, Accent, gk)
+                width *= 1f + 0.9f * gk
+                len += 0.05f * gk
+            }
+        }
+        // яркий фронт входной анимации
+        if (flare > 0f) {
+            col = lerp(col, Color.White, flare)
+            width *= 1f + 0.8f * flare
+        }
+
         drawLine(
-            col,
+            col.al(vis),
             Offset(cx + r * sn, cy - r * cs),
             Offset(cx + r * (1f - len) * sn, cy - r * (1f - len) * cs),
             width
         )
     }
 
+    if (labelK <= 0f) return
+
     // буквы и цифры каждые 30°, развёрнуты по радиусу вместе с циферблатом
+    val aL = a * labelK
     val labelR = r * 0.66f
     for (j in 0 until 12) {
         val lr = if (j % 3 == 0) g.cardLetters[j / 3] else g.numLabels[j]
         val color = when {
-            j == 0 -> Accent.al(a)
-            j % 3 == 0 -> Color.White.al(0.95f * a)
-            else -> Color.White.al(0.6f * a)
+            j == 0 -> Accent.al(aL)
+            j % 3 == 0 -> Color.White.al(0.95f * aL)
+            else -> Color.White.al(0.6f * aL)
         }
         rotate(degrees = j * 30f - azDeg, pivot = c) {
             drawText(
@@ -596,6 +682,7 @@ private fun DrawScope.drawLevelDot(e: CompassEngine, cx: Float, cy: Float, r: Fl
 
 // ---------- 1. Стрелка ----------
 private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
+    val u = g.u
     val w = size.width
     val h = size.height
     val cx = w / 2f
@@ -603,16 +690,45 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     val r = minOf(w * 0.44f, h * 0.36f)
     val c = Offset(cx, cy)
 
-    drawDial(g, cx, cy, r, 0f, a, Cyan)
+    // экранный угол острия (по часовой от верха); во время входной анимации к курсу добавлен «раскрут»
+    val spin = if (e.intro01 < 1f) 540f * (1f - easeOutBack(e.intro01)) else 0f
+    val needle = -(e.arrowDeg + spin)
+
+    drawDial(g, cx, cy, r, 0f, a, Cyan, e.intro01, needle, 1f + 1.5f * e.cardFlash01)
+
+    // импульс кольца в момент прохода N/E/S/W
+    val cf = e.cardFlash01
+    if (cf > 0.01f) {
+        drawCircle(Accent.al(0.55f * cf * a), r + (3f + 8f * (1f - cf)) * u, c, style = g.glow)
+    }
     drawLevelRing(g, e, cx, cy, r, a)
 
-    rotate(degrees = -e.arrowDeg, pivot = c) {
+    // светящийся шлейф за остриём: длина по угловой скорости, затухает от острия к хвосту
+    val tr = (e.arrowVel * 0.10f).coerceIn(-70f, 70f)
+    val atr = abs(tr)
+    if (atr > 3f && e.intro01 >= 1f) {
+        val rr = r * 0.66f
+        val fade = (atr / 14f).coerceAtMost(1f)
+        val seg = tr / TRAIL_SEGS
+        val tl = Offset(cx - rr, cy - rr)
+        val sz = Size(rr * 2f, rr * 2f)
+        for (s in 0 until TRAIL_SEGS) {
+            val k = 1f - s / TRAIL_SEGS.toFloat()
+            val start = needle + seg * s - 90f
+            drawArc(Accent.al(0.20f * k * fade * a), start, seg, true, tl, sz)
+            drawArc(Accent.al(0.85f * k * k * fade * a), start, seg, false, tl, sz, style = g.trail)
+        }
+    }
+
+    rotate(degrees = needle, pivot = c) {
         g.path.reset()
         g.path.moveTo(cx, cy - r * 0.66f)
         g.path.lineTo(cx - r * 0.10f, cy)
         g.path.lineTo(cx + r * 0.10f, cy)
         g.path.close()
+        drawPath(g.path, Accent.al(0.25f * a), style = g.glowWide)
         drawPath(g.path, Accent.al(0.95f * a))
+        drawCircle(Color.White.al(0.9f * a), 3f * u, Offset(cx, cy - r * 0.64f))
 
         g.path2.reset()
         g.path2.moveTo(cx, cy + r * 0.66f)
@@ -640,7 +756,7 @@ private fun DrawScope.drawMagnetMode(g: Gfx, e: CompassEngine, a: Float) {
     val tint = lerp(Cyan, Accent, k)
 
     // шкала на втором плане: тот же круг, что у «Стрелки», но приглушён
-    drawDial(g, cx, cy, r, e.headingDeg, a * 0.32f, tint)
+    drawDial(g, cx, cy, r, e.headingDeg, a * 0.32f, tint, e.intro01)
     drawGnssMarker(g, e, cx, cy, r, a * 0.5f)
     drawVisor(g, cx, cy - r + 1f * u, a * 0.5f)
 
@@ -655,6 +771,8 @@ private fun DrawScope.drawMagnetMode(g: Gfx, e: CompassEngine, a: Float) {
         val rad = r * (0.10f + 1.02f * (1f - wv * wv))
         drawCircle(Accent.al(wv * wv * 0.9f * a), rad, Offset(cx, cy), style = g.ring)
     }
+
+    drawMagnetCore(g, e, cx, cy, r, a, k, tint)
 
     val room = h - (cy + r)
     val yMain = cy + r + room * 0.28f
@@ -752,6 +870,7 @@ private fun DrawScope.drawFieldLines(g: Gfx, e: CompassEngine, a: Float, cx: Flo
     val contrast = 0.55f + 0.45f * depth
     val col = lerp(Cyan, Accent, k)
     val m = FIELD_SEGS / 2
+    val pulse = 1f + 0.22f * k * sin(e.wavePhase * 2f)
 
     clipRect(0f, cy - r - 6f * u, w, cy + r + 6f * u) {
         for (i in 0 until FIELD_LINES) {
@@ -781,7 +900,154 @@ private fun DrawScope.drawFieldLines(g: Gfx, e: CompassEngine, a: Float, cx: Flo
             for (j in 1..FIELD_SEGS) {
                 g.path.lineTo(ox + g.fx[j], oy + g.fy[j] + amp * sin(j * ds * waveK + phase))
             }
-            drawPath(g.path, col.al((0.14f + 0.62f * weight) * contrast * a), style = stroke)
+            if (k > 0.12f) drawPath(g.path, col.al(0.10f * k * weight * a), style = g.glowWide)
+            drawPath(g.path, col.al((0.14f + 0.62f * weight) * contrast * pulse * a), style = stroke)
         }
+    }
+}
+
+/** Выезд с лёгким перелётом (~3 %): раскрут стрелки при входе на экран. */
+private fun easeOutBack(p: Float): Float {
+    val t = p - 1f
+    return 1f + 1.7f * t * t * t + 0.7f * t * t
+}
+
+/**
+ * Сердцевина «Магнита»: два расходящихся кольца-пульса (заметнее при помехе) и маленькая
+ * стрелка-магнит вдоль горизонтального вектора поля (Bx, By). При помехе она подрагивает.
+ */
+private fun DrawScope.drawMagnetCore(
+    g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float, k: Float, tint: Color
+) {
+    val u = g.u
+    val c = Offset(cx, cy)
+
+    val p0 = e.wavePhase / TWO_PI_F
+    val ripple = 0.25f + 0.75f * k
+    for (n in 0 until 2) {
+        var p = p0 + n * 0.5f
+        if (p >= 1f) p -= 1f
+        val q = 1f - p
+        drawCircle(tint.al(q * q * 0.45f * ripple * a), r * (0.10f + 0.55f * p), c, style = g.thin)
+    }
+
+    val spin = if (e.intro01 < 1f) 540f * (1f - easeOutBack(e.intro01)) * DEG2RAD else 0f
+    val ang = spin + 0.10f * k * sin(e.wavePhase * 2.7f)
+    val ca = cos(ang)
+    val sa = sin(ang)
+    val dx = e.fieldDx * ca - e.fieldDy * sa
+    val dy = e.fieldDx * sa + e.fieldDy * ca
+    val len = r * 0.30f
+    val hw = r * 0.055f
+    val px = -dy * hw
+    val py = dx * hw
+
+    g.path.reset()
+    g.path.moveTo(cx + dx * len, cy + dy * len)
+    g.path.lineTo(cx + px, cy + py)
+    g.path.lineTo(cx - px, cy - py)
+    g.path.close()
+    drawPath(g.path, Accent.al(0.25f * a), style = g.glowWide)
+    drawPath(g.path, Accent.al(0.95f * a))
+
+    g.path2.reset()
+    g.path2.moveTo(cx - dx * len, cy - dy * len)
+    g.path2.lineTo(cx + px, cy + py)
+    g.path2.lineTo(cx - px, cy - py)
+    g.path2.close()
+    drawPath(g.path2, Cyan.al(0.30f * a))
+    drawPath(g.path2, Cyan.al(0.85f * a), style = g.thin)
+
+    val pulse = 1f + 0.3f * sin(e.wavePhase * 2f)
+    drawCircle(tint.al(0.22f * a), 7f * u * pulse, c)
+    drawCircle(Color.White.al(0.9f * a), 3f * u, c)
+}
+
+/**
+ * Калибровка: пока точность магнитометра низкая, поверх циферблата рисуется «восьмёрка» с бегущей
+ * светящейся точкой и подсказкой. Когда точность восстановилась, фигура гаснет, а от центра идёт вспышка.
+ */
+private fun DrawScope.drawCalibration(g: Gfx, e: CompassEngine) {
+    val k = e.calib01
+    val fl = e.calibFlash01
+    if (k < 0.01f && fl < 0.01f) return
+
+    val u = g.u
+    val w = size.width
+    val h = size.height
+    val cx = w / 2f
+    val cy = h * 0.40f
+    val r = minOf(w * 0.44f, h * 0.36f)
+    val c = Offset(cx, cy)
+
+    if (k >= 0.01f) {
+        val ax = r * 0.62f
+        val ay = r * 0.34f
+
+        // лёгкое затемнение под фигурой, чтобы взгляд шёл на неё
+        drawCircle(BgVoid.al(0.55f * k), r * 0.97f, c)
+
+        // направляющая: вся восьмёрка тонкой линией
+        g.path.reset()
+        for (j in 0..40) {
+            val t = j * (TWO_PI_F / 40f)
+            val x = cx + ax * sin(t)
+            val y = cy + ay * sin(2f * t)
+            if (j == 0) g.path.moveTo(x, y) else g.path.lineTo(x, y)
+        }
+        drawPath(g.path, Cyan.al(0.28f * k), style = g.thin)
+
+        // бегущая точка и затухающий хвост
+        val t0 = e.calibPhase
+        for (i in CALIB_DOTS - 1 downTo 0) {
+            val t = t0 - i * 0.11f
+            val f = 1f - i / CALIB_DOTS.toFloat()
+            drawCircle(
+                Accent.al(f * f * 0.9f * k),
+                (2f + 3.2f * f) * u,
+                Offset(cx + ax * sin(t), cy + ay * sin(2f * t))
+            )
+        }
+        val hx = cx + ax * sin(t0)
+        val hy = cy + ay * sin(2f * t0)
+        drawCircle(Accent.al(0.25f * k), 14f * u, Offset(hx, hy))
+        drawCircle(Color.White.al(0.95f * k), 4.5f * u, Offset(hx, hy))
+
+        drawCentered(g.lblCalib, cx, cy + r * 0.58f, Color.White.al(0.8f * k))
+    }
+
+    // вспышка после восстановления точности
+    if (fl >= 0.01f) {
+        val rad = r * (0.20f + 0.85f * (1f - fl))
+        drawCircle(Cyan.al(fl * 0.18f), rad, c)
+        drawCircle(Color.White.al(fl * fl * 0.9f), rad, c, style = g.ring)
+    }
+}
+
+/**
+ * Следит только за точностью магнитометра: значения событий не используются, поэтому частота низкая.
+ * [onLow] получает true, пока точность не выше [CALIB_SHOW_UP_TO]. Нет магнитометра: всегда false.
+ */
+private class CompassAccuracyWatcher(
+    context: Context,
+    private val onLow: (Boolean) -> Unit
+) : SensorEventListener {
+    private val sm = context.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val mag = sm?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+
+    fun start() {
+        if (mag != null) sm?.registerListener(this, mag, SensorManager.SENSOR_DELAY_NORMAL)
+    }
+
+    fun stop() {
+        sm?.unregisterListener(this)
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        onLow(event.accuracy <= CALIB_SHOW_UP_TO)
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+        onLow(accuracy <= CALIB_SHOW_UP_TO)
     }
 }

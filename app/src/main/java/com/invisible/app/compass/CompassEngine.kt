@@ -30,6 +30,11 @@ private const val PEAK_HOLD_S = 1.5f
 
 private const val TWO_PI = 6.2831855f
 
+/** Входная анимация (раскрут стрелки, зажигание шкалы), вспышка на N/E/S/W, вспышка после калибровки. */
+private const val INTRO_S = 1.6f
+private const val CARD_FLASH_S = 0.7f
+private const val CALIB_FLASH_S = 0.9f
+
 /** Минимальная скорость GNSS, при которой курс движения считается уверенным. */
 private const val GNSS_MIN_SPEED_MPS = 1.5f
 private const val GNSS_MAX_AGE_MS = 5000L
@@ -75,6 +80,29 @@ class CompassEngine(private val reading: CompassReading) {
     /** Курс GNSS в текущей системе отсчёта или NaN, если метку показывать нельзя. */
     var gnssDeg = Float.NaN
 
+    // ---------- выход для отрисовки: анимации ----------
+    /** Угловая скорость стрелки, °/с (знак как у arrowDeg): длина светящегося шлейфа. */
+    var arrowVel = 0f
+        private set
+
+    /** 1 в момент прохода N/E/S/W, линейно падает до 0 за [CARD_FLASH_S]. */
+    var cardFlash01 = 0f
+
+    /** Входная анимация экрана, 0..1; после [INTRO_S] секунд держится на 1. */
+    var intro01 = 0f
+
+    /** Выставляется снаружи: true, пока точность магнитометра низкая. Включает анимацию калибровки. */
+    var needsCalibration = false
+
+    /** Плавная видимость анимации калибровки, 0..1. */
+    var calib01 = 0f
+
+    /** Фаза «восьмёрки», радианы. */
+    var calibPhase = 0f
+
+    /** 1 в момент, когда точность восстановилась, падает до 0 за [CALIB_FLASH_S]. */
+    var calibFlash01 = 0f
+
     // ---------- выход для отрисовки: магнитное поле ----------
     /** true, когда пришло первое измерение магнитометра. */
     var fieldReady = false
@@ -112,7 +140,8 @@ class CompassEngine(private val reading: CompassReading) {
     private var headC = 1f
     private var fastS = 0f
     private var fastC = 1f
-    private var arrowVel = 0f
+    private var introT = 0f
+    private var calibWas = false
 
     private var declination = Float.NaN
     private var locTimeMs = 0L
@@ -177,6 +206,7 @@ class CompassEngine(private val reading: CompassReading) {
         stepLevel(dt, r)
         stepField(dt, r)
         stepGnss()
+        stepFx(dt)
 
         frame = frame + 1
     }
@@ -250,6 +280,7 @@ class CompassEngine(private val reading: CompassReading) {
         if (dist < 2f) {
             if (cardArmed[idx]) {
                 cardArmed[idx] = false
+                cardFlash01 = 1f
                 cardinalHaptic()
             }
         } else if (dist > 5f) {
@@ -346,6 +377,31 @@ class CompassEngine(private val reading: CompassReading) {
 
         wavePhase += dt * (0.8f + 3f * anomaly01)
         if (wavePhase > TWO_PI) wavePhase -= TWO_PI
+    }
+
+    /** Таймеры анимаций: вход, вспышка на сторонах света, калибровка. Только числа, аллокаций нет. */
+    private fun stepFx(dt: Float) {
+        if (ready && introT < INTRO_S) {
+            introT += dt
+            intro01 = (introT / INTRO_S).coerceAtMost(1f)
+        }
+        if (cardFlash01 > 0f) cardFlash01 = (cardFlash01 - dt / CARD_FLASH_S).coerceAtLeast(0f)
+
+        // калибровка: плавное появление и исчезновение; вспышка, когда точность восстановилась
+        if (needsCalibration) {
+            calibWas = true
+        } else if (calibWas) {
+            calibWas = false
+            if (calib01 > 0.3f) calibFlash01 = 1f
+        }
+        val target = if (needsCalibration) 1f else 0f
+        calib01 += (target - calib01) * k(dt, 0.3f)
+        if (target == 0f && calib01 < 0.005f) calib01 = 0f
+        if (calib01 > 0.005f) {
+            calibPhase += dt * 2.4f
+            if (calibPhase > TWO_PI) calibPhase -= TWO_PI
+        }
+        if (calibFlash01 > 0f) calibFlash01 = (calibFlash01 - dt / CALIB_FLASH_S).coerceAtLeast(0f)
     }
 
     private fun stepGnss() {
