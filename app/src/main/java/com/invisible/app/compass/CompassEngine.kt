@@ -112,9 +112,6 @@ class CompassEngine(private val reading: CompassReading) {
     var parX = 0f
     var parY = 0f
 
-    /** Фаза северного сияния, радианы (период ~18 с). */
-    var auroraPhase = 0f
-
     /** Плавно 0..1, пока телефон смотрит на север в пределах ±3° (с гистерезисом). */
     var northLock01 = 0f
 
@@ -429,10 +426,6 @@ class CompassEngine(private val reading: CompassReading) {
         val kp = k(dt, 0.18f)
         parX += (levelX.coerceIn(-0.35f, 0.35f) - parX) * kp
         parY += (-levelY.coerceIn(-0.35f, 0.35f) - parY) * kp
-
-        // северное сияние: плавное течение, период кратен 2π, шва нет
-        auroraPhase += dt * 0.35f
-        if (auroraPhase > TWO_PI) auroraPhase -= TWO_PI
 
         // север защёлкнулся: ждём конца входной анимации, чтобы вспышка не совпала со стартом
         if (ready && intro01 >= 1f) {

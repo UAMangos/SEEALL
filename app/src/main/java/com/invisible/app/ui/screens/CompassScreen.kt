@@ -95,11 +95,11 @@ import kotlin.math.sin
 private enum class CompassMode(val id: String, val title: String, val description: String) {
     ARROW(
         "arrow", "Стрелка",
-        "Круг неподвижен, N сверху. Стрелка слегка перелетает и оставляет светящийся шлейф, метки шкалы загораются у острия. Пузырёк — наклон телефона."
+        "Стрелка показывает на север, слегка перелетает и оставляет шлейф. Пузырёк в центре — наклон телефона."
     ),
     MAGNET(
         "magnet", "Магнит",
-        "Силовые линии с бегущими бусинами: в норме 25–65 мкТл поток спокоен, при помехе линии гнутся к (Bx, By), а бусины сгущаются и искрят."
+        "Силовые линии с бегущими бусинами: при помехе гнутся к (Bx, By), бусины сгущаются и искрят."
     );
 
     companion object {
@@ -249,7 +249,6 @@ fun CompassScreen(
                 val m = mode ?: return@Canvas
                 if (!engine.ready) return@Canvas
                 val b = blend.value
-                drawAurora(gfx, engine)
                 if (b < 1f) drawModeSwitch(gfx, engine, prevMode, m, b) else drawMode(gfx, engine, m, 1f)
                 drawNorthLock(gfx, engine)
                 drawCalibration(gfx, engine)
@@ -349,10 +348,6 @@ private const val S_DOT = 12
 private const val TWO_PI_F = 6.2831855f
 private const val RAD_TO_DEG = 57.29578f
 
-/** Северное сияние: число лент и точек на ленту. */
-private const val AURORA_RIBBONS = 3
-private const val AURORA_PTS = 24
-
 /** Бусин на каждой силовой линии «Магнита». */
 private const val BEADS_PER_LINE = 3
 
@@ -407,16 +402,6 @@ private class Gfx(d: Density, tm: TextMeasurer) {
 
     /** Ободок шлейфа стрелки. */
     val trail = Stroke(3f * u, cap = StrokeCap.Round)
-
-    /** Три прохода ленты сияния: широкий и бледный, средний, узкий и яркий (мягкость без blur). */
-    val auroraWide = Stroke(44f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val auroraMid = Stroke(26f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val auroraCore = Stroke(12f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
-
-    /** Палитра сияния по курсу: N зелёный, E голубой, S фиолетовый, W розовый. */
-    val auroraPal: Array<Color> = arrayOf(
-        Color(0xFF2EE6A6), NeonCyan, Color(0xFF8A5CFF), Color(0xFFFF4DA6)
-    )
 
     /** Точки силовых линий текущего кадра: по них бегут бусины. */
     val lx = FloatArray(FIELD_LINES * (FIELD_SEGS + 1))
@@ -1140,51 +1125,6 @@ private class CompassAccuracyWatcher(
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
         onLow(accuracy <= CALIB_SHOW_UP_TO)
-    }
-}
-
-/**
- * Северное сияние за циферблатом: три ленты, каждая из трёх проходов обводки разной ширины
- * (мягкое свечение без blur). Цвет зависит от курса, при помехе смещается к янтарному,
- * фон слегка сдвигается по наклону телефона. Рисуется один раз за кадр, под режимами.
- */
-private fun DrawScope.drawAurora(g: Gfx, e: CompassEngine) {
-    val ik = e.intro01
-    val vis = if (ik >= 1f) 1f else ((ik - 0.2f) * 1.25f).coerceIn(0f, 1f)
-    if (vis <= 0f) return
-
-    val w = size.width
-    val h = size.height
-    val cy = h * 0.40f
-    val r = minOf(w * 0.44f, h * 0.36f)
-    val hp = e.headingDeg / 90f
-    val k = e.anomaly01
-    val sx = e.parX * r * 0.06f
-    val sy = e.parY * r * 0.06f
-    val step = w / AURORA_PTS
-    val ph = e.auroraPhase
-
-    for (j in 0 until AURORA_RIBBONS) {
-        val pf = (hp + j * 0.7f) % 4f
-        val i0 = pf.toInt().coerceIn(0, 3)
-        val i1 = (i0 + 1) % 4
-        var col = lerp(g.auroraPal[i0], g.auroraPal[i1], pf - i0)
-        if (k > 0f) col = lerp(col, Accent, 0.6f * k)
-
-        val baseY = cy + r * (-0.80f + 0.46f * j) + sy
-        val amp = r * (0.07f + 0.02f * j)
-        g.path.reset()
-        for (s in 0..AURORA_PTS) {
-            val xr = s.toFloat() / AURORA_PTS * TWO_PI_F
-            val y = baseY +
-                amp * sin(xr * (1.5f + 0.5f * j) + ph + j * 1.7f) +
-                amp * 0.5f * sin(xr * 3f - 2f * ph + j)
-            val x = s * step + sx
-            if (s == 0) g.path.moveTo(x, y) else g.path.lineTo(x, y)
-        }
-        drawPath(g.path, col.al(0.045f * vis), style = g.auroraWide)
-        drawPath(g.path, col.al(0.060f * vis), style = g.auroraMid)
-        drawPath(g.path, col.al(0.100f * vis), style = g.auroraCore)
     }
 }
 
