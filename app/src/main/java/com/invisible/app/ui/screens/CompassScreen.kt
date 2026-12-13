@@ -75,6 +75,7 @@ import com.invisible.app.compass.CompassGnssCourse
 import com.invisible.app.compass.CompassLocation
 import com.invisible.app.compass.CompassSensors
 import com.invisible.app.compass.DEG2RAD
+import com.invisible.app.compass.TAIL_N
 import com.invisible.app.compass.angleDiff
 import com.invisible.app.data.datastore.SettingsRepository
 import com.invisible.app.ui.components.Neon3DTextButton
@@ -86,20 +87,25 @@ import com.invisible.app.ui.theme.TextSecondary
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/** Два режима одного потока CompassReading. Любой неизвестный id (в том числе старый) даёт [ARROW]. */
+/** Три режима одного потока CompassReading. Любой неизвестный id (в том числе старый) даёт [ARROW]. */
 private enum class CompassMode(val id: String, val title: String, val description: String) {
     ARROW(
         "arrow", "Стрелка",
-        "Стрелка показывает на север, слегка перелетает и оставляет шлейф. Пузырёк в центре — наклон телефона."
+        "Планеты N, E, S, W качаются на орбите, а стрелка-комета тянет хвост из частиц. Пузырёк — наклон."
     ),
     MAGNET(
         "magnet", "Магнит",
         "Силовые линии с бегущими бусинами: при помехе гнутся к (Bx, By), бусины сгущаются и искрят."
+    ),
+    SKY(
+        "sky", "Сфера",
+        "Небесная сфера со звёздами и созвездиями поворачивается и наклоняется. Полярная звезда — на севере."
     );
 
     companion object {
@@ -146,6 +152,7 @@ fun CompassScreen(
         val saved = CompassMode.fromId(SettingsRepository.compassMode(context).first())
         mode = saved
         prevMode = saved
+        engine.skyTarget = if (saved == CompassMode.SKY) 1f else 0f
     }
 
     LaunchedEffect(lastLocation) { engine.setLocation(lastLocation) }
@@ -198,6 +205,7 @@ fun CompassScreen(
         if (m == current) return
         prevMode = current
         mode = m
+        engine.skyTarget = if (m == CompassMode.SKY) 1f else 0f
         scope.launch {
             blend.snapTo(0f)
             blend.animateTo(1f, tween(650, easing = LinearEasing))
@@ -357,6 +365,64 @@ private const val TRAIL_SEGS = 6
 /** Число точек «хвоста» в анимации калибровки. */
 private const val CALIB_DOTS = 16
 
+// ---- Солнечная система («Стрелка») ----
+private val PlanetMagenta = Color(0xFFFF4FD8)
+private val PlanetGreen = Color(0xFF7CFF6B)
+private val SunCore = Color(0xFFFFE9A8)
+private val PLANET_COLORS = arrayOf(Accent, Cyan, PlanetMagenta, PlanetGreen)
+private val PLANET_R = floatArrayOf(11f, 8.5f, 9.5f, 8f)
+
+// ---- Небесная сфера ----
+private val SkyDeep = Color(0xFF0A1636)
+
+/** Звёзд созвездий (индексы 0..25) и фоновых звёзд; всего SKY_STARS. */
+private const val SKY_CONST = 26
+private const val SKY_STARS = 126
+
+/**
+ * Звёзды созвездий: прямое восхождение (часы), склонение (°), яркость 0..1.
+ * 0 Полярная; 1–6 Малая Медведица; 7–13 Большая Медведица; 14–18 Кассиопея; 19–25 Орион.
+ */
+private val CONST_STARS = floatArrayOf(
+    2.53f, 89.26f, 1.00f,
+    17.54f, 86.59f, 0.55f,
+    16.77f, 82.04f, 0.55f,
+    15.73f, 77.79f, 0.55f,
+    16.29f, 75.76f, 0.50f,
+    15.35f, 71.83f, 0.60f,
+    14.84f, 74.16f, 0.80f,
+    11.06f, 61.75f, 0.80f,
+    11.03f, 56.38f, 0.75f,
+    11.90f, 53.69f, 0.70f,
+    12.26f, 57.03f, 0.60f,
+    12.90f, 55.96f, 0.85f,
+    13.40f, 54.93f, 0.75f,
+    13.79f, 49.31f, 0.75f,
+    0.15f, 59.15f, 0.75f,
+    0.68f, 56.54f, 0.75f,
+    0.95f, 60.72f, 0.80f,
+    1.43f, 60.24f, 0.70f,
+    1.91f, 63.67f, 0.60f,
+    5.92f, 7.41f, 0.90f,
+    5.42f, 6.35f, 0.80f,
+    5.53f, -0.30f, 0.70f,
+    5.60f, -1.20f, 0.85f,
+    5.68f, -1.94f, 0.75f,
+    5.80f, -9.67f, 0.70f,
+    5.24f, -8.20f, 0.95f
+)
+
+/** Линии созвездий: пары индексов звёзд. */
+private val CONST_LINES = intArrayOf(
+    0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 3,
+    7, 8, 8, 9, 9, 10, 10, 7, 10, 11, 11, 12, 12, 13,
+    14, 15, 15, 16, 16, 17, 17, 18,
+    19, 23, 20, 21, 21, 22, 22, 23, 23, 24, 21, 25, 19, 20
+)
+
+private val CARD_EX = floatArrayOf(0f, 1f, 0f, -1f)
+private val CARD_NY = floatArrayOf(1f, 0f, -1f, 0f)
+
 /**
  * Анимация калибровки включается, когда точность магнитометра не выше этого уровня.
  * LOW = только плохая точность; SENSOR_STATUS_ACCURACY_MEDIUM покажет её заметно чаще.
@@ -410,6 +476,64 @@ private class Gfx(d: Density, tm: TextMeasurer) {
     /** Толщина линий поля по глубине Bz: от 0.9 до 2.5 dp, заранее создана. */
     val fieldStrokes: Array<Stroke> = Array(FIELD_STROKES) {
         Stroke((0.9f + it * 0.32f) * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    }
+
+    // ---- «Небесная сфера»: всё создаётся один раз ----
+    val skyCosRa = FloatArray(SKY_STARS)
+    val skySinRa = FloatArray(SKY_STARS)
+    val skyCosDec = FloatArray(SKY_STARS)
+    val skySinDec = FloatArray(SKY_STARS)
+    val skyMag = FloatArray(SKY_STARS)
+    val skyTw = FloatArray(SKY_STARS)
+    val skyX = FloatArray(SKY_STARS)
+    val skyY = FloatArray(SKY_STARS)
+    val skyZ = FloatArray(SKY_STARS)
+
+    /** Результат последнего [project]: x вправо, y вверх, z к зрителю (−1..1). */
+    var pX = 0f
+    var pY = 0f
+    var pZ = 0f
+
+    init {
+        var seed = 1234567
+        for (i in 0 until SKY_STARS) {
+            val ra: Float
+            val dec: Float
+            if (i < SKY_CONST) {
+                ra = CONST_STARS[i * 3] * 15f * DEG2RAD
+                dec = CONST_STARS[i * 3 + 1] * DEG2RAD
+                skyMag[i] = CONST_STARS[i * 3 + 2]
+            } else {
+                seed = seed * 1103515245 + 12345
+                val r1 = ((seed ushr 8) and 0xFFFF) / 65535f
+                seed = seed * 1103515245 + 12345
+                val r2 = ((seed ushr 8) and 0xFFFF) / 65535f
+                seed = seed * 1103515245 + 12345
+                val r3 = ((seed ushr 8) and 0xFFFF) / 65535f
+                ra = r1 * TWO_PI_F
+                dec = asin(r2 * 2f - 1f)
+                skyMag[i] = 0.14f + 0.36f * r3 * r3
+            }
+            skyCosRa[i] = cos(ra)
+            skySinRa[i] = sin(ra)
+            skyCosDec[i] = cos(dec)
+            skySinDec[i] = sin(dec)
+            skyTw[i] = (i * 2.399963f) % TWO_PI_F
+        }
+    }
+
+    /**
+     * Вектор в осях горизонта (восток, север, зенит) → экран: поворот на курс, наклон телефона
+     * вокруг горизонтальной оси (cp, sp) и крен (ct, st). Без аллокаций, результат в pX, pY, pZ.
+     */
+    fun project(ex: Float, ny: Float, up: Float, cH: Float, sH: Float, cp: Float, sp: Float, ct: Float, st: Float) {
+        val e1 = ex * cH - ny * sH
+        val n1 = ny * cH + ex * sH
+        val y2 = n1 * cp + up * sp
+        val z2 = up * cp - n1 * sp
+        pX = e1 * ct + z2 * st
+        pY = y2
+        pZ = z2 * ct - e1 * st
     }
 
     private val bigStyle = TextStyle(
@@ -524,6 +648,7 @@ private fun DrawScope.drawMode(g: Gfx, e: CompassEngine, mode: CompassMode, a: F
     when (mode) {
         CompassMode.ARROW -> drawArrowMode(g, e, a)
         CompassMode.MAGNET -> drawMagnetMode(g, e, a)
+        CompassMode.SKY -> drawSkyMode(g, e, a)
     }
 }
 
@@ -535,7 +660,8 @@ private fun DrawScope.drawMode(g: Gfx, e: CompassEngine, mode: CompassMode, a: F
  */
 private fun DrawScope.drawDial(
     g: Gfx, cx: Float, cy: Float, r: Float, azDeg: Float, a: Float, ring: Color,
-    intro: Float = 1f, needleDeg: Float = Float.NaN, needleBoost: Float = 1f
+    intro: Float = 1f, needleDeg: Float = Float.NaN, needleBoost: Float = 1f,
+    showCardinals: Boolean = true, labelScale: Float = 1f
 ) {
     val u = g.u
     val c = Offset(cx, cy)
@@ -614,9 +740,10 @@ private fun DrawScope.drawDial(
     if (labelK <= 0f) return
 
     // буквы и цифры каждые 30°, развёрнуты по радиусу вместе с циферблатом
-    val aL = a * labelK
+    val aL = a * labelK * labelScale
     val labelR = r * 0.66f
     for (j in 0 until 12) {
+        if (!showCardinals && j % 3 == 0) continue
         val lr = if (j % 3 == 0) g.cardLetters[j / 3] else g.numLabels[j]
         val color = when {
             j == 0 -> Accent.al(aL)
@@ -691,7 +818,7 @@ private fun DrawScope.drawLevelDot(e: CompassEngine, cx: Float, cy: Float, r: Fl
     drawCircle(Cyan.al(0.95f * a * k), br, Offset(cx + bu * range, cy + bv * range))
 }
 
-// ---------- 1. Стрелка ----------
+// ---------- 1. Стрелка: Солнечная система ----------
 private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     val u = g.u
     val w = size.width
@@ -705,7 +832,11 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     val spin = if (e.intro01 < 1f) 540f * (1f - easeOutBack(e.intro01)) else 0f
     val needle = -(e.arrowDeg + spin)
 
-    drawDial(g, cx, cy, r, 0f, a, Cyan, e.intro01, needle, 1f + 1.5f * e.cardFlash01)
+    // буквы сторон света рисуют сами планеты, поэтому на циферблате их нет
+    drawDial(
+        g, cx, cy, r, 0f, a, Cyan, e.intro01, needle, 1f + 1.5f * e.cardFlash01,
+        showCardinals = false
+    )
 
     // импульс кольца в момент прохода N/E/S/W
     val cf = e.cardFlash01
@@ -714,11 +845,10 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     }
     drawLevelRing(g, e, cx, cy, r, a)
 
-    // объём: стрелка парит над циферблатом и сдвигается против наклона, а тень остаётся «на стекле»
+    // объём: система парит над циферблатом и сдвигается против наклона, а тень остаётся «на стекле»
     val nx = -e.parX * r * 0.10f
     val ny = -e.parY * r * 0.10f
 
-    // фигура стрелки в неповёрнутых координатах: общая для тени, свечения и заливки
     g.path.reset()
     g.path.moveTo(cx, cy - r * 0.66f)
     g.path.lineTo(cx - r * 0.10f, cy)
@@ -732,37 +862,37 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
 
     translate(left = 2.5f * u, top = 4f * u) {
         rotate(degrees = needle, pivot = c) {
-            drawPath(g.path, Color.Black.al(0.38f * a))
-            drawPath(g.path2, Color.Black.al(0.30f * a))
+            drawPath(g.path, Color.Black.al(0.22f * a))
+            drawPath(g.path2, Color.Black.al(0.18f * a))
         }
     }
 
     translate(left = nx, top = ny) {
-        // светящийся шлейф за остриём: длина по угловой скорости, затухает от острия к хвосту
-        val tr = (e.arrowVel * 0.10f).coerceIn(-70f, 70f)
-        val atr = abs(tr)
-        if (atr > 3f && e.intro01 >= 1f) {
-            val rr = r * 0.66f
-            val fade = (atr / 14f).coerceAtMost(1f)
-            val seg = tr / TRAIL_SEGS
-            val tl = Offset(cx - rr, cy - rr)
-            val sz = Size(rr * 2f, rr * 2f)
-            for (s in 0 until TRAIL_SEGS) {
-                val k = 1f - s / TRAIL_SEGS.toFloat()
-                val start = needle + seg * s - 90f
-                drawArc(Accent.al(0.20f * k * fade * a), start, seg, true, tl, sz)
-                drawArc(Accent.al(0.85f * k * k * fade * a), start, seg, false, tl, sz, style = g.trail)
-            }
+        // стрелка стала тонким «лучом» под кометой
+        rotate(degrees = needle, pivot = c) {
+            drawPath(g.path, Accent.al(0.14f * a), style = g.glowWide)
+            drawPath(g.path, Accent.al(0.50f * a))
+            drawPath(g.path2, Cyan.al(0.18f * a))
+            drawPath(g.path2, Cyan.al(0.55f * a), style = g.thin)
         }
 
-        rotate(degrees = needle, pivot = c) {
-            drawPath(g.path, Accent.al(0.25f * a), style = g.glowWide)
-            drawPath(g.path, Accent.al(0.95f * a))
-            drawCircle(Color.White.al(0.9f * a), 3f * u, Offset(cx, cy - r * 0.64f))
-            drawPath(g.path2, Cyan.al(0.30f * a))
-            drawPath(g.path2, Cyan.al(0.85f * a), style = g.thin)
-        }
-        drawCircle(Color.White.al(0.9f * a), 3.5f * u, c)
+        drawPlanets(g, e, cx, cy, r, a)
+        drawCometTail(g, e, cx, cy, r, a)
+
+        // голова кометы на острие
+        val th = needle * DEG2RAD
+        val head = Offset(cx + r * 0.66f * sin(th), cy - r * 0.66f * cos(th))
+        drawCircle(Accent.al(0.14f * a), 17f * u, head)
+        drawCircle(Accent.al(0.30f * a), 10f * u, head)
+        drawCircle(Accent.al(0.95f * a), 5.5f * u, head)
+        drawCircle(Color.White.al(0.95f * a), 3f * u, head)
+
+        // Солнце в центре
+        val sp = 1f + 0.08f * sin(e.orbitPhase * 2f)
+        drawCircle(Accent.al(0.10f * a), 17f * u * sp, c)
+        drawCircle(Accent.al(0.22f * a), 11f * u * sp, c)
+        drawCircle(SunCore.al(0.95f * a), 5.5f * u, c)
+        drawCircle(Color.White.al(0.95f * a), 2.6f * u, c)
     }
     drawLevelDot(e, cx, cy, r, a)
 
@@ -1216,4 +1346,244 @@ private fun DrawScope.drawModeSwitch(g: Gfx, e: CompassEngine, prev: CompassMode
         drawCircle(Color.White.al(iq * iq * 0.8f), r * (0.06f + 1.04f * q), c, style = g.ring)
         drawCircle(Cyan.al(iq * iq * 0.4f), r * (0.06f + 0.9f * q), c, style = g.glow)
     }
+}
+
+/** Солнечная система: N, E, S, W — планеты на орбите; при повороте раскачиваются как маятники. */
+private fun DrawScope.drawPlanets(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float) {
+    val u = g.u
+    val k = ((e.intro01 - 0.25f) / 0.75f).coerceIn(0f, 1f)
+    if (k <= 0f) return
+    val ks = easeOutBack(k)
+    val orR = r * 0.50f
+    val c = Offset(cx, cy)
+
+    drawCircle(Cyan.al(0.16f * a * k), orR, c, style = g.thin)
+    for (i in 0 until 4) {
+        val col = PLANET_COLORS[i]
+        // отклонение планеты от курса стрелки: чем сильнее качнуло, тем дальше планета уходит от Солнца
+        val dev = angleDiff(e.arrowDeg, e.planetAng[i])
+        val sway = 2.2f * sin(e.orbitPhase + i * 1.7f)
+        val ang = (-e.planetAng[i] + 90f * i + sway) * DEG2RAD
+        val rad = orR * (1f + (abs(dev) * 0.004f).coerceAtMost(0.12f)) * ks
+        val px = cx + rad * sin(ang)
+        val py = cy - rad * cos(ang)
+        val p = Offset(px, py)
+        val rr = PLANET_R[i] * u * ks
+
+        drawLine(col.al(0.14f * a * k), c, p, 1f * u)
+        drawCircle(col.al(0.16f * a * k), rr * 2.5f, p)
+        drawCircle(col.al(0.28f * a * k), rr * 1.5f, p)
+        drawCircle(col.al(0.95f * a * k), rr, p)
+        drawCircle(Color.Black.al(0.28f * a * k), rr * 0.55f, Offset(px + rr * 0.30f, py + rr * 0.32f))
+        drawCircle(Color.White.al(0.55f * a * k), rr * 0.26f, Offset(px - rr * 0.33f, py - rr * 0.35f))
+        if (i != 0 || e.northLock01 < 0.05f) {
+            drawCentered(g.cardLetters[i], px, py, BgVoid.al(0.92f * a * k))
+        }
+        if (i == 0) {
+            // у планеты N есть маленькая луна
+            val mp = e.orbitPhase * 3f
+            drawCircle(
+                Color.White.al(0.80f * a * k), 1.8f * u,
+                Offset(px + rr * 2.1f * cos(mp), py + rr * 1.2f * sin(mp))
+            )
+        }
+    }
+}
+
+/** Хвост кометы: янтарный у головы, к концу голубеет и гаснет. */
+private fun DrawScope.drawCometTail(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float) {
+    val u = g.u
+    for (i in 0 until TAIL_N) {
+        val life = e.tailLife[i]
+        val age = e.tailAge[i]
+        if (age >= life) continue
+        val k = 1f - age / life
+        val p = Offset(cx + e.tailX[i] * r, cy + e.tailY[i] * r)
+        drawCircle(lerp(Cyan, Accent, k * k).al(0.55f * k * a), (0.9f + 2.8f * k) * u, p)
+        if (k > 0.78f) drawCircle(Color.White.al((k - 0.78f) * 3.5f * a), 1.1f * u, p)
+    }
+}
+
+// ---------- 3. Небесная сфера ----------
+private fun DrawScope.drawSkyMode(g: Gfx, e: CompassEngine, a: Float) {
+    val u = g.u
+    val w = size.width
+    val h = size.height
+    val cx = w / 2f
+    val cy = h * 0.40f
+    val r = minOf(w * 0.44f, h * 0.36f)
+    val mix = e.skyMix
+
+    // обычный циферблат: когда сфера «раскрыта», он приглушён, когда сложена, виден полностью
+    drawDial(
+        g, cx, cy, r, e.headingDeg, a * (1f - 0.55f * mix), Cyan, e.intro01,
+        showCardinals = true, labelScale = 1f - 0.9f * mix
+    )
+    drawGnssMarker(g, e, cx, cy, r, a * 0.5f)
+    drawVisor(g, cx, cy - r + 1f * u, a * 0.5f)
+
+    if (mix > 0.01f) drawSphere(g, e, cx, cy, r, a, mix)
+
+    drawReadout(g, e, e.headingDeg, cx, h, cy + r, a)
+}
+
+private fun DrawScope.drawStar(g: Gfx, e: CompassEngine, i: Int, sa: Float, u: Float) {
+    val depth = 0.5f + 0.5f * g.skyZ[i]
+    val mag = g.skyMag[i]
+    val tw = 0.78f + 0.22f * sin(e.twPhase + g.skyTw[i])
+    val al = (0.22f + 0.78f * depth) * mag * tw * sa
+    if (al < 0.02f) return
+    val p = Offset(g.skyX[i], g.skyY[i])
+    val rad = (0.7f + 2.1f * mag) * u * (0.65f + 0.35f * depth)
+    val col = if (mag > 0.65f) Color.White else lerp(Cyan, Color.White, 0.6f)
+    if (i < SKY_CONST || mag > 0.5f) drawCircle(Cyan.al(0.14f * al), rad * 3f, p)
+    drawCircle(col.al(al), rad, p)
+}
+
+/**
+ * Звёздная сфера: 126 звёзд и 4 созвездия в экваториальных координатах. Небо медленно вращается
+ * вокруг Полярной звезды, сфера поворачивается на курс и наклоняется вместе с телефоном.
+ * Задние звёзды рисуются до «стекла», передние после него: отсюда глубина. [mix] 0 — плоский диск.
+ */
+private fun DrawScope.drawSphere(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float, mix: Float) {
+    val u = g.u
+    val c = Offset(cx, cy)
+    val rad = r * 0.80f
+    val sa = mix * mix * a
+
+    val hd = e.headingDeg * DEG2RAD
+    val cH = cos(hd)
+    val sH = sin(hd)
+    val lat = e.latDeg * DEG2RAD
+    val sinLat = sin(lat)
+    val cosLat = cos(lat)
+    val cR = cos(e.skyRot)
+    val sR = sin(e.skyRot)
+    val phi = mix * (0.55f + 1.1f * e.parY)
+    val th = mix * 1.1f * e.parX
+    val cp = cos(phi)
+    val sp = sin(phi)
+    val ct = cos(th)
+    val st = sin(th)
+    val pf = 0.10f * mix
+
+    // проекция всех звёзд: ноль тригонометрии на звезду
+    for (i in 0 until SKY_STARS) {
+        val cRa = g.skyCosRa[i]
+        val sRa = g.skySinRa[i]
+        val cosH = cR * cRa + sR * sRa
+        val sinH = sR * cRa - cR * sRa
+        val cd = g.skyCosDec[i]
+        val sd = g.skySinDec[i]
+        g.project(
+            -cd * sinH,
+            sd * cosLat - cd * sinLat * cosH,
+            sinLat * sd + cosLat * cd * cosH,
+            cH, sH, cp, sp, ct, st
+        )
+        val s = 1f + pf * g.pZ
+        g.skyX[i] = cx + rad * g.pX * s
+        g.skyY[i] = cy - rad * g.pY * s
+        g.skyZ[i] = g.pZ
+    }
+
+    // задняя полусфера
+    for (i in 1 until SKY_STARS) if (g.skyZ[i] < 0f) drawStar(g, e, i, sa, u)
+
+    // «стекло»: тёмная синева поверх задних звёзд
+    drawCircle(SkyDeep.al(0.55f * sa), rad, c)
+    drawCircle(Cyan.al(0.04f * sa), rad * 0.74f, c)
+
+    // линии созвездий
+    val lines = CONST_LINES.size / 2
+    for (l in 0 until lines) {
+        val ia = CONST_LINES[2 * l]
+        val ib = CONST_LINES[2 * l + 1]
+        val depth = 0.5f + 0.25f * (g.skyZ[ia] + g.skyZ[ib])
+        drawLine(
+            Cyan.al((0.12f + 0.38f * depth) * sa),
+            Offset(g.skyX[ia], g.skyY[ia]), Offset(g.skyX[ib], g.skyY[ib]),
+            1.1f * u
+        )
+    }
+
+    // горизонт: окружность N-E-S-W в тех же осях
+    g.path.reset()
+    for (k in 0..72) {
+        val idx = if (k == 72) 0 else k
+        g.project(g.sin5[idx], g.cos5[idx], 0f, cH, sH, cp, sp, ct, st)
+        val s = 1f + pf * g.pZ
+        val x = cx + rad * g.pX * s
+        val y = cy - rad * g.pY * s
+        if (k == 0) g.path.moveTo(x, y) else g.path.lineTo(x, y)
+    }
+    drawPath(g.path, Cyan.al(0.60f * sa), style = g.thin)
+
+    // ось мира: от южного полюса неба к Полярной звезде
+    g.project(0f, cosLat, sinLat, cH, sH, cp, sp, ct, st)
+    val s1 = 1f + pf * g.pZ
+    val ax1 = cx + rad * g.pX * s1
+    val ay1 = cy - rad * g.pY * s1
+    g.project(0f, -cosLat, -sinLat, cH, sH, cp, sp, ct, st)
+    val s2 = 1f + pf * g.pZ
+    drawLine(
+        Cyan.al(0.20f * sa),
+        Offset(cx + rad * g.pX * s2, cy - rad * g.pY * s2), Offset(ax1, ay1), 1f * u
+    )
+
+    // передняя полусфера
+    for (i in 1 until SKY_STARS) if (g.skyZ[i] >= 0f) drawStar(g, e, i, sa, u)
+
+    // Полярная звезда: самая яркая, пульсирует, разгорается сильнее, когда телефон смотрит на север
+    val p0 = Offset(g.skyX[0], g.skyY[0])
+    val pd = 0.55f + 0.45f * (0.5f + 0.5f * g.skyZ[0])
+    val pulse = 0.85f + 0.15f * sin(e.orbitPhase * 3f)
+    val nl = e.northLock01
+    val hr = (9f + 7f * nl) * u * pulse
+    val ray = hr * (2.0f + 1.2f * nl)
+    drawCircle(Accent.al(0.14f * sa * pd), hr * 1.8f, p0)
+    drawCircle(Accent.al(0.30f * sa * pd), hr, p0)
+    drawLine(Accent.al(0.55f * sa * pd), Offset(p0.x - ray, p0.y), Offset(p0.x + ray, p0.y), 1.3f * u)
+    drawLine(Accent.al(0.55f * sa * pd), Offset(p0.x, p0.y - ray), Offset(p0.x, p0.y + ray), 1.3f * u)
+    drawCircle(Color.White.al(0.98f * sa * pd), 2.6f * u, p0)
+
+    // стороны света на горизонте
+    for (q in 0 until 4) {
+        g.project(CARD_EX[q], CARD_NY[q], 0f, cH, sH, cp, sp, ct, st)
+        val s = 1f + pf * g.pZ
+        var x = cx + rad * g.pX * s
+        var y = cy - rad * g.pY * s
+        val dx = x - cx
+        val dy = y - cy
+        val dl = hypot(dx, dy)
+        if (dl > 1f) {
+            x += dx / dl * 13f * u
+            y += dy / dl * 13f * u
+        }
+        val depth = 0.4f + 0.6f * (0.5f + 0.5f * g.pZ)
+        val col = if (q == 0) Accent else Color.White
+        drawCentered(g.cardLetters[q], x, y, col.al(depth * sa))
+    }
+
+    // редкий метеор
+    val mt = e.mt01
+    if (mt >= 0f) {
+        val hx = cx + (e.mtX + e.mtDx * mt) * r
+        val hy = cy + (e.mtY + e.mtDy * mt) * r
+        val t0 = (mt - 0.35f).coerceAtLeast(0f)
+        val tx = cx + (e.mtX + e.mtDx * t0) * r
+        val ty = cy + (e.mtY + e.mtDy * t0) * r
+        val fade = (1f - mt) * sa
+        drawLine(Cyan.al(0.35f * fade), Offset(tx, ty), Offset(hx, hy), 4f * u)
+        drawLine(Color.White.al(0.90f * fade), Offset(tx, ty), Offset(hx, hy), 1.6f * u)
+        drawCircle(Color.White.al(fade), 2f * u, Offset(hx, hy))
+    }
+
+    // обод и блик на стекле
+    drawCircle(Cyan.al(0.10f * sa), rad + 3f * u, c, style = g.glow)
+    drawCircle(Cyan.al(0.45f * sa), rad, c, style = g.thin)
+    drawArc(
+        Color.White.al(0.20f * sa), 200f, 42f, false,
+        Offset(cx - rad, cy - rad), Size(rad * 2f, rad * 2f), style = g.ring
+    )
 }

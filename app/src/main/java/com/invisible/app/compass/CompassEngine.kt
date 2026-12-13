@@ -30,6 +30,10 @@ private const val PEAK_HOLD_S = 1.5f
 
 private const val TWO_PI = 6.2831855f
 
+/** Частицы хвоста кометы (режим «Стрелка») и длительность метеора (режим «Сфера»). */
+const val TAIL_N = 160
+private const val METEOR_S = 0.6f
+
 /** Входная анимация (раскрут стрелки, зажигание шкалы), вспышка на N/E/S/W, вспышка после калибровки. */
 private const val INTRO_S = 1.6f
 private const val CARD_FLASH_S = 0.7f
@@ -153,7 +157,51 @@ class CompassEngine(private val reading: CompassReading) {
     /** Фаза течения линий, радианы. */
     var wavePhase = 0f
 
+    // ---------- выход для отрисовки: Солнечная система («Стрелка») ----------
+    /** Курс каждой планеты (N, E, S, W), °: пружины с разной частотой, поэтому планеты раскачиваются как маятники. */
+    val planetAng = FloatArray(4)
+
+    /** Частицы хвоста кометы в долях радиуса циферблата (экранные оси, Y вниз). Жива, пока age < life. */
+    val tailX = FloatArray(TAIL_N)
+    val tailY = FloatArray(TAIL_N)
+    val tailAge = FloatArray(TAIL_N)
+    val tailLife = FloatArray(TAIL_N)
+
+    // ---------- выход для отрисовки: «Небесная сфера» ----------
+    /** Выставляется снаружи: 1 — выбран режим «Сфера», 0 — любой другой. */
+    var skyTarget = 0f
+
+    /** Плавно 0..1: 0 — плоский циферблат, 1 — объёмная звёздная сфера. */
+    var skyMix = 0f
+
+    /** Суточное вращение неба вокруг Полярной звезды, радианы. */
+    var skyRot = 0f
+
+    /** Широта для высоты Полярной звезды; без координат остаётся 50°. */
+    var latDeg = 50f
+
+    /** Общие фазы: покачивание и «дыхание» (орбиты, Солнце, Полярная звезда) и мерцание звёзд, радианы. */
+    var orbitPhase = 0f
+    var twPhase = 0f
+
+    /** Метеор: прогресс 0..1 (−1 — нет), старт и смещение в долях радиуса циферблата. */
+    var mt01 = -1f
+    var mtX = 0f
+    var mtY = 0f
+    var mtDx = 0f
+    var mtDy = 0f
+
     // ---------- внутреннее ----------
+    private val planetVel = FloatArray(4)
+    private var planetInit = false
+    private val tailVx = FloatArray(TAIL_N)
+    private val tailVy = FloatArray(TAIL_N)
+    private var tailHead = 0
+    private var tailAcc = 0f
+    private var mtAge = 0f
+    private var mtWait = 2.5f
+    private var rng = 0x2545F491
+
     private var headS = 0f
     private var headC = 1f
     private var fastS = 0f
@@ -188,6 +236,7 @@ class CompassEngine(private val reading: CompassReading) {
             return
         }
         val alt = if (loc.altitudeM.isFinite()) loc.altitudeM.toFloat() else 0f
+        latDeg = loc.latitude.coerceIn(-85.0, 85.0).toFloat()
         declination = GeomagneticField(
             loc.latitude.coerceIn(-90.0, 90.0).toFloat(),
             loc.longitude.coerceIn(-180.0, 180.0).toFloat(),
@@ -226,6 +275,9 @@ class CompassEngine(private val reading: CompassReading) {
         stepField(dt, r)
         stepGnss()
         stepFx(dt)
+        stepPlanets(dt)
+        stepTail(dt)
+        stepSky(dt)
 
         frame = frame + 1
     }
@@ -443,6 +495,117 @@ class CompassEngine(private val reading: CompassReading) {
         // бусины: быстрее при сильном поле и при помехе
         beadPhase += dt * (0.10f + 0.45f * (fieldUt / 70f).coerceIn(0f, 1.4f) + 0.5f * anomaly01)
         if (beadPhase >= 1f) beadPhase -= 1f
+    }
+
+    private fun rnd(): Float {
+        rng = rng xor (rng shl 13)
+        rng = rng xor (rng ushr 17)
+        rng = rng xor (rng shl 5)
+        return (rng ushr 8) / 16777216f
+    }
+
+    /** Планеты: пружины к курсу стрелки с разными частотами и слабым затуханием, шаг по dt. */
+    private fun stepPlanets(dt: Float) {
+        if (!ready) return
+        if (!planetInit) {
+            for (p in 0 until 4) {
+                planetAng[p] = arrowDeg
+                planetVel[p] = 0f
+            }
+            planetInit = true
+            return
+        }
+        val steps = (dt / 0.005f).toInt() + 1
+        val h = dt / steps
+        for (p in 0 until 4) {
+            val w0 = 4.2f + 1.1f * p
+            val zeta = 0.22f + 0.04f * p
+            var ang = planetAng[p]
+            var vel = planetVel[p]
+            for (s in 0 until steps) {
+                val err = angleDiff(arrowDeg, ang)
+                vel += (w0 * w0 * err - 2f * zeta * w0 * vel) * h
+                ang += vel * h
+            }
+            planetAng[p] = wrap360(ang)
+            planetVel[p] = vel
+        }
+    }
+
+    /**
+     * Хвост кометы: кольцевой буфер из [TAIL_N] частиц. Частицы рождаются на острие стрелки и остаются
+     * на месте, поэтому при повороте за острием тянется длинный след; в покое хвост короткий и уходит от Солнца.
+     */
+    private fun stepTail(dt: Float) {
+        val drag = (1f - 1.3f * dt).coerceAtLeast(0f)
+        for (i in 0 until TAIL_N) {
+            if (tailAge[i] < tailLife[i]) {
+                tailAge[i] += dt
+                tailX[i] += tailVx[i] * dt
+                tailY[i] += tailVy[i] * dt
+                tailVx[i] *= drag
+                tailVy[i] *= drag
+            }
+        }
+        if (!ready || intro01 < 1f) return
+
+        val th = -arrowDeg * DEG2RAD
+        val dx = sin(th)
+        val dy = -cos(th)
+        tailAcc += (55f + (abs(arrowVel) * 0.5f).coerceAtMost(95f)) * dt
+        var n = 0
+        while (tailAcc >= 1f && n < 8) {
+            tailAcc -= 1f
+            n++
+            val i = tailHead
+            tailHead = if (i + 1 >= TAIL_N) 0 else i + 1
+            tailX[i] = dx * 0.66f + (rnd() - 0.5f) * 0.02f
+            tailY[i] = dy * 0.66f + (rnd() - 0.5f) * 0.02f
+            tailVx[i] = dx * 0.16f * (0.6f + rnd()) + (rnd() - 0.5f) * 0.12f
+            tailVy[i] = dy * 0.16f * (0.6f + rnd()) + (rnd() - 0.5f) * 0.12f
+            tailAge[i] = 0f
+            tailLife[i] = 0.7f + 0.8f * rnd()
+        }
+        if (tailAcc >= 1f) tailAcc = 0f
+    }
+
+    /** «Небесная сфера»: плавный переход циферблат ↔ сфера, вращение неба, мерцание, редкий метеор. */
+    private fun stepSky(dt: Float) {
+        skyMix += (skyTarget - skyMix) * k(dt, 0.35f)
+        if (abs(skyTarget - skyMix) < 0.003f) skyMix = skyTarget
+
+        orbitPhase += dt * 0.9f
+        if (orbitPhase > TWO_PI) orbitPhase -= TWO_PI
+        twPhase += dt * (1.3f + 3.5f * anomaly01)
+        if (twPhase > TWO_PI) twPhase -= TWO_PI
+        skyRot += dt * 0.10f
+        if (skyRot > TWO_PI) skyRot -= TWO_PI
+
+        if (skyMix > 0.5f) {
+            if (mt01 < 0f) {
+                mtWait -= dt
+                if (mtWait <= 0f) {
+                    val a1 = rnd() * TWO_PI
+                    val rr = rnd() * 0.35f
+                    mtX = cos(a1) * rr
+                    mtY = sin(a1) * rr
+                    val a2 = rnd() * TWO_PI
+                    mtDx = cos(a2) * 0.55f
+                    mtDy = sin(a2) * 0.55f
+                    mtAge = 0f
+                    mt01 = 0f
+                }
+            } else {
+                mtAge += dt
+                mt01 = mtAge / METEOR_S
+                if (mt01 >= 1f) {
+                    mt01 = -1f
+                    mtWait = 3f + 5f * rnd()
+                }
+            }
+        } else {
+            mt01 = -1f
+        }
     }
 
     private fun stepGnss() {
