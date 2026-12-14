@@ -81,6 +81,7 @@ import com.invisible.app.compass.CompassGnssCourse
 import com.invisible.app.compass.CompassGps
 import com.invisible.app.compass.CompassLocation
 import com.invisible.app.compass.CompassSensors
+import com.invisible.app.compass.CompassSound
 import com.invisible.app.compass.DEG2RAD
 import com.invisible.app.compass.TAIL_N
 import com.invisible.app.compass.angleDiff
@@ -156,6 +157,11 @@ fun CompassScreen(
     }
 
     val sensors = remember { CompassSensors(context) }
+    val sound = remember { CompassSound() }
+    DisposableEffect(sound) { onDispose { sound.release() } }
+    LaunchedEffect(sound) { sound.play(CompassSound.Cue.ENTER) }
+    val spoofed = gps.spoof != 0
+    LaunchedEffect(spoofed) { if (spoofed) sound.play(CompassSound.Cue.SPOOF) }
     val engine = remember {
         CompassEngine(sensors.reading).also { en ->
             en.onMagneticAnomaly = { v -> anomalyCallback?.invoke(v) }
@@ -240,11 +246,21 @@ fun CompassScreen(
     // единый кадровый цикл: dt берётся из времени кадра, поэтому 24–120 Гц ведут себя одинаково
     LaunchedEffect(engine) {
         var last = 0L
+        var northArmed = false // сначала нужно отвернуться от севера
         while (true) {
             withFrameNanos { now ->
                 val dt = if (last == 0L) 0.016f else ((now - last) / 1_000_000_000f).coerceIn(0.001f, 0.1f)
                 last = now
                 engine.step(dt)
+                if (engine.ready) {
+                    val off = abs(angleDiff(engine.headingDeg, 0f))
+                    if (off > 8f) {
+                        northArmed = true
+                    } else if (off < 3f && northArmed) {
+                        northArmed = false
+                        if (!liveMode.value) sound.play(CompassSound.Cue.NORTH)
+                    }
+                }
             }
         }
     }
