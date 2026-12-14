@@ -161,6 +161,7 @@ fun CompassScreen(
     }
 
     LaunchedEffect(lastLocation) { engine.setLocation(lastLocation) }
+    LaunchedEffect(lastLocation, gfx) { gfx.setCoords(lastLocation) }
     LaunchedEffect(gnssCourse) { engine.gnssCourse = gnssCourse }
 
     // датчики и Fused-клиент: подписка по жизненному циклу, отписка в onDispose
@@ -396,7 +397,7 @@ private val RUMBS = arrayOf(
     "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"
 )
 
-private class Gfx(d: Density, tm: TextMeasurer) {
+private class Gfx(d: Density, private val tm: TextMeasurer) {
     val u = d.density
 
     val path = Path()
@@ -423,6 +424,9 @@ private class Gfx(d: Density, tm: TextMeasurer) {
     private val numStyle = TextStyle(color = Color.White, fontSize = 11.sp, fontFeatureSettings = "tnum")
     private val rumbStyle = TextStyle(color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
     private val smallStyle = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    private val coordStyle = TextStyle(
+        color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"
+    )
 
     val glyphs: Array<TextLayoutResult> = Array(GLYPHS.length) { tm.measure(GLYPHS[it].toString(), bigStyle) }
     val cell: Float = (0..9).maxOf { glyphs[it].size.width }.toFloat()
@@ -434,6 +438,22 @@ private class Gfx(d: Density, tm: TextMeasurer) {
     val lblMag = tm.measure("МАГН.", smallStyle)
     val lblTrue = tm.measure("ИСТ.", smallStyle)
     val lblCalib = tm.measure("Покачайте телефон «восьмёркой»", smallStyle)
+
+    /** Подпись координат под курсом; null, пока координат нет. Перемеряется только при смене текста (раз в несколько секунд GPS). */
+    var coords: TextLayoutResult? = null
+    private var coordText = ""
+
+    fun setCoords(loc: CompassLocation?) {
+        if (loc == null) {
+            coords = null
+            coordText = ""
+            return
+        }
+        val s = formatDms(loc.latitude, loc.longitude)
+        if (s == coordText) return
+        coordText = s
+        coords = tm.measure(s, coordStyle)
+    }
 
     fun advance(gi: Int): Float = if (gi <= 9) cell else glyphs[gi].size.width.toFloat()
 
@@ -452,6 +472,26 @@ private class Gfx(d: Density, tm: TextMeasurer) {
         buf[3] = G_DEG
         return 4
     }
+}
+
+/** 50°27′00″ с. ш., 30°31′24″ в. д. */
+private fun formatDms(lat: Double, lon: Double): String {
+    fun part(v: Double, pos: String, neg: String): String {
+        val a = abs(v)
+        var d = a.toInt()
+        var m = ((a - d) * 60.0).toInt()
+        var s = Math.round(((a - d) * 60.0 - m) * 60.0).toInt()
+        if (s >= 60) {
+            s -= 60
+            m += 1
+        }
+        if (m >= 60) {
+            m -= 60
+            d += 1
+        }
+        return "$d°${m.toString().padStart(2, '0')}′${s.toString().padStart(2, '0')}″ ${if (v >= 0.0) pos else neg}"
+    }
+    return part(lat, "с. ш.", "ю. ш.") + ", " + part(lon, "в. д.", "з. д.")
 }
 
 private fun Color.al(k: Float): Color = copy(alpha = (alpha * k).coerceIn(0f, 1f))
@@ -617,11 +657,12 @@ private fun DrawScope.drawGnssMarker(g: Gfx, e: CompassEngine, cx: Float, cy: Fl
     )
 }
 
-/** Курс цифрами, румб и подпись МАГН./ИСТ. под кольцом. */
+/** Курс цифрами, под ним координаты, румб и подпись МАГН./ИСТ. под кольцом. */
 private fun DrawScope.drawReadout(g: Gfx, e: CompassEngine, deg: Float, cx: Float, h: Float, ringBottom: Float, a: Float) {
     val room = h - ringBottom
     val n = g.putHeading(deg)
     drawGlyphRow(g, n, cx, ringBottom + room * 0.40f, Color.White.al(0.95f * a))
+    g.coords?.let { drawCentered(it, cx, ringBottom + room * 0.62f, Accent.al(0.85f * a)) }
     val rumb = g.rumbs[((deg + 11.25f) / 22.5f).toInt() % 16]
     val y2 = ringBottom + room * 0.80f
     drawCentered(rumb, cx - 30f * g.u, y2, Cyan.al(0.95f * a))
