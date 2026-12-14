@@ -29,19 +29,22 @@ object SettingsRepository {
 
     private val COMPASS_MODE = stringPreferencesKey("compass_mode")
 
+    /** Допустимые режимы Compass: arrow (по умолчанию), magnet, sky, field, aurora. */
+    private val COMPASS_MODES = setOf("arrow", "magnet", "sky", "field", "aurora")
+
     /**
-     * Последний выбранный режим Compass: "arrow" (по умолчанию) или "magnet".
+     * Последний выбранный режим Compass: "arrow" (по умолчанию), "magnet", "sky", "field" или "aurora".
      * Всё остальное — пусто, нет значения, удалённые режимы "limb" / "bearing" / "electro",
      * любой неизвестный мусор — молча считается "arrow". Ошибка чтения DataStore тоже даёт "arrow".
      */
     fun compassMode(context: Context): Flow<String> =
         context.applicationContext.invisibleDataStore.data
-            .map { prefs -> if (prefs[COMPASS_MODE] == "magnet") "magnet" else "arrow" }
+            .map { prefs -> prefs[COMPASS_MODE]?.takeIf { it in COMPASS_MODES } ?: "arrow" }
             .catch { emit("arrow") }
 
     suspend fun setCompassMode(context: Context, mode: String) {
         context.applicationContext.invisibleDataStore.edit { prefs ->
-            prefs[COMPASS_MODE] = if (mode == "magnet") "magnet" else "arrow"
+            prefs[COMPASS_MODE] = if (mode in COMPASS_MODES) mode else "arrow"
         }
     }
 

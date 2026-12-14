@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -93,7 +94,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/** Три режима одного потока CompassReading. Любой неизвестный id (в том числе старый) даёт [ARROW]. */
+/** Пять режимов: три рисуются в Canvas из потока CompassReading, «Поле» и «Аврора» — отдельные композиции. Любой неизвестный id (в том числе старый) даёт [ARROW]. */
 private enum class CompassMode(val id: String, val title: String, val description: String) {
     ARROW(
         "arrow", "Стрелка",
@@ -106,7 +107,18 @@ private enum class CompassMode(val id: String, val title: String, val descriptio
     SKY(
         "sky", "Сфера",
         "Небесная сфера со звёздами и созвездиями поворачивается и наклоняется. Полярная звезда — на севере."
+    ),
+    FIELD(
+        "field", "Поле",
+        "Железные опилки по линиям реального поля, шип капли — на север. Поднесите магнит: опилки закрутятся."
+    ),
+    AURORA(
+        "aurora", "Аврора",
+        "Северное сияние над горизонтом строго на севере поверх камеры. Без доступа к камере — ночное небо."
     );
+
+    /** Режимы со своей отрисовкой и датчиками: Canvas экрана для них ничего не рисует. */
+    val isLive: Boolean get() = this == FIELD || this == AURORA
 
     companion object {
         fun fromId(id: String?): CompassMode = entries.firstOrNull { it.id == id } ?: ARROW
@@ -131,11 +143,14 @@ fun CompassScreen(
 
     val anomalyCallback by rememberUpdatedState(onMagneticAnomaly)
 
+    // true, пока выбран режим «Поле» или «Аврора»: у них своя вибрация, тики сторон света отключены
+    val liveMode = remember { mutableStateOf(false) }
+
     val sensors = remember { CompassSensors(context) }
     val engine = remember {
         CompassEngine(sensors.reading).also { en ->
             en.onMagneticAnomaly = { v -> anomalyCallback?.invoke(v) }
-            en.onCardinalTick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+            en.onCardinalTick = { if (!liveMode.value) haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
         }
     }
     val gfx = remember(density) { Gfx(density, textMeasurer) }
@@ -152,6 +167,7 @@ fun CompassScreen(
         val saved = CompassMode.fromId(SettingsRepository.compassMode(context).first())
         mode = saved
         prevMode = saved
+        liveMode.value = saved.isLive
         engine.skyTarget = if (saved == CompassMode.SKY) 1f else 0f
     }
 
@@ -205,6 +221,7 @@ fun CompassScreen(
         if (m == current) return
         prevMode = current
         mode = m
+        liveMode.value = m.isLive
         engine.skyTarget = if (m == CompassMode.SKY) 1f else 0f
         scope.launch {
             blend.snapTo(0f)
@@ -247,19 +264,38 @@ fun CompassScreen(
             }
 
             // единственный Canvas: оба режима рисуются в нём, переключение — перекрёстное затухание 250 мс
-            Canvas(
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
+            Canvas(Modifier.fillMaxSize()) {
                 @Suppress("UNUSED_VARIABLE")
                 val tick = engine.frame // подписка на кадр только в фазе отрисовки
                 val m = mode ?: return@Canvas
                 if (!engine.ready) return@Canvas
                 val b = blend.value
+                // «Поле» и «Аврора» рисуют сами: в готовом виде Canvas их не трогает
+                if (m.isLive && b >= 1f) return@Canvas
                 if (b < 1f) drawModeSwitch(gfx, engine, prevMode, m, b) else drawMode(gfx, engine, m, 1f)
                 drawNorthLock(gfx, engine)
                 drawCalibration(gfx, engine)
+            }
+
+            // «Поле» и «Аврора»: появляются после схлопывания старого режима (вторая половина кроссфейда)
+            if (selected.isLive) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = ((blend.value - 0.5f) / 0.5f).coerceIn(0f, 1f) }
+                ) {
+                    if (selected == CompassMode.FIELD) {
+                        CompassMagneticField(Modifier.fillMaxSize())
+                    } else {
+                        CompassAuroraAR(Modifier.fillMaxSize())
+                    }
+                }
+            }
             }
 
             if (!sensors.hasRotationSensor) {
@@ -292,7 +328,7 @@ fun CompassScreen(
     }
 }
 
-/** Компактный переключатель из двух вариантов. */
+/** Компактный переключатель из пяти режимов: короткие подписи в одну строку, сегменты равной ширины. */
 @Composable
 private fun ModeSwitch(selected: CompassMode, onSelect: (CompassMode) -> Unit) {
     val shape = RoundedCornerShape(12.dp)
@@ -319,14 +355,17 @@ private fun ModeSegment(title: String, selected: Boolean, modifier: Modifier, on
         modifier = modifier
             .background(Cyan.copy(alpha = 0.06f + 0.18f * k))
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(vertical = 10.dp),
+            .padding(horizontal = 2.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = title,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
             style = TextStyle(
                 color = Color.White.copy(alpha = 0.7f + 0.3f * k),
-                fontSize = 14.sp,
+                fontSize = 12.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             )
         )
@@ -650,6 +689,7 @@ private fun DrawScope.drawMode(g: Gfx, e: CompassEngine, mode: CompassMode, a: F
         CompassMode.ARROW -> drawArrowMode(g, e, a)
         CompassMode.MAGNET -> drawMagnetMode(g, e, a)
         CompassMode.SKY -> drawSkyMode(g, e, a)
+        CompassMode.FIELD, CompassMode.AURORA -> Unit // рисуются отдельными композициями
     }
 }
 
