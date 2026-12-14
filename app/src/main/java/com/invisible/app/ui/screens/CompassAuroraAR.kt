@@ -187,7 +187,7 @@ half4 main(float2 fragCoord) {
 }
 """
 
-private class RotSnapshot {
+internal class RotSnapshot {
     val r = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
     @Volatile var has = false
 }
@@ -225,7 +225,7 @@ private val DIRS = arrayOf("С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ
 private fun dirName(deg: Int): String = DIRS[((deg + 22) / 45) % 8]
 
 @Composable
-private fun rememberRotSnapshot(): RotSnapshot {
+internal fun rememberRotSnapshot(): RotSnapshot {
     val context = LocalContext.current
     val snap = remember { RotSnapshot() }
     DisposableEffect(context) {
@@ -247,7 +247,7 @@ private fun rememberRotSnapshot(): RotSnapshot {
 }
 
 /** Camera2-превью в TextureView: без CameraX и новых зависимостей. */
-private class CamController(
+internal class CamController(
     private val ctx: Context,
     private val tv: TextureView,
     private val onInfo: (tanShort: Float, contentAspect: Float) -> Unit,

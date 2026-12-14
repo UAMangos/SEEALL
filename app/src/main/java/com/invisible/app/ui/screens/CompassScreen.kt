@@ -92,7 +92,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/** Два режима: «Стрелка» рисуется в Canvas из потока CompassReading, «Аврора» — отдельная композиция. Любой неизвестный id (в том числе сохранённые раньше «magnet», «sky», «field») даёт [ARROW]. */
+/** Три режима: «Стрелка» рисуется в Canvas из потока CompassReading, «Аврора» и «Аврора 3D» — отдельные композиции. Любой неизвестный id (в том числе сохранённые раньше «magnet», «sky», «field») даёт [ARROW]. */
 private enum class CompassMode(val id: String, val title: String, val description: String) {
     ARROW(
         "arrow", "Стрелка",
@@ -101,10 +101,14 @@ private enum class CompassMode(val id: String, val title: String, val descriptio
     AURORA(
         "aurora", "Аврора",
         "Северное сияние над горизонтом строго на севере поверх камеры. Без доступа к камере — ночное небо."
+    ),
+    LANDSCAPE(
+        "landscape", "Аврора 3D",
+        "Горы слоями, озеро с отражением, ели и сияние; рельеф можно взять реальный. Сверху: Камера / Виртуальный пейзаж."
     );
 
     /** Режим со своей отрисовкой и датчиками: Canvas экрана для него ничего не рисует. */
-    val isLive: Boolean get() = this == AURORA
+    val isLive: Boolean get() = this == AURORA || this == LANDSCAPE
 
     companion object {
         fun fromId(id: String?): CompassMode = entries.firstOrNull { it.id == id } ?: ARROW
@@ -129,7 +133,7 @@ fun CompassScreen(
 
     val anomalyCallback by rememberUpdatedState(onMagneticAnomaly)
 
-    // true, пока выбран режим «Аврора»: у него своя вибрация, тики сторон света отключены
+    // true, пока выбран режим «Аврора» или «Аврора 3D»: у них своя вибрация, тики сторон света отключены
     val liveMode = remember { mutableStateOf(false) }
 
     val sensors = remember { CompassSensors(context) }
@@ -259,21 +263,25 @@ fun CompassScreen(
                 val m = mode ?: return@Canvas
                 if (!engine.ready) return@Canvas
                 val b = blend.value
-                // «Аврора» рисует сама: в готовом виде Canvas её не трогает
+                // «Аврора» и «Аврора 3D» рисуют сами: в готовом виде Canvas их не трогает
                 if (m.isLive && b >= 1f) return@Canvas
                 if (b < 1f) drawModeSwitch(gfx, engine, prevMode, m, b) else drawMode(gfx, engine, m, 1f)
                 drawNorthLock(gfx, engine)
                 drawCalibration(gfx, engine)
             }
 
-            // «Аврора»: появляется после схлопывания старого режима (вторая половина кроссфейда)
+            // «Аврора» / «Аврора 3D»: появляются после схлопывания старого режима (вторая половина кроссфейда)
             if (selected.isLive) {
                 Box(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = ((blend.value - 0.5f) / 0.5f).coerceIn(0f, 1f) }
                 ) {
-                    CompassAuroraAR(Modifier.fillMaxSize())
+                    if (selected == CompassMode.LANDSCAPE) {
+                        CompassAuroraLandscape(Modifier.fillMaxSize(), lastLocation)
+                    } else {
+                        CompassAuroraAR(Modifier.fillMaxSize())
+                    }
                 }
             }
             }
@@ -474,7 +482,7 @@ private fun DrawScope.drawGlyphRow(g: Gfx, n: Int, cx: Float, cy: Float, color: 
 private fun DrawScope.drawMode(g: Gfx, e: CompassEngine, mode: CompassMode, a: Float) {
     when (mode) {
         CompassMode.ARROW -> drawArrowMode(g, e, a)
-        CompassMode.AURORA -> Unit // рисуется отдельной композицией
+        CompassMode.AURORA, CompassMode.LANDSCAPE -> Unit // рисуются отдельными композициями
     }
 }
 
