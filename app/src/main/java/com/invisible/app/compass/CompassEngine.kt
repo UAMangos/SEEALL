@@ -21,18 +21,10 @@ private const val HAPTIC_GAP_MS = 250L
 /** Кулдаун коллбэка onMagneticAnomaly. */
 private const val ANOMALY_COOLDOWN_MS = 8000L
 
-/** Кулдаун одиночной волны «Магнита» (не меньше 0.8 с, чтобы не было стробоскопа) и её длительность. */
-private const val WAVE_COOLDOWN_MS = 1000L
-private const val WAVE_LIFE_S = 1.0f
-
-/** Сколько пик |B| держится на месте, прежде чем начать оползать. */
-private const val PEAK_HOLD_S = 1.5f
-
 private const val TWO_PI = 6.2831855f
 
-/** Частицы хвоста кометы (режим «Стрелка») и длительность метеора (режим «Сфера»). */
+/** Частицы хвоста кометы (режим «Стрелка»). */
 const val TAIL_N = 160
-private const val METEOR_S = 0.6f
 
 /** Входная анимация (раскрут стрелки, зажигание шкалы), вспышка на N/E/S/W, вспышка после калибровки. */
 private const val INTRO_S = 1.6f
@@ -49,8 +41,8 @@ private const val GNSS_MIN_SPEED_MPS = 1.5f
 private const val GNSS_MAX_AGE_MS = 5000L
 
 /**
- * Вся математика Compass: один раз за кадр читает [CompassReading] и считает состояния двух режимов
- * («Стрелка» и «Магнит»). Фильтры углов работают только через (sin, cos) и atan2, шаг по dt:
+ * Вся математика Compass: один раз за кадр читает [CompassReading] и считает состояние режима «Стрелка»
+ * (режим «Аврора» работает от своих датчиков), а также следит за |B| для onMagneticAnomaly. Фильтры углов работают только через (sin, cos) и atan2, шаг по dt:
  * k = 1 - exp(-dt / tau), поэтому поведение не зависит от частоты кадров (LTPO 24–120 Гц).
  * Для отрисовки наружу торчат обычные поля; единственное snapshot-состояние — [frame].
  */
@@ -73,7 +65,7 @@ class CompassEngine(private val reading: CompassReading) {
     var ready = false
     var isTrue = false
 
-    /** Курс с вязкостью tau 0.12 с: циферблат «Магнита», хаптик N/E/S/W, метка GNSS. */
+    /** Курс с вязкостью tau 0.12 с: хаптик N/E/S/W, «север защёлкнулся», метка GNSS. */
     var headingDeg = 0f
 
     /** Курс с лёгким сглаживанием (tau 0.06 с): вход пружины стрелки. */
@@ -126,42 +118,10 @@ class CompassEngine(private val reading: CompassReading) {
     /** 1 в момент «защёлки» севера, падает до 0 за [NORTH_BURST_S]. */
     var northBurst01 = 0f
 
-    /** Фаза бусин на силовых линиях «Магнита», 0..1, скорость зависит от |B| и помехи. */
-    var beadPhase = 0f
-
-    // ---------- выход для отрисовки: магнитное поле ----------
-    /** true, когда пришло первое измерение магнитометра. */
-    var fieldReady = false
-
-    /** |B| и компоненты, мкТл, сглаженные (tau 0.25 с). */
-    var fieldUt = 0f
-    var bxF = 0f
-    var byF = 0f
-    var bzF = 0f
-
-    /**
-     * Направление горизонтального вектора (Bx, By) в экранных осях (Y вниз), единичный вектор.
-     * Если горизонтальная составляющая почти нулевая, держится последнее уверенное значение.
-     */
-    var fieldDx = 1f
-    var fieldDy = 0f
-
-    /** Доля вертикальной составляющей |Bz| / |B| в [0, 1]: глубина (толщина и контраст линий). */
-    var depth01 = 0f
-
-    /** Отклонение |B| от земной нормы 25–65 мкТл, [0, 1]. */
-    var anomaly01 = 0f
-
-    /** Одиночная волна от центра: 1 в момент скачка, линейно падает до 0 за [WAVE_LIFE_S]. */
-    var wave01 = 0f
-
-    /** Пик |B|: держится [PEAK_HOLD_S], затем плавно оползает к текущему значению. */
-    var peakUt = 0f
-
-    /** Фаза течения линий, радианы. */
-    var wavePhase = 0f
-
     // ---------- выход для отрисовки: Солнечная система («Стрелка») ----------
+    /** Общая фаза покачивания и «дыхания» (орбиты, Солнце), радианы. */
+    var orbitPhase = 0f
+
     /** Курс каждой планеты (N, E, S, W), °: пружины с разной частотой, поэтому планеты раскачиваются как маятники. */
     val planetAng = FloatArray(4)
 
@@ -171,30 +131,6 @@ class CompassEngine(private val reading: CompassReading) {
     val tailAge = FloatArray(TAIL_N)
     val tailLife = FloatArray(TAIL_N)
 
-    // ---------- выход для отрисовки: «Небесная сфера» ----------
-    /** Выставляется снаружи: 1 — выбран режим «Сфера», 0 — любой другой. */
-    var skyTarget = 0f
-
-    /** Плавно 0..1: 0 — плоский циферблат, 1 — объёмная звёздная сфера. */
-    var skyMix = 0f
-
-    /** Суточное вращение неба вокруг Полярной звезды, радианы. */
-    var skyRot = 0f
-
-    /** Широта для высоты Полярной звезды; без координат остаётся 50°. */
-    var latDeg = 50f
-
-    /** Общие фазы: покачивание и «дыхание» (орбиты, Солнце, Полярная звезда) и мерцание звёзд, радианы. */
-    var orbitPhase = 0f
-    var twPhase = 0f
-
-    /** Метеор: прогресс 0..1 (−1 — нет), старт и смещение в долях радиуса циферблата. */
-    var mt01 = -1f
-    var mtX = 0f
-    var mtY = 0f
-    var mtDx = 0f
-    var mtDy = 0f
-
     // ---------- внутреннее ----------
     private val planetVel = FloatArray(4)
     private var planetInit = false
@@ -202,8 +138,6 @@ class CompassEngine(private val reading: CompassReading) {
     private val tailVy = FloatArray(TAIL_N)
     private var tailHead = 0
     private var tailAcc = 0f
-    private var mtAge = 0f
-    private var mtWait = 2.5f
     private var rng = 0x2545F491
 
     private var headS = 0f
@@ -220,16 +154,16 @@ class CompassEngine(private val reading: CompassReading) {
     private var nowMs = 0L
     private var lastHapticMs = -1_000_000L
     private var lastAnomalyMs = -1_000_000L
-    private var lastWaveMs = -1_000_000L
 
     private val cardArmed = BooleanArray(4)
 
+    // |B| нужен только для onMagneticAnomaly
     private var fieldInit = false
+    private var fieldUt = 0f
     private var fieldFast = 0f
     private var fieldSlow = 0f
     private var spikeArmed = true
     private var outOfNorm = false
-    private var peakHoldT = 0f
 
     private var levelInit = false
 
@@ -240,7 +174,6 @@ class CompassEngine(private val reading: CompassReading) {
             return
         }
         val alt = if (loc.altitudeM.isFinite()) loc.altitudeM.toFloat() else 0f
-        latDeg = loc.latitude.coerceIn(-85.0, 85.0).toFloat()
         declination = GeomagneticField(
             loc.latitude.coerceIn(-90.0, 90.0).toFloat(),
             loc.longitude.coerceIn(-180.0, 180.0).toFloat(),
@@ -281,7 +214,7 @@ class CompassEngine(private val reading: CompassReading) {
         stepFx(dt)
         stepPlanets(dt)
         stepTail(dt)
-        stepSky(dt)
+        stepOrbit(dt)
 
         frame = frame + 1
     }
@@ -379,36 +312,17 @@ class CompassEngine(private val reading: CompassReading) {
         levelZ += (r.levelZ - levelZ) * kk
     }
 
-    /** Направление (Bx, By) на экране и глубина по |Bz|: считается из уже сглаженных компонент. */
-    private fun updateFieldDerived() {
-        val bxy = hypot(bxF, byF)
-        if (bxy > 1.5f) {
-            fieldDx = bxF / bxy
-            fieldDy = -byF / bxy
-        }
-        depth01 = (abs(bzF) / maxOf(fieldUt, 1f)).coerceIn(0f, 1f)
-    }
-
+    /** Следит за |B|: скачок и выход за земную норму вызывают onMagneticAnomaly (кулдаун 8 с). */
     private fun stepField(dt: Float, r: CompassReading) {
         if (!r.hasField) return
         val b = r.fieldUt
         if (!fieldInit) {
             fieldInit = true
-            fieldReady = true
             fieldUt = b; fieldFast = b; fieldSlow = b
-            bxF = r.bxUt; byF = r.byUt; bzF = r.bzUt
-            peakUt = b
-            peakHoldT = PEAK_HOLD_S
-            updateFieldDerived()
             return
         }
 
-        val kHold = k(dt, 0.25f)
-        fieldUt += (b - fieldUt) * kHold
-        bxF += (r.bxUt - bxF) * kHold
-        byF += (r.byUt - byF) * kHold
-        bzF += (r.bzUt - bzF) * kHold
-        updateFieldDerived()
+        fieldUt += (b - fieldUt) * k(dt, 0.25f)
 
         // резкий скачок |B|: быстрая средняя против медленной (разность пропорциональна d|B|/dt)
         fieldFast += (b - fieldFast) * k(dt, 0.05f)
@@ -416,42 +330,18 @@ class CompassEngine(private val reading: CompassReading) {
         val jump = abs(fieldFast - fieldSlow)
         if (spikeArmed && jump > 10f) {
             spikeArmed = false
-            // одиночная волна: не чаще раза в WAVE_COOLDOWN_MS
-            if (nowMs - lastWaveMs >= WAVE_COOLDOWN_MS) {
-                lastWaveMs = nowMs
-                wave01 = 1f
-            }
             fireAnomaly(fieldFast)
         } else if (!spikeArmed && jump < 4f) {
             spikeArmed = true
         }
-        if (wave01 > 0f) wave01 = (wave01 - dt / WAVE_LIFE_S).coerceAtLeast(0f)
 
-        // пик |B|: новый максимум держится PEAK_HOLD_S, потом плавно оползает к текущему значению
-        if (fieldFast >= peakUt) {
-            peakUt = fieldFast
-            peakHoldT = PEAK_HOLD_S
-        } else if (peakHoldT > 0f) {
-            peakHoldT -= dt
-        } else {
-            peakUt += (fieldFast - peakUt) * k(dt, 0.5f)
-        }
-
-        // выход |B| за пределы земной нормы (с гистерезисом): только для onMagneticAnomaly
+        // выход |B| за пределы земной нормы (с гистерезисом)
         if (!outOfNorm && (fieldUt < 20f || fieldUt > 75f)) {
             outOfNorm = true
             fireAnomaly(fieldUt)
         } else if (outOfNorm && fieldUt in 24f..66f) {
             outOfNorm = false
         }
-
-        // отклонение от нормы 25–65 мкТл (центр 45, полуширина 20)
-        val d = abs(fieldUt - 45f) / 20f
-        val target = ((d - 0.9f) / 2.1f).coerceIn(0f, 1f)
-        anomaly01 += (target - anomaly01) * k(dt, 0.3f)
-
-        wavePhase += dt * (0.8f + 3f * anomaly01)
-        if (wavePhase > TWO_PI) wavePhase -= TWO_PI
     }
 
     /** Таймеры анимаций: вход, вспышка на сторонах света, калибровка. Только числа, аллокаций нет. */
@@ -500,10 +390,6 @@ class CompassEngine(private val reading: CompassReading) {
         }
         northLock01 += ((if (lockIdx >= 0) 1f else 0f) - northLock01) * k(dt, 0.12f)
         if (northBurst01 > 0f) northBurst01 = (northBurst01 - dt / NORTH_BURST_S).coerceAtLeast(0f)
-
-        // бусины: быстрее при сильном поле и при помехе
-        beadPhase += dt * (0.10f + 0.45f * (fieldUt / 70f).coerceIn(0f, 1.4f) + 0.5f * anomaly01)
-        if (beadPhase >= 1f) beadPhase -= 1f
     }
 
     private fun rnd(): Float {
@@ -578,43 +464,10 @@ class CompassEngine(private val reading: CompassReading) {
         if (tailAcc >= 1f) tailAcc = 0f
     }
 
-    /** «Небесная сфера»: плавный переход циферблат ↔ сфера, вращение неба, мерцание, редкий метеор. */
-    private fun stepSky(dt: Float) {
-        skyMix += (skyTarget - skyMix) * k(dt, 0.35f)
-        if (abs(skyTarget - skyMix) < 0.003f) skyMix = skyTarget
-
+    /** Общая фаза покачивания планет и «дыхания» Солнца. */
+    private fun stepOrbit(dt: Float) {
         orbitPhase += dt * 0.9f
         if (orbitPhase > TWO_PI) orbitPhase -= TWO_PI
-        twPhase += dt * (1.3f + 3.5f * anomaly01)
-        if (twPhase > TWO_PI) twPhase -= TWO_PI
-        skyRot += dt * 0.10f
-        if (skyRot > TWO_PI) skyRot -= TWO_PI
-
-        if (skyMix > 0.5f) {
-            if (mt01 < 0f) {
-                mtWait -= dt
-                if (mtWait <= 0f) {
-                    val a1 = rnd() * TWO_PI
-                    val rr = rnd() * 0.35f
-                    mtX = cos(a1) * rr
-                    mtY = sin(a1) * rr
-                    val a2 = rnd() * TWO_PI
-                    mtDx = cos(a2) * 0.55f
-                    mtDy = sin(a2) * 0.55f
-                    mtAge = 0f
-                    mt01 = 0f
-                }
-            } else {
-                mtAge += dt
-                mt01 = mtAge / METEOR_S
-                if (mt01 >= 1f) {
-                    mt01 = -1f
-                    mtWait = 3f + 5f * rnd()
-                }
-            }
-        } else {
-            mt01 = -1f
-        }
     }
 
     private fun stepGnss() {

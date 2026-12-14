@@ -46,7 +46,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -88,37 +87,24 @@ import com.invisible.app.ui.theme.TextSecondary
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/** Пять режимов: три рисуются в Canvas из потока CompassReading, «Поле» и «Аврора» — отдельные композиции. Любой неизвестный id (в том числе старый) даёт [ARROW]. */
+/** Два режима: «Стрелка» рисуется в Canvas из потока CompassReading, «Аврора» — отдельная композиция. Любой неизвестный id (в том числе сохранённые раньше «magnet», «sky», «field») даёт [ARROW]. */
 private enum class CompassMode(val id: String, val title: String, val description: String) {
     ARROW(
         "arrow", "Стрелка",
         "Планеты N, E, S, W качаются на орбите, а стрелка-комета тянет хвост из частиц. Пузырёк — наклон."
-    ),
-    MAGNET(
-        "magnet", "Магнит",
-        "Силовые линии с бегущими бусинами: при помехе гнутся к (Bx, By), бусины сгущаются и искрят."
-    ),
-    SKY(
-        "sky", "Сфера",
-        "Небесная сфера со звёздами и созвездиями поворачивается и наклоняется. Полярная звезда — на севере."
-    ),
-    FIELD(
-        "field", "Поле",
-        "Железные опилки по линиям реального поля, шип капли — на север. Поднесите магнит: опилки закрутятся."
     ),
     AURORA(
         "aurora", "Аврора",
         "Северное сияние над горизонтом строго на севере поверх камеры. Без доступа к камере — ночное небо."
     );
 
-    /** Режимы со своей отрисовкой и датчиками: Canvas экрана для них ничего не рисует. */
-    val isLive: Boolean get() = this == FIELD || this == AURORA
+    /** Режим со своей отрисовкой и датчиками: Canvas экрана для него ничего не рисует. */
+    val isLive: Boolean get() = this == AURORA
 
     companion object {
         fun fromId(id: String?): CompassMode = entries.firstOrNull { it.id == id } ?: ARROW
@@ -143,7 +129,7 @@ fun CompassScreen(
 
     val anomalyCallback by rememberUpdatedState(onMagneticAnomaly)
 
-    // true, пока выбран режим «Поле» или «Аврора»: у них своя вибрация, тики сторон света отключены
+    // true, пока выбран режим «Аврора»: у него своя вибрация, тики сторон света отключены
     val liveMode = remember { mutableStateOf(false) }
 
     val sensors = remember { CompassSensors(context) }
@@ -168,7 +154,6 @@ fun CompassScreen(
         mode = saved
         prevMode = saved
         liveMode.value = saved.isLive
-        engine.skyTarget = if (saved == CompassMode.SKY) 1f else 0f
     }
 
     LaunchedEffect(lastLocation) { engine.setLocation(lastLocation) }
@@ -222,7 +207,6 @@ fun CompassScreen(
         prevMode = current
         mode = m
         liveMode.value = m.isLive
-        engine.skyTarget = if (m == CompassMode.SKY) 1f else 0f
         scope.launch {
             blend.snapTo(0f)
             blend.animateTo(1f, tween(650, easing = LinearEasing))
@@ -263,7 +247,7 @@ fun CompassScreen(
                 )
             }
 
-            // единственный Canvas: оба режима рисуются в нём, переключение — перекрёстное затухание 250 мс
+            // единственный Canvas: «Стрелка» рисуется в нём, переключение — перекрёстное затухание
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -275,25 +259,21 @@ fun CompassScreen(
                 val m = mode ?: return@Canvas
                 if (!engine.ready) return@Canvas
                 val b = blend.value
-                // «Поле» и «Аврора» рисуют сами: в готовом виде Canvas их не трогает
+                // «Аврора» рисует сама: в готовом виде Canvas её не трогает
                 if (m.isLive && b >= 1f) return@Canvas
                 if (b < 1f) drawModeSwitch(gfx, engine, prevMode, m, b) else drawMode(gfx, engine, m, 1f)
                 drawNorthLock(gfx, engine)
                 drawCalibration(gfx, engine)
             }
 
-            // «Поле» и «Аврора»: появляются после схлопывания старого режима (вторая половина кроссфейда)
+            // «Аврора»: появляется после схлопывания старого режима (вторая половина кроссфейда)
             if (selected.isLive) {
                 Box(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = ((blend.value - 0.5f) / 0.5f).coerceIn(0f, 1f) }
                 ) {
-                    if (selected == CompassMode.FIELD) {
-                        CompassMagneticField(Modifier.fillMaxSize())
-                    } else {
-                        CompassAuroraAR(Modifier.fillMaxSize())
-                    }
+                    CompassAuroraAR(Modifier.fillMaxSize())
                 }
             }
             }
@@ -301,12 +281,6 @@ fun CompassScreen(
             if (!sensors.hasRotationSensor) {
                 Text(
                     text = "Датчик ориентации недоступен на этом устройстве",
-                    style = BodyStyle.copy(color = Accent, fontSize = 12.sp),
-                    modifier = Modifier.padding(bottom = 6.dp)
-                )
-            } else if (selected == CompassMode.MAGNET && !sensors.hasMagnetometer) {
-                Text(
-                    text = "Магнитометр недоступен на этом устройстве",
                     style = BodyStyle.copy(color = Accent, fontSize = 12.sp),
                     modifier = Modifier.padding(bottom = 6.dp)
                 )
@@ -328,7 +302,7 @@ fun CompassScreen(
     }
 }
 
-/** Компактный переключатель из пяти режимов: короткие подписи в одну строку, сегменты равной ширины. */
+/** Компактный переключатель режимов: короткие подписи в одну строку, сегменты равной ширины. */
 @Composable
 private fun ModeSwitch(selected: CompassMode, onSelect: (CompassMode) -> Unit) {
     val shape = RoundedCornerShape(12.dp)
@@ -386,17 +360,8 @@ private const val GLYPHS = "0123456789°+−."
 private const val G_DEG = 10
 private const val G_DOT = 13
 
-/** Мелкие глифы для компонент Bx / By / Bz: «0123456789+−.». */
-private const val S_GLYPHS = "0123456789+−."
-private const val S_PLUS = 10
-private const val S_MINUS = 11
-private const val S_DOT = 12
-
 private const val TWO_PI_F = 6.2831855f
 private const val RAD_TO_DEG = 57.29578f
-
-/** Бусин на каждой силовой линии «Магнита». */
-private const val BEADS_PER_LINE = 3
 
 /** Число сегментов шлейфа стрелки. */
 private const val TRAIL_SEGS = 6
@@ -412,67 +377,11 @@ private val PLANET_COLORS = arrayOf(Accent, Cyan, PlanetMagenta, PlanetGreen)
 private val PLANET_R = floatArrayOf(11f, 8.5f, 9.5f, 8f)
 private val LOCK_COLORS = arrayOf(Accent, Cyan, PlanetMagenta, PlanetGreen)
 
-// ---- Небесная сфера ----
-private val SkyDeep = Color(0xFF0A1636)
-
-/** Звёзд созвездий (индексы 0..25) и фоновых звёзд; всего SKY_STARS. */
-private const val SKY_CONST = 26
-private const val SKY_STARS = 126
-
-/**
- * Звёзды созвездий: прямое восхождение (часы), склонение (°), яркость 0..1.
- * 0 Полярная; 1–6 Малая Медведица; 7–13 Большая Медведица; 14–18 Кассиопея; 19–25 Орион.
- */
-private val CONST_STARS = floatArrayOf(
-    2.53f, 89.26f, 1.00f,
-    17.54f, 86.59f, 0.55f,
-    16.77f, 82.04f, 0.55f,
-    15.73f, 77.79f, 0.55f,
-    16.29f, 75.76f, 0.50f,
-    15.35f, 71.83f, 0.60f,
-    14.84f, 74.16f, 0.80f,
-    11.06f, 61.75f, 0.80f,
-    11.03f, 56.38f, 0.75f,
-    11.90f, 53.69f, 0.70f,
-    12.26f, 57.03f, 0.60f,
-    12.90f, 55.96f, 0.85f,
-    13.40f, 54.93f, 0.75f,
-    13.79f, 49.31f, 0.75f,
-    0.15f, 59.15f, 0.75f,
-    0.68f, 56.54f, 0.75f,
-    0.95f, 60.72f, 0.80f,
-    1.43f, 60.24f, 0.70f,
-    1.91f, 63.67f, 0.60f,
-    5.92f, 7.41f, 0.90f,
-    5.42f, 6.35f, 0.80f,
-    5.53f, -0.30f, 0.70f,
-    5.60f, -1.20f, 0.85f,
-    5.68f, -1.94f, 0.75f,
-    5.80f, -9.67f, 0.70f,
-    5.24f, -8.20f, 0.95f
-)
-
-/** Линии созвездий: пары индексов звёзд. */
-private val CONST_LINES = intArrayOf(
-    0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 3,
-    7, 8, 8, 9, 9, 10, 10, 7, 10, 11, 11, 12, 12, 13,
-    14, 15, 15, 16, 16, 17, 17, 18,
-    19, 23, 20, 21, 21, 22, 22, 23, 23, 24, 21, 25, 19, 20
-)
-
-private val CARD_EX = floatArrayOf(0f, 1f, 0f, -1f)
-private val CARD_NY = floatArrayOf(1f, 0f, -1f, 0f)
-
 /**
  * Анимация калибровки включается, когда точность магнитометра не выше этого уровня.
  * LOW = только плохая точность; SENSOR_STATUS_ACCURACY_MEDIUM покажет её заметно чаще.
  */
 private const val CALIB_SHOW_UP_TO = SensorManager.SENSOR_STATUS_ACCURACY_LOW
-
-/** Силовые линии «Магнита»: 6–8 кривых, FIELD_SEGS сегментов каждая. */
-private const val FIELD_LINES = 7
-private const val FIELD_SEGS = 36
-private const val FIELD_STROKES = 6
 
 private val RUMBS = arrayOf(
     "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
@@ -485,96 +394,19 @@ private class Gfx(d: Density, tm: TextMeasurer) {
     val path = Path()
     val path2 = Path()
     val buf = IntArray(8)
-    val buf2 = IntArray(8)
 
     val sin5 = FloatArray(72) { sin(it * 5f * DEG2RAD) }
     val cos5 = FloatArray(72) { cos(it * 5f * DEG2RAD) }
-
-    // рабочие массивы силовых линий и окно изгиба cos² (1 в центре, 0 на концах)
-    val fx = FloatArray(FIELD_SEGS + 1)
-    val fy = FloatArray(FIELD_SEGS + 1)
-    val bell = FloatArray(FIELD_SEGS + 1) {
-        val uu = -1f + 2f * it / FIELD_SEGS
-        val c = cos(uu * 1.5707964f)
-        c * c
-    }
 
     val thin = Stroke(1.2f * u)
     val glow = Stroke(7f * u)
     val ring = Stroke(2f * u)
 
-    /** Широкий мягкий контур для неонового свечения стрелки и силовых линий. */
+    /** Широкий мягкий контур для неонового свечения стрелки. */
     val glowWide = Stroke(10f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
     /** Ободок шлейфа стрелки. */
     val trail = Stroke(3f * u, cap = StrokeCap.Round)
-
-    /** Точки силовых линий текущего кадра: по них бегут бусины. */
-    val lx = FloatArray(FIELD_LINES * (FIELD_SEGS + 1))
-    val ly = FloatArray(FIELD_LINES * (FIELD_SEGS + 1))
-
-    /** Толщина линий поля по глубине Bz: от 0.9 до 2.5 dp, заранее создана. */
-    val fieldStrokes: Array<Stroke> = Array(FIELD_STROKES) {
-        Stroke((0.9f + it * 0.32f) * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    }
-
-    // ---- «Небесная сфера»: всё создаётся один раз ----
-    val skyCosRa = FloatArray(SKY_STARS)
-    val skySinRa = FloatArray(SKY_STARS)
-    val skyCosDec = FloatArray(SKY_STARS)
-    val skySinDec = FloatArray(SKY_STARS)
-    val skyMag = FloatArray(SKY_STARS)
-    val skyTw = FloatArray(SKY_STARS)
-    val skyX = FloatArray(SKY_STARS)
-    val skyY = FloatArray(SKY_STARS)
-    val skyZ = FloatArray(SKY_STARS)
-
-    /** Результат последнего [project]: x вправо, y вверх, z к зрителю (−1..1). */
-    var pX = 0f
-    var pY = 0f
-    var pZ = 0f
-
-    init {
-        var seed = 1234567
-        for (i in 0 until SKY_STARS) {
-            val ra: Float
-            val dec: Float
-            if (i < SKY_CONST) {
-                ra = CONST_STARS[i * 3] * 15f * DEG2RAD
-                dec = CONST_STARS[i * 3 + 1] * DEG2RAD
-                skyMag[i] = CONST_STARS[i * 3 + 2]
-            } else {
-                seed = seed * 1103515245 + 12345
-                val r1 = ((seed ushr 8) and 0xFFFF) / 65535f
-                seed = seed * 1103515245 + 12345
-                val r2 = ((seed ushr 8) and 0xFFFF) / 65535f
-                seed = seed * 1103515245 + 12345
-                val r3 = ((seed ushr 8) and 0xFFFF) / 65535f
-                ra = r1 * TWO_PI_F
-                dec = asin(r2 * 2f - 1f)
-                skyMag[i] = 0.14f + 0.36f * r3 * r3
-            }
-            skyCosRa[i] = cos(ra)
-            skySinRa[i] = sin(ra)
-            skyCosDec[i] = cos(dec)
-            skySinDec[i] = sin(dec)
-            skyTw[i] = (i * 2.399963f) % TWO_PI_F
-        }
-    }
-
-    /**
-     * Вектор в осях горизонта (восток, север, зенит) → экран: поворот на курс, наклон телефона
-     * вокруг горизонтальной оси (cp, sp) и крен (ct, st). Без аллокаций, результат в pX, pY, pZ.
-     */
-    fun project(ex: Float, ny: Float, up: Float, cH: Float, sH: Float, cp: Float, sp: Float, ct: Float, st: Float) {
-        val e1 = ex * cH - ny * sH
-        val n1 = ny * cH + ex * sH
-        val y2 = n1 * cp + up * sp
-        val z2 = up * cp - n1 * sp
-        pX = e1 * ct + z2 * st
-        pY = y2
-        pZ = z2 * ct - e1 * st
-    }
 
     private val bigStyle = TextStyle(
         color = Color.White, fontSize = 46.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"
@@ -583,15 +415,9 @@ private class Gfx(d: Density, tm: TextMeasurer) {
     private val numStyle = TextStyle(color = Color.White, fontSize = 11.sp, fontFeatureSettings = "tnum")
     private val rumbStyle = TextStyle(color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
     private val smallStyle = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-    private val compStyle = TextStyle(
-        color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"
-    )
 
     val glyphs: Array<TextLayoutResult> = Array(GLYPHS.length) { tm.measure(GLYPHS[it].toString(), bigStyle) }
     val cell: Float = (0..9).maxOf { glyphs[it].size.width }.toFloat()
-
-    val sGlyphs: Array<TextLayoutResult> = Array(S_GLYPHS.length) { tm.measure(S_GLYPHS[it].toString(), compStyle) }
-    val sCell: Float = (0..9).maxOf { sGlyphs[it].size.width }.toFloat()
 
     val cardLetters: Array<TextLayoutResult> = Array(4) { tm.measure("NESW"[it].toString(), cardStyle) }
     val numLabels: Array<TextLayoutResult> = Array(12) { tm.measure((it * 30).toString(), numStyle) }
@@ -599,10 +425,6 @@ private class Gfx(d: Density, tm: TextMeasurer) {
 
     val lblMag = tm.measure("МАГН.", smallStyle)
     val lblTrue = tm.measure("ИСТ.", smallStyle)
-    val unitUt = tm.measure("мкТл", smallStyle)
-    val lblBx = tm.measure("Bx", smallStyle)
-    val lblBy = tm.measure("By", smallStyle)
-    val lblBz = tm.measure("Bz", smallStyle)
     val lblCalib = tm.measure("Покачайте телефон «восьмёркой»", smallStyle)
 
     fun advance(gi: Int): Float = if (gi <= 9) cell else glyphs[gi].size.width.toFloat()
@@ -610,14 +432,6 @@ private class Gfx(d: Density, tm: TextMeasurer) {
     fun rowWidth(n: Int): Float {
         var t = 0f
         for (i in 0 until n) t += advance(buf[i])
-        return t
-    }
-
-    fun sAdvance(gi: Int): Float = if (gi <= 9) sCell else sGlyphs[gi].size.width.toFloat()
-
-    fun sRowWidth(n: Int): Float {
-        var t = 0f
-        for (i in 0 until n) t += sAdvance(buf2[i])
         return t
     }
 
@@ -629,33 +443,6 @@ private class Gfx(d: Density, tm: TextMeasurer) {
         buf[2] = v % 10
         buf[3] = G_DEG
         return 4
-    }
-
-    /** |B| с одним знаком после запятой, например «48.3». */
-    fun putField(ut: Float): Int {
-        val v = (ut * 10f + 0.5f).toInt().coerceIn(0, 9999)
-        val ip = v / 10
-        var n = 0
-        if (ip >= 100) buf[n++] = ip / 100
-        if (ip >= 10) buf[n++] = (ip / 10) % 10
-        buf[n++] = ip % 10
-        buf[n++] = G_DOT
-        buf[n++] = v % 10
-        return n
-    }
-
-    /** Компонента со знаком и одним знаком после запятой, например «−41.0». Пишет в [buf2]. */
-    fun putComponent(v: Float): Int {
-        val t = (abs(v) * 10f + 0.5f).toInt().coerceAtMost(9999)
-        val ip = t / 10
-        var n = 0
-        buf2[n++] = if (v < 0f && t != 0) S_MINUS else S_PLUS
-        if (ip >= 100) buf2[n++] = ip / 100
-        if (ip >= 10) buf2[n++] = (ip / 10) % 10
-        buf2[n++] = ip % 10
-        buf2[n++] = S_DOT
-        buf2[n++] = t % 10
-        return n
     }
 }
 
@@ -687,9 +474,7 @@ private fun DrawScope.drawGlyphRow(g: Gfx, n: Int, cx: Float, cy: Float, color: 
 private fun DrawScope.drawMode(g: Gfx, e: CompassEngine, mode: CompassMode, a: Float) {
     when (mode) {
         CompassMode.ARROW -> drawArrowMode(g, e, a)
-        CompassMode.MAGNET -> drawMagnetMode(g, e, a)
-        CompassMode.SKY -> drawSkyMode(g, e, a)
-        CompassMode.FIELD, CompassMode.AURORA -> Unit // рисуются отдельными композициями
+        CompassMode.AURORA -> Unit // рисуется отдельной композицией
     }
 }
 
@@ -859,7 +644,7 @@ private fun DrawScope.drawLevelDot(e: CompassEngine, cx: Float, cy: Float, r: Fl
     drawCircle(Cyan.al(0.95f * a * k), br, Offset(cx + bu * range, cy + bv * range))
 }
 
-// ---------- 1. Стрелка: Солнечная система ----------
+// ---------- Стрелка: Солнечная система ----------
 private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     val u = g.u
     val w = size.width
@@ -966,248 +751,10 @@ private fun DrawScope.drawGlare(g: Gfx, e: CompassEngine, cx: Float, cy: Float, 
     )
 }
 
-// ---------- 2. Магнит ----------
-private fun DrawScope.drawMagnetMode(g: Gfx, e: CompassEngine, a: Float) {
-    val u = g.u
-    val w = size.width
-    val h = size.height
-    val cx = w / 2f
-    val cy = h * 0.40f
-    val r = minOf(w * 0.44f, h * 0.36f)
-    val k = e.anomaly01
-    val tint = lerp(Cyan, Accent, k)
-
-    // шкала на втором плане: тот же круг, что у «Стрелки», но приглушён
-    drawDial(g, cx, cy, r, e.headingDeg, a * 0.32f, tint, e.intro01)
-    drawGnssMarker(g, e, cx, cy, r, a * 0.5f)
-    drawVisor(g, cx, cy - r + 1f * u, a * 0.5f)
-
-    // нет измерений магнитометра: показываем только шкалу, чтобы не рисовать фальшивые 0.0 мкТл
-    if (!e.fieldReady) return
-
-    drawFieldLines(g, e, a, cx, cy, r, w)
-
-    // одиночная волна от центра при резком скачке |B|
-    val wv = e.wave01
-    if (wv > 0.02f) {
-        val rad = r * (0.10f + 1.02f * (1f - wv * wv))
-        drawCircle(Accent.al(wv * wv * 0.9f * a), rad, Offset(cx, cy), style = g.ring)
-    }
-
-    drawMagnetCore(g, e, cx, cy, r, a, k, tint)
-
-    val room = h - (cy + r)
-    val yMain = cy + r + room * 0.28f
-    val yComp = cy + r + room * 0.58f
-    val yGauge = cy + r + room * 0.84f
-
-    // |B| в мкТл
-    val n = g.putField(e.fieldUt)
-    val rowW = g.rowWidth(n)
-    val unitW = g.unitUt.size.width.toFloat()
-    val gap = 8f * u
-    val left = cx - (rowW + gap + unitW) / 2f
-    drawGlyphRowAt(g, n, left, yMain, lerp(Color.White, Accent, k).al(0.95f * a))
-    drawCentered(g.unitUt, left + rowW + gap + unitW / 2f, yMain + 6f * u, Color.White.al(0.65f * a))
-
-    // компоненты поля, мкТл
-    val step = w * 0.31f
-    drawComponent(g, g.lblBx, e.bxF, cx - step, yComp, a)
-    drawComponent(g, g.lblBy, e.byF, cx, yComp, a)
-    drawComponent(g, g.lblBz, e.bzF, cx + step, yComp, a)
-
-    drawGauge(g, e, a, cx, yGauge, w * 0.70f, tint)
-}
-
-private fun DrawScope.drawComponent(g: Gfx, label: TextLayoutResult, v: Float, cx: Float, cy: Float, a: Float) {
-    val n = g.putComponent(v)
-    val gap = 4f * g.u
-    val lw = label.size.width.toFloat()
-    val left = cx - (lw + gap + g.sRowWidth(n)) / 2f
-    drawText(
-        label,
-        color = Color.White.al(0.55f * a),
-        topLeft = Offset(left, cy - label.size.height / 2f)
-    )
-    var x = left + lw + gap
-    val color = Color.White.al(0.9f * a)
-    for (i in 0 until n) {
-        val gi = g.buf2[i]
-        val lr = g.sGlyphs[gi]
-        val adv = g.sAdvance(gi)
-        drawText(
-            lr,
-            color = color,
-            topLeft = Offset(x + (adv - lr.size.width) / 2f, cy - lr.size.height / 2f)
-        )
-        x += adv
-    }
-}
-
-private fun gaugeX(left: Float, width: Float, ut: Float): Float = left + width * (ut / 100f).coerceIn(0f, 1f)
-
-/**
- * Шкала |B| 0–100 мкТл: полоса земной нормы 25–65, заливка до текущего значения
- * и метка пика, которая держится ~1.5 с и потом плавно оползает к значению.
- */
-private fun DrawScope.drawGauge(g: Gfx, e: CompassEngine, a: Float, cx: Float, cy: Float, width: Float, tint: Color) {
-    val u = g.u
-    val left = cx - width / 2f
-    val sw = 6f * u
-
-    drawLine(Cyan.al(0.18f * a), Offset(left, cy), Offset(left + width, cy), sw, StrokeCap.Round)
-    drawLine(
-        Cyan.al(0.38f * a),
-        Offset(gaugeX(left, width, 25f), cy), Offset(gaugeX(left, width, 65f), cy), sw
-    )
-    if (e.fieldUt > 0.5f) {
-        drawLine(tint.al(0.9f * a), Offset(left, cy), Offset(gaugeX(left, width, e.fieldUt), cy), sw, StrokeCap.Round)
-    }
-    val px = gaugeX(left, width, e.peakUt)
-    drawLine(Color.White.al(0.9f * a), Offset(px, cy - 8f * u), Offset(px, cy + 8f * u), 2f * u)
-}
-
-/**
- * Силовые линии «Магнита». Курс линий — слева направо. В земной норме они текут спокойно;
- * чем сильнее отклонение |B| от нормы, тем сильнее линии гнутся в сторону горизонтального вектора (Bx, By),
- * сгущаются, а волна на них становится выше и короче. Вертикальная составляющая Bz задаёт глубину:
- * толщину и контраст. Весь рабочий буфер лежит в [Gfx], аллокаций в кадре нет.
- */
-private fun DrawScope.drawFieldLines(g: Gfx, e: CompassEngine, a: Float, cx: Float, cy: Float, r: Float, w: Float) {
-    val u = g.u
-    val k = e.anomaly01
-    val depth = e.depth01
-    val mid = (FIELD_LINES - 1) / 2f
-
-    val ds = w * 1.3f / FIELD_SEGS
-    val spacing = r * 1.7f / (FIELD_LINES - 1) * (1f - 0.35f * k)
-    val waveK = 6.2831855f / (w * 0.5f / (1f + 0.9f * k))
-    val amp = r * (0.05f + 0.22f * k)
-
-    // sin(угол вектора к оси потока) = fieldDy: поворот к вектору, непрерывный при любом направлении
-    val bend = (0.08f + 0.82f * k) * e.fieldDy
-
-    val sIdx = (depth * (FIELD_STROKES - 1) + 0.5f).toInt().coerceIn(0, FIELD_STROKES - 1)
-    val stroke = g.fieldStrokes[sIdx]
-    val contrast = 0.55f + 0.45f * depth
-    val col = lerp(Cyan, Accent, k)
-    val m = FIELD_SEGS / 2
-    val pulse = 1f + 0.22f * k * sin(e.wavePhase * 2f)
-
-    clipRect(0f, cy - r - 6f * u, w, cy + r + 6f * u) {
-        for (i in 0 until FIELD_LINES) {
-            val dist = abs(i - mid)
-            val weight = 1f - dist / (mid + 1f)
-            val lf = 1f - 0.30f * dist / mid // внешние линии гнутся слабее: веер
-            val phase = e.wavePhase + i * 0.55f
-
-            // проход 1: форма изгиба в локальных координатах
-            var x = 0f
-            var y = 0f
-            g.fx[0] = 0f
-            g.fy[0] = 0f
-            for (j in 1..FIELD_SEGS) {
-                val phi = bend * lf * g.bell[j]
-                x += ds * cos(phi)
-                y += ds * sin(phi)
-                g.fx[j] = x
-                g.fy[j] = y
-            }
-
-            // проход 2: центр линии (середина) ложится на свою полосу, добавляется бегущая волна
-            val ox = cx - g.fx[m]
-            val oy = cy + (i - mid) * spacing - g.fy[m]
-            val base = i * (FIELD_SEGS + 1)
-            val y0 = oy + amp * sin(phase)
-            g.lx[base] = ox
-            g.ly[base] = y0
-            g.path.reset()
-            g.path.moveTo(ox, y0)
-            for (j in 1..FIELD_SEGS) {
-                val px = ox + g.fx[j]
-                val py = oy + g.fy[j] + amp * sin(j * ds * waveK + phase)
-                g.lx[base + j] = px
-                g.ly[base + j] = py
-                g.path.lineTo(px, py)
-            }
-            if (k > 0.12f) drawPath(g.path, col.al(0.10f * k * weight * a), style = g.glowWide)
-            drawPath(g.path, col.al((0.14f + 0.62f * weight) * contrast * pulse * a), style = stroke)
-
-            // бусины бегут вдоль линии слева направо; у центра сгущаются, при помехе разлетаются искрами
-            for (bd in 0 until BEADS_PER_LINE) {
-                var t = e.beadPhase + i * 0.29f + bd / BEADS_PER_LINE.toFloat()
-                t -= t.toInt()
-                val sc = t + 0.55f * sin(t * TWO_PI_F) / TWO_PI_F
-                val pos = sc.coerceIn(0f, 0.9999f) * FIELD_SEGS
-                val j0 = pos.toInt()
-                val fr = pos - j0
-                val bx = g.lx[base + j0] + (g.lx[base + j0 + 1] - g.lx[base + j0]) * fr
-                var by = g.ly[base + j0] + (g.ly[base + j0 + 1] - g.ly[base + j0]) * fr
-                if (k > 0.15f) by += k * 9f * u * sin(e.wavePhase * 3f + i * 2.3f + bd * 4.1f)
-                val edge = sin(t * 3.1415927f)
-                val bc = Offset(bx, by)
-                drawCircle(col.al(0.30f * edge * a), (3.6f + 1.6f * depth) * u, bc)
-                drawCircle(Color.White.al(0.90f * edge * a), (1.5f + 0.9f * depth) * u, bc)
-            }
-        }
-    }
-}
-
 /** Выезд с лёгким перелётом (~3 %): раскрут стрелки при входе на экран. */
 private fun easeOutBack(p: Float): Float {
     val t = p - 1f
     return 1f + 1.7f * t * t * t + 0.7f * t * t
-}
-
-/**
- * Сердцевина «Магнита»: два расходящихся кольца-пульса (заметнее при помехе) и маленькая
- * стрелка-магнит вдоль горизонтального вектора поля (Bx, By). При помехе она подрагивает.
- */
-private fun DrawScope.drawMagnetCore(
-    g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float, k: Float, tint: Color
-) {
-    val u = g.u
-    val c = Offset(cx, cy)
-
-    val p0 = e.wavePhase / TWO_PI_F
-    val ripple = 0.25f + 0.75f * k
-    for (n in 0 until 2) {
-        var p = p0 + n * 0.5f
-        if (p >= 1f) p -= 1f
-        val q = 1f - p
-        drawCircle(tint.al(q * q * 0.45f * ripple * a), r * (0.10f + 0.55f * p), c, style = g.thin)
-    }
-
-    val spin = if (e.intro01 < 1f) 540f * (1f - easeOutBack(e.intro01)) * DEG2RAD else 0f
-    val ang = spin + 0.10f * k * sin(e.wavePhase * 2.7f)
-    val ca = cos(ang)
-    val sa = sin(ang)
-    val dx = e.fieldDx * ca - e.fieldDy * sa
-    val dy = e.fieldDx * sa + e.fieldDy * ca
-    val len = r * 0.30f
-    val hw = r * 0.055f
-    val px = -dy * hw
-    val py = dx * hw
-
-    g.path.reset()
-    g.path.moveTo(cx + dx * len, cy + dy * len)
-    g.path.lineTo(cx + px, cy + py)
-    g.path.lineTo(cx - px, cy - py)
-    g.path.close()
-    drawPath(g.path, Accent.al(0.25f * a), style = g.glowWide)
-    drawPath(g.path, Accent.al(0.95f * a))
-
-    g.path2.reset()
-    g.path2.moveTo(cx - dx * len, cy - dy * len)
-    g.path2.lineTo(cx + px, cy + py)
-    g.path2.lineTo(cx - px, cy - py)
-    g.path2.close()
-    drawPath(g.path2, Cyan.al(0.30f * a))
-    drawPath(g.path2, Cyan.al(0.85f * a), style = g.thin)
-
-    val pulse = 1f + 0.3f * sin(e.wavePhase * 2f)
-    drawCircle(tint.al(0.22f * a), 7f * u * pulse, c)
-    drawCircle(Color.White.al(0.9f * a), 3f * u, c)
 }
 
 /**
@@ -1446,188 +993,4 @@ private fun DrawScope.drawCometTail(g: Gfx, e: CompassEngine, cx: Float, cy: Flo
         drawCircle(lerp(Cyan, Accent, k * k).al(0.55f * k * a), (0.9f + 2.8f * k) * u, p)
         if (k > 0.78f) drawCircle(Color.White.al((k - 0.78f) * 3.5f * a), 1.1f * u, p)
     }
-}
-
-// ---------- 3. Небесная сфера ----------
-private fun DrawScope.drawSkyMode(g: Gfx, e: CompassEngine, a: Float) {
-    val u = g.u
-    val w = size.width
-    val h = size.height
-    val cx = w / 2f
-    val cy = h * 0.40f
-    val r = minOf(w * 0.44f, h * 0.36f)
-    val mix = e.skyMix
-
-    // обычный циферблат: когда сфера «раскрыта», он приглушён, когда сложена, виден полностью
-    drawDial(
-        g, cx, cy, r, e.headingDeg, a * (1f - 0.55f * mix), Cyan, e.intro01,
-        showCardinals = true, labelScale = 1f - 0.9f * mix
-    )
-    drawGnssMarker(g, e, cx, cy, r, a * 0.5f)
-    drawVisor(g, cx, cy - r + 1f * u, a * 0.5f)
-
-    if (mix > 0.01f) drawSphere(g, e, cx, cy, r, a, mix)
-
-    drawReadout(g, e, e.headingDeg, cx, h, cy + r, a)
-}
-
-private fun DrawScope.drawStar(g: Gfx, e: CompassEngine, i: Int, sa: Float, u: Float) {
-    val depth = 0.5f + 0.5f * g.skyZ[i]
-    val mag = g.skyMag[i]
-    val tw = 0.78f + 0.22f * sin(e.twPhase + g.skyTw[i])
-    val al = (0.22f + 0.78f * depth) * mag * tw * sa
-    if (al < 0.02f) return
-    val p = Offset(g.skyX[i], g.skyY[i])
-    val rad = (0.7f + 2.1f * mag) * u * (0.65f + 0.35f * depth)
-    val col = if (mag > 0.65f) Color.White else lerp(Cyan, Color.White, 0.6f)
-    if (i < SKY_CONST || mag > 0.5f) drawCircle(Cyan.al(0.14f * al), rad * 3f, p)
-    drawCircle(col.al(al), rad, p)
-}
-
-/**
- * Звёздная сфера: 126 звёзд и 4 созвездия в экваториальных координатах. Небо медленно вращается
- * вокруг Полярной звезды, сфера поворачивается на курс и наклоняется вместе с телефоном.
- * Задние звёзды рисуются до «стекла», передние после него: отсюда глубина. [mix] 0 — плоский диск.
- */
-private fun DrawScope.drawSphere(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float, mix: Float) {
-    val u = g.u
-    val c = Offset(cx, cy)
-    val rad = r * 0.80f
-    val sa = mix * mix * a
-
-    val hd = e.headingDeg * DEG2RAD
-    val cH = cos(hd)
-    val sH = sin(hd)
-    val lat = e.latDeg * DEG2RAD
-    val sinLat = sin(lat)
-    val cosLat = cos(lat)
-    val cR = cos(e.skyRot)
-    val sR = sin(e.skyRot)
-    val phi = mix * (0.55f + 1.1f * e.parY)
-    val th = mix * 1.1f * e.parX
-    val cp = cos(phi)
-    val sp = sin(phi)
-    val ct = cos(th)
-    val st = sin(th)
-    val pf = 0.10f * mix
-
-    // проекция всех звёзд: ноль тригонометрии на звезду
-    for (i in 0 until SKY_STARS) {
-        val cRa = g.skyCosRa[i]
-        val sRa = g.skySinRa[i]
-        val cosH = cR * cRa + sR * sRa
-        val sinH = sR * cRa - cR * sRa
-        val cd = g.skyCosDec[i]
-        val sd = g.skySinDec[i]
-        g.project(
-            -cd * sinH,
-            sd * cosLat - cd * sinLat * cosH,
-            sinLat * sd + cosLat * cd * cosH,
-            cH, sH, cp, sp, ct, st
-        )
-        val s = 1f + pf * g.pZ
-        g.skyX[i] = cx + rad * g.pX * s
-        g.skyY[i] = cy - rad * g.pY * s
-        g.skyZ[i] = g.pZ
-    }
-
-    // задняя полусфера
-    for (i in 1 until SKY_STARS) if (g.skyZ[i] < 0f) drawStar(g, e, i, sa, u)
-
-    // «стекло»: тёмная синева поверх задних звёзд
-    drawCircle(SkyDeep.al(0.55f * sa), rad, c)
-    drawCircle(Cyan.al(0.04f * sa), rad * 0.74f, c)
-
-    // линии созвездий
-    val lines = CONST_LINES.size / 2
-    for (l in 0 until lines) {
-        val ia = CONST_LINES[2 * l]
-        val ib = CONST_LINES[2 * l + 1]
-        val depth = 0.5f + 0.25f * (g.skyZ[ia] + g.skyZ[ib])
-        drawLine(
-            Cyan.al((0.12f + 0.38f * depth) * sa),
-            Offset(g.skyX[ia], g.skyY[ia]), Offset(g.skyX[ib], g.skyY[ib]),
-            1.1f * u
-        )
-    }
-
-    // горизонт: окружность N-E-S-W в тех же осях
-    g.path.reset()
-    for (k in 0..72) {
-        val idx = if (k == 72) 0 else k
-        g.project(g.sin5[idx], g.cos5[idx], 0f, cH, sH, cp, sp, ct, st)
-        val s = 1f + pf * g.pZ
-        val x = cx + rad * g.pX * s
-        val y = cy - rad * g.pY * s
-        if (k == 0) g.path.moveTo(x, y) else g.path.lineTo(x, y)
-    }
-    drawPath(g.path, Cyan.al(0.60f * sa), style = g.thin)
-
-    // ось мира: от южного полюса неба к Полярной звезде
-    g.project(0f, cosLat, sinLat, cH, sH, cp, sp, ct, st)
-    val s1 = 1f + pf * g.pZ
-    val ax1 = cx + rad * g.pX * s1
-    val ay1 = cy - rad * g.pY * s1
-    g.project(0f, -cosLat, -sinLat, cH, sH, cp, sp, ct, st)
-    val s2 = 1f + pf * g.pZ
-    drawLine(
-        Cyan.al(0.20f * sa),
-        Offset(cx + rad * g.pX * s2, cy - rad * g.pY * s2), Offset(ax1, ay1), 1f * u
-    )
-
-    // передняя полусфера
-    for (i in 1 until SKY_STARS) if (g.skyZ[i] >= 0f) drawStar(g, e, i, sa, u)
-
-    // Полярная звезда: самая яркая, пульсирует, разгорается сильнее, когда телефон смотрит на север
-    val p0 = Offset(g.skyX[0], g.skyY[0])
-    val pd = 0.55f + 0.45f * (0.5f + 0.5f * g.skyZ[0])
-    val pulse = 0.85f + 0.15f * sin(e.orbitPhase * 3f)
-    val nl = if (e.lockShown == 0) e.northLock01 else 0f
-    val hr = (9f + 7f * nl) * u * pulse
-    val ray = hr * (2.0f + 1.2f * nl)
-    drawCircle(Accent.al(0.14f * sa * pd), hr * 1.8f, p0)
-    drawCircle(Accent.al(0.30f * sa * pd), hr, p0)
-    drawLine(Accent.al(0.55f * sa * pd), Offset(p0.x - ray, p0.y), Offset(p0.x + ray, p0.y), 1.3f * u)
-    drawLine(Accent.al(0.55f * sa * pd), Offset(p0.x, p0.y - ray), Offset(p0.x, p0.y + ray), 1.3f * u)
-    drawCircle(Color.White.al(0.98f * sa * pd), 2.6f * u, p0)
-
-    // стороны света на горизонте
-    for (q in 0 until 4) {
-        g.project(CARD_EX[q], CARD_NY[q], 0f, cH, sH, cp, sp, ct, st)
-        val s = 1f + pf * g.pZ
-        var x = cx + rad * g.pX * s
-        var y = cy - rad * g.pY * s
-        val dx = x - cx
-        val dy = y - cy
-        val dl = hypot(dx, dy)
-        if (dl > 1f) {
-            x += dx / dl * 13f * u
-            y += dy / dl * 13f * u
-        }
-        val depth = 0.4f + 0.6f * (0.5f + 0.5f * g.pZ)
-        val col = if (q == 0) Accent else Color.White
-        drawCentered(g.cardLetters[q], x, y, col.al(depth * sa))
-    }
-
-    // редкий метеор
-    val mt = e.mt01
-    if (mt >= 0f) {
-        val hx = cx + (e.mtX + e.mtDx * mt) * r
-        val hy = cy + (e.mtY + e.mtDy * mt) * r
-        val t0 = (mt - 0.35f).coerceAtLeast(0f)
-        val tx = cx + (e.mtX + e.mtDx * t0) * r
-        val ty = cy + (e.mtY + e.mtDy * t0) * r
-        val fade = (1f - mt) * sa
-        drawLine(Cyan.al(0.35f * fade), Offset(tx, ty), Offset(hx, hy), 4f * u)
-        drawLine(Color.White.al(0.90f * fade), Offset(tx, ty), Offset(hx, hy), 1.6f * u)
-        drawCircle(Color.White.al(fade), 2f * u, Offset(hx, hy))
-    }
-
-    // обод и блик на стекле
-    drawCircle(Cyan.al(0.10f * sa), rad + 3f * u, c, style = g.glow)
-    drawCircle(Cyan.al(0.45f * sa), rad, c, style = g.thin)
-    drawArc(
-        Color.White.al(0.20f * sa), 200f, 42f, false,
-        Offset(cx - rad, cy - rad), Size(rad * 2f, rad * 2f), style = g.ring
-    )
 }
