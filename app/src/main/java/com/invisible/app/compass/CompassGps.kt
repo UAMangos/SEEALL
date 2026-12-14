@@ -9,6 +9,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
 import android.os.Looper
+import android.telephony.TelephonyManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,13 +20,47 @@ class CompassGps(context: Context) : LocationListener {
     private val manager = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     private var running = false
     private var lastGpsMs = 0L
+    private var network: Location? = null
+    private val phone = app.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+    private val prefs = app.getSharedPreferences("compass_gps", Context.MODE_PRIVATE)
+    private var savedMs = 0L
 
-    var location by mutableStateOf<CompassLocation?>(null)
+    /** 0 — подмены нет, 1 — GPS подменён, 2 — почерк РЭБ «Lima». */
+    var spoof by mutableStateOf(0)
+        private set
+
+    var location by mutableStateOf<CompassLocation?>(loadSaved())
         private set
     var course by mutableStateOf<CompassGnssCourse?>(null)
         private set
     var status by mutableStateOf("Поиск спутников…")
         private set
+
+    private fun loadSaved(): CompassLocation? {
+        if (!prefs.contains("lat")) return null
+        return CompassLocation(
+            prefs.getFloat("lat", 0f).toDouble(), prefs.getFloat("lon", 0f).toDouble(),
+            prefs.getFloat("alt", 0f).toDouble(), prefs.getLong("time", 0L)
+        )
+    }
+
+    private fun distanceM(a: Location, lat: Double, lon: Double): Float {
+        val out = FloatArray(1)
+        Location.distanceBetween(a.latitude, a.longitude, lat, lon, out)
+        return out[0]
+    }
+
+    /** Сверяет точку со страной мобильной сети и, для GPS, с сетевым положением. */
+    private fun check(l: Location, fromGps: Boolean): Int {
+        val ukraine = phone?.networkCountryIso.equals("ua", ignoreCase = true)
+        val outside = l.latitude !in 43.5..53.0 || l.longitude !in 21.0..41.0
+        if (ukraine && outside) return if (distanceM(l, -12.05, -77.04) < 150_000f) 2 else 1
+        val net = network
+        if (fromGps && net != null && l.time - net.time < 120_000L &&
+            distanceM(l, net.latitude, net.longitude) > 200_000f
+        ) return 1
+        return 0
+    }
 
     private fun granted(permission: String) =
         app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
@@ -57,13 +92,28 @@ class CompassGps(context: Context) : LocationListener {
     private fun apply(l: Location, live: Boolean) {
         val old = location
         val fromGps = l.provider == LocationManager.GPS_PROVIDER
+        val verdict = check(l, fromGps)
+        if (verdict != 0) {
+            // ложную точку, курс и скорость не используем
+            spoof = verdict
+            course = null
+            return
+        }
+        if (fromGps && live) spoof = 0
+        if (!fromGps) network = l
         // сетевая точка не должна перебивать свежий спутниковый фикс
-        if (!fromGps && l.time - lastGpsMs < 15_000L) return
-        if (!live && old != null && old.timeMs >= l.time) return
+        if (!fromGps && spoof == 0 && l.time - lastGpsMs < 15_000L) return
+        if (!live && spoof == 0 && old != null && old.timeMs >= l.time) return
         if (fromGps) lastGpsMs = l.time
         val altitude = if (l.hasAltitude()) l.altitude else old?.altitudeM ?: 0.0
         location = CompassLocation(l.latitude, l.longitude, altitude, l.time)
-        if (live && l.hasSpeed()) course = CompassGnssCourse(l.bearing, l.speed, System.currentTimeMillis())
+        if (l.time - savedMs > 60_000L) {
+            savedMs = l.time
+            prefs.edit()
+                .putFloat("lat", l.latitude.toFloat()).putFloat("lon", l.longitude.toFloat())
+                .putFloat("alt", altitude.toFloat()).putLong("time", l.time).apply()
+        }
+        if (live && spoof == 0 && l.hasSpeed()) course = CompassGnssCourse(l.bearing, l.speed, System.currentTimeMillis())
     }
 
     override fun onLocationChanged(location: Location) = apply(location, live = true)

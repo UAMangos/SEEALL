@@ -105,7 +105,7 @@ import kotlin.math.sin
 private enum class CompassMode(val id: String, val title: String, val description: String) {
     ARROW(
         "arrow", "Стрелка",
-        "Планеты N, E, S, W качаются на орбите, а стрелка-комета тянет хвост из частиц. На кольце — Солнце и Луна."
+        "Планеты N, E, S, W на орбите, стрелка-комета с хвостом. Солнце и Луна за кольцом: чем выше в небе, тем дальше."
     ),
     AURORA(
         "aurora", "Аврора",
@@ -185,6 +185,7 @@ fun CompassScreen(
         gfx.altitudeM = location?.altitudeM?.takeIf { it != 0.0 }
     }
     LaunchedEffect(gps.status, gfx) { gfx.setStatus(gps.status) }
+    LaunchedEffect(gps.spoof, gfx) { gfx.setSpoof(gps.spoof) }
     LaunchedEffect(course, gfx) {
         engine.gnssCourse = course
         gfx.gnss = course
@@ -475,6 +476,20 @@ private class Gfx(d: Density, private val tm: TextMeasurer) {
     var lblNoCoords = tm.measure("Поиск спутников…", smallStyle)
         private set
 
+    var spoofTitle: TextLayoutResult? = null
+        private set
+    var spoofSource: TextLayoutResult? = null
+        private set
+
+    fun setSpoof(level: Int) {
+        spoofTitle = when (level) {
+            2 -> tm.measure("⚠ Координаты умышленно подменены", coordStyle)
+            1 -> tm.measure("⚠ Координаты GPS подменены", coordStyle)
+            else -> null
+        }
+        spoofSource = if (level == 2) tm.measure("Похоже на РЭБ «Lima»", smallStyle) else null
+    }
+
     fun setStatus(text: String) {
         lblNoCoords = tm.measure(text, smallStyle)
     }
@@ -735,11 +750,17 @@ private fun DrawScope.drawGnssMarker(g: Gfx, e: CompassEngine, cx: Float, cy: Fl
 private fun DrawScope.drawReadout(g: Gfx, e: CompassEngine, deg: Float, cx: Float, h: Float, ringBottom: Float, a: Float) {
     val room = h - ringBottom
     val n = g.putHeading(deg)
-    drawGlyphRow(g, n, cx, ringBottom + room * 0.28f, Color.White.al(0.95f * a))
-    drawCentered(g.coords ?: g.lblNoCoords, cx, ringBottom + room * 0.57f, Accent.al(0.85f * a))
-    g.sunLine?.let { drawCentered(it, cx, ringBottom + room * 0.74f, Color.White.al(0.7f * a)) }
+    drawGlyphRow(g, n, cx, ringBottom + room * 0.34f, Color.White.al(0.95f * a))
+    val title = g.spoofTitle
+    if (title != null) {
+        drawCentered(title, cx, ringBottom + room * 0.58f, Color(0xFFFF6B5E).al(a))
+        g.spoofSource?.let { drawCentered(it, cx, ringBottom + room * 0.69f, Color(0xFFFF6B5E).al(0.85f * a)) }
+    } else {
+        drawCentered(g.coords ?: g.lblNoCoords, cx, ringBottom + room * 0.58f, Accent.al(0.85f * a))
+    }
+    g.sunLine?.let { drawCentered(it, cx, ringBottom + room * 0.80f, Color.White.al(0.7f * a)) }
     val rumb = g.rumbs[((deg + 11.25f) / 22.5f).toInt() % 16]
-    val y = ringBottom + room * 0.90f
+    val y = ringBottom + room * 0.92f
     if (e.isTrue) {
         drawCentered(rumb, cx, y, Cyan.al(0.95f * a))
     } else {
@@ -761,38 +782,61 @@ private fun DrawScope.drawSkyRing(g: Gfx, e: CompassEngine, cx: Float, cy: Float
     drawCircle(col.al(0.55f * k * a), r, Offset(cx, cy), style = g.ring)
 }
 
-/** Солнце и Луна на кольце по своему азимуту; под горизонтом — приглушены. */
+/** Солнце и Луна за кольцом: направление — азимут, удаление от кольца — высота над горизонтом. */
 private fun DrawScope.drawSkyBodies(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float) {
     val s = g.sky ?: return
     val u = g.u
+    fun distance(alt: Float) = r + (if (alt > 0f) 16f + 24f * (alt / 90f).coerceAtMost(1f) else 11f) * u
+    fun place(az: Float, d: Float): Offset {
+        val an = angleDiff(az, e.arrowDeg) * DEG2RAD
+        return Offset(cx + d * sin(an), cy - d * cos(an))
+    }
 
-    val sa = angleDiff(s.sunAz, e.arrowDeg) * DEG2RAD
-    val sun = Offset(cx + r * sin(sa), cy - r * cos(sa))
-    val sk = if (s.sunAlt > -0.833f) a else 0.35f * a
-    drawCircle(Accent.al(0.25f * sk), 15f * u, sun)
+    val sunD = distance(s.sunAlt)
+    val sun = place(s.sunAz, sunD)
+    var moonD = distance(s.moonAlt)
+    var moon = place(s.moonAz, moonD)
+    // чтобы значки не налезали друг на друга, Луна отодвигается по тому же направлению
+    if (hypot(moon.x - sun.x, moon.y - sun.y) < 26f * u) {
+        moonD = sunD + 26f * u
+        moon = place(s.moonAz, moonD)
+    }
+
+    val sk = if (s.sunAlt > -0.833f) a else 0.4f * a
+    drawLine(Accent.al(0.5f * sk), place(s.sunAz, r), sun, 1.2f * u)
+    drawCircle(Accent.al(0.25f * sk), 14f * u, sun)
     drawCircle(Color(0xFFFFC83D).al(sk), 8f * u, sun)
     drawCircle(SunCore.al(sk), 4.5f * u, sun)
 
-    val ma = angleDiff(s.moonAz, e.arrowDeg) * DEG2RAD
-    val mx = cx + r * sin(ma)
-    val my = cy - r * cos(ma)
-    val mk = if (s.moonAlt > 0f) a else 0.35f * a
+    val mk = if (s.moonAlt > 0f) a else 0.4f * a
     val mr = 8f * u
-    drawCircle(Color(0xFF2A3350).al(mk), mr, Offset(mx, my))
-    // освещённая часть: растущая Луна светит справа (в южном полушарии — слева)
+    drawLine(Color.White.al(0.4f * mk), place(s.moonAz, r), moon, 1.2f * u)
+    drawCircle(Color(0xFF2A3350).al(mk), mr, moon)
     val side = (if (s.moonPhase < 0.5f) 1f else -1f) * (if (s.south) -1f else 1f)
     val term = cos(s.moonPhase * TWO_PI_F)
     g.path.reset()
     for (i in 0..32) {
         val outer = i <= 16
         val t = (if (outer) -90f + i * 11.25f else 90f - (i - 16) * 11.25f) * DEG2RAD
-        val x = mx + side * mr * cos(t) * (if (outer) 1f else term)
-        val y = my + mr * sin(t)
+        val x = moon.x + side * mr * cos(t) * (if (outer) 1f else term)
+        val y = moon.y + mr * sin(t)
         if (i == 0) g.path.moveTo(x, y) else g.path.lineTo(x, y)
     }
     g.path.close()
     drawPath(g.path, Color(0xFFE8EEFF).al(mk))
-    drawCircle(Color.White.al(0.5f * mk), mr, Offset(mx, my), style = g.thin)
+    drawCircle(Color.White.al(0.5f * mk), mr, moon, style = g.thin)
+
+    drawSkyLabel(g, "Солнце ${Math.round(s.sunAlt)}°", sun, Accent.al(sk))
+    drawSkyLabel(g, "Луна ${Math.round(s.moonAlt)}°", moon, Color.White.al(0.85f * mk))
+}
+
+private fun DrawScope.drawSkyLabel(g: Gfx, text: String, at: Offset, color: Color) {
+    val lr = g.chip(text)
+    val half = lr.size.width * 0.4f
+    val edge = 12f * g.u
+    val x = at.x.coerceIn(half - edge, size.width + edge - half)
+    val y = at.y + 17f * g.u
+    scale(0.8f, Offset(x, y)) { drawCentered(lr, x, y, color) }
 }
 
 /** Четыре чипа по углам вокруг кольца: высота, скорость, курс движения, наклон. */
@@ -803,7 +847,7 @@ private fun DrawScope.drawChips(g: Gfx, e: CompassEngine, cy: Float, r: Float, a
     val course = gn?.takeIf { it.speedMps >= 1.5f }?.let { "${Math.round(it.bearingDeg) % 360}°" } ?: "—"
     val tilt = "${Math.round(acos(abs(e.levelZ).coerceAtMost(1f)) * RAD_TO_DEG)}°"
     val right = size.width - g.chipW
-    val bottom = cy + r - 14f * g.u
+    val bottom = cy + r + 22f * g.u
     drawChip(g, "ВЫСОТА", alt, 0f, 8f * g.u, a)
     drawChip(g, "СКОРОСТЬ", speed, right, 8f * g.u, a)
     drawChip(g, "КУРС GPS", course, 0f, bottom, a)
@@ -827,7 +871,7 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     val h = size.height
     val cx = w / 2f
     val cy = h * 0.37f
-    val r = minOf(w * 0.44f, h * 0.32f)
+    val r = minOf(w * 0.36f, h * 0.29f)
     val c = Offset(cx, cy)
 
     // экранный угол острия (по часовой от верха); во время входной анимации к курсу добавлен «раскрут»
@@ -948,7 +992,7 @@ private fun DrawScope.drawCalibration(g: Gfx, e: CompassEngine) {
     val h = size.height
     val cx = w / 2f
     val cy = h * 0.37f
-    val r = minOf(w * 0.44f, h * 0.32f)
+    val r = minOf(w * 0.36f, h * 0.29f)
     val c = Offset(cx, cy)
 
     if (k >= 0.01f) {
@@ -1037,7 +1081,7 @@ private fun DrawScope.drawNorthLock(g: Gfx, e: CompassEngine) {
     val h = size.height
     val cx = w / 2f
     val cy = h * 0.37f
-    val r = minOf(w * 0.44f, h * 0.32f)
+    val r = minOf(w * 0.36f, h * 0.29f)
     val c = Offset(cx, cy)
     val idx = e.lockShown
     val col = LOCK_COLORS[idx]
@@ -1087,7 +1131,7 @@ private fun DrawScope.drawModeSwitch(g: Gfx, e: CompassEngine, prev: CompassMode
     val h = size.height
     val cx = w / 2f
     val cy = h * 0.37f
-    val r = minOf(w * 0.44f, h * 0.32f)
+    val r = minOf(w * 0.36f, h * 0.29f)
     val c = Offset(cx, cy)
 
     if (b < 0.45f) {
