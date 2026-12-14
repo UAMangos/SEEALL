@@ -26,6 +26,9 @@ private const val TWO_PI = 6.2831855f
 /** Частицы хвоста кометы (режим «Стрелка»). */
 const val TAIL_N = 160
 
+/** Радиус острия стрелки-кометы в долях радиуса кольца: хвост рождается именно здесь. */
+const val COMET_TIP_R = 0.91f
+
 /** Входная анимация (раскрут стрелки, зажигание шкалы), вспышка на N/E/S/W, вспышка после калибровки. */
 private const val INTRO_S = 1.6f
 private const val CARD_FLASH_S = 0.7f
@@ -454,10 +457,11 @@ class CompassEngine(private val reading: CompassReading) {
             n++
             val i = tailHead
             tailHead = if (i + 1 >= TAIL_N) 0 else i + 1
-            tailX[i] = dx * 0.66f + (rnd() - 0.5f) * 0.02f
-            tailY[i] = dy * 0.66f + (rnd() - 0.5f) * 0.02f
-            tailVx[i] = dx * 0.16f * (0.6f + rnd()) + (rnd() - 0.5f) * 0.12f
-            tailVy[i] = dy * 0.16f * (0.6f + rnd()) + (rnd() - 0.5f) * 0.12f
+            tailX[i] = dx * COMET_TIP_R + (rnd() - 0.5f) * 0.02f
+            tailY[i] = dy * COMET_TIP_R + (rnd() - 0.5f) * 0.02f
+            // острие у самого кольца: разлёт частиц короче, чтобы хвост не вылезал за обод
+            tailVx[i] = dx * 0.06f * (0.6f + rnd()) + (rnd() - 0.5f) * 0.08f
+            tailVy[i] = dy * 0.06f * (0.6f + rnd()) + (rnd() - 0.5f) * 0.08f
             tailAge[i] = 0f
             tailLife[i] = 0.7f + 0.8f * rnd()
         }
@@ -479,3 +483,5 @@ class CompassEngine(private val reading: CompassReading) {
         ) wrap360(g.bearingDeg) else Float.NaN
     }
 }
+
+

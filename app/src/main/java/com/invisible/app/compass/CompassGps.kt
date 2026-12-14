@@ -14,6 +14,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
+private const val LIMA_LAT = -12.05
+private const val LIMA_LON = -77.04
+private const val LIMA_RADIUS_M = 150_000f
+
 /** Координаты, высота, скорость и курс для Compass из системного LocationManager. */
 class CompassGps(context: Context) : LocationListener {
     private val app = context.applicationContext
@@ -44,17 +48,30 @@ class CompassGps(context: Context) : LocationListener {
         )
     }
 
+    private val scratch = FloatArray(1)
+
     private fun distanceM(a: Location, lat: Double, lon: Double): Float {
-        val out = FloatArray(1)
-        Location.distanceBetween(a.latitude, a.longitude, lat, lon, out)
-        return out[0]
+        Location.distanceBetween(a.latitude, a.longitude, lat, lon, scratch)
+        return scratch[0]
     }
+
+    /**
+     * Проверка произвольной точки по стране мобильной сети: украинская сеть и точка за пределами Украины —
+     * подмена (1), рядом с Лимой — почерк РЭБ «Lima» (2). Нужна для координат, пришедших от вызывающего кода.
+     */
+    fun judge(lat: Double, lon: Double): Int {
+        val ukraine = phone?.networkCountryIso.equals("ua", ignoreCase = true)
+        if (!ukraine || !isOutsideUkraine(lat, lon)) return 0
+        Location.distanceBetween(lat, lon, LIMA_LAT, LIMA_LON, scratch)
+        return if (scratch[0] < LIMA_RADIUS_M) 2 else 1
+    }
+
+    private fun isOutsideUkraine(lat: Double, lon: Double) = lat !in 43.5..53.0 || lon !in 21.0..41.0
 
     /** Сверяет точку со страной мобильной сети и, для GPS, с сетевым положением. */
     private fun check(l: Location, fromGps: Boolean): Int {
-        val ukraine = phone?.networkCountryIso.equals("ua", ignoreCase = true)
-        val outside = l.latitude !in 43.5..53.0 || l.longitude !in 21.0..41.0
-        if (ukraine && outside) return if (distanceM(l, -12.05, -77.04) < 150_000f) 2 else 1
+        val byCountry = judge(l.latitude, l.longitude)
+        if (byCountry != 0) return byCountry
         val net = network
         if (fromGps && net != null && l.time - net.time < 120_000L &&
             distanceM(l, net.latitude, net.longitude) > 200_000f
@@ -129,3 +146,5 @@ class CompassGps(context: Context) : LocationListener {
     @Deprecated("Deprecated in Java")
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
 }
+
+

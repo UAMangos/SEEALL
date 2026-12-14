@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -82,6 +83,7 @@ import com.invisible.app.compass.CompassGps
 import com.invisible.app.compass.CompassLocation
 import com.invisible.app.compass.CompassSensors
 import com.invisible.app.compass.CompassSound
+import com.invisible.app.compass.COMET_TIP_R
 import com.invisible.app.compass.DEG2RAD
 import com.invisible.app.compass.EarthGlobe
 import com.invisible.app.compass.TAIL_N
@@ -146,6 +148,10 @@ fun CompassScreen(
     val gps = remember { CompassGps(context) }
     val location = lastLocation ?: gps.location
     val course = gnssCourse ?: gps.course
+    // уровень подмены: детектор CompassGps либо проверка точки, пришедшей от вызывающего кода (та же логика: сеть UA, точка вне Украины)
+    val spoofLevel = if (gps.spoof != 0) gps.spoof else lastLocation?.let { gps.judge(it.latitude, it.longitude) } ?: 0
+    // проверенная точка: при подмене это последняя достоверная точка из CompassGps (например, Киев), никогда не подменная
+    val trusted: CompassLocation? = if (spoofLevel != 0) gps.location else location
     val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         gps.start()
     }
@@ -161,7 +167,7 @@ fun CompassScreen(
     val sound = remember { CompassSound() }
     DisposableEffect(sound) { onDispose { sound.release() } }
     LaunchedEffect(sound) { sound.play(CompassSound.Cue.ENTER) }
-    val spoofed = gps.spoof != 0
+    val spoofed = spoofLevel != 0
     LaunchedEffect(spoofed) { if (spoofed) sound.play(CompassSound.Cue.SPOOF) }
     val engine = remember {
         CompassEngine(sensors.reading).also { en ->
@@ -188,30 +194,29 @@ fun CompassScreen(
         liveMode.value = saved.isLive
     }
 
-    LaunchedEffect(location, gps.spoof) {
-        val spoofed = gps.spoof != 0
+    LaunchedEffect(trusted, spoofLevel) {
+        val spoofed = spoofLevel != 0
         sensors.trustLocation = !spoofed
         // при подмене склонение считается по последней нормальной точке, даже если ей больше 30 минут
-        engine.setLocation(if (spoofed) location?.copy(timeMs = System.currentTimeMillis()) else location)
-        gfx.setCoords(location)
-        gfx.altitudeM = location?.altitudeM?.takeIf { it != 0.0 }
+        engine.setLocation(if (spoofed) trusted?.copy(timeMs = System.currentTimeMillis()) else trusted)
+        gfx.setCoords(trusted)
+        gfx.altitudeM = trusted?.altitudeM?.takeIf { it != 0.0 }
     }
-    // глобус: при подмене GPS берётся только проверенная точка из CompassGps, ложная не используется
-    val globeLoc = if (gps.spoof != 0) gps.location else location
-    LaunchedEffect(globeLoc?.latitude, globeLoc?.longitude, gfx) {
-        gfx.earth.setTarget(globeLoc?.latitude, globeLoc?.longitude)
+    // глобус: при подмене центрируется по последней достоверной точке из CompassGps (Киев), подменные координаты (Перу) не используются
+    LaunchedEffect(trusted?.latitude, trusted?.longitude, gfx) {
+        gfx.earth.setTarget(trusted?.latitude, trusted?.longitude)
     }
     LaunchedEffect(gps.status, gfx) { gfx.setStatus(gps.status) }
-    LaunchedEffect(gps.spoof, gfx) { gfx.setSpoof(gps.spoof) }
+    LaunchedEffect(spoofLevel, gfx) { gfx.setSpoof(spoofLevel) }
     LaunchedEffect(course, gfx) {
         engine.gnssCourse = course
         gfx.gnss = course
     }
     // Солнце и Луна: пересчёт раз в 30 с или при смещении примерно на километр
-    val latKey = location?.let { Math.round(it.latitude * 100) }
-    val lonKey = location?.let { Math.round(it.longitude * 100) }
+    val latKey = trusted?.let { Math.round(it.latitude * 100) }
+    val lonKey = trusted?.let { Math.round(it.longitude * 100) }
     LaunchedEffect(latKey, lonKey, gfx) {
-        val at = location
+        val at = trusted
         while (true) {
             gfx.updateSky(at?.let { CompassAstro.compute(it.latitude, it.longitude, System.currentTimeMillis()) })
             gfx.updateSun(System.currentTimeMillis())
@@ -327,7 +332,17 @@ fun CompassScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-            Canvas(Modifier.fillMaxSize()) {
+            Canvas(
+                Modifier
+                    // циферблат шире полей экрана: Canvas выступает за поля Column на CANVAS_BLEED_DP с каждой стороны
+                    .layout { measurable, constraints ->
+                        val bleed = CANVAS_BLEED_DP.dp.roundToPx()
+                        val wide = constraints.maxWidth + 2 * bleed
+                        val placeable = measurable.measure(constraints.copy(minWidth = wide, maxWidth = wide))
+                        layout(constraints.maxWidth, placeable.height) { placeable.place(-bleed, 0) }
+                    }
+                    .fillMaxSize()
+            ) {
                 @Suppress("UNUSED_VARIABLE")
                 val tick = engine.frame // подписка на кадр только в фазе отрисовки
                 val m = mode ?: return@Canvas
@@ -436,6 +451,28 @@ private const val G_DOT = 13
 
 private const val TWO_PI_F = 6.2831855f
 private const val RAD_TO_DEG = 57.29578f
+
+// ---- Геометрия циферблата («Стрелка») ----
+/** Насколько Canvas выступает за поля экрана с каждой стороны, dp. */
+private const val CANVAS_BLEED_DP = 10
+/** Центр кольца по вертикали, доля высоты Canvas. */
+private const val DIAL_CY = 0.37f
+/** Радиус букв N/E/S/W в долях радиуса кольца. */
+private const val CARD_LETTER_R = 1.115f
+/** Свободное место от крайней буквы E/W до края Canvas, dp. */
+private const val DIAL_SIDE_DP = 12f
+/** Земля внутри кольца: радиус в долях радиуса кольца. */
+private const val GLOBE_R = 0.75f
+/** Направляющая окружность между Землёй и кометой. */
+private const val GUIDE_R = 0.775f
+/** Основание стрелки-кометы; острие — [COMET_TIP_R]. */
+private const val ARROW_BASE_R = 0.80f
+/** Радиус цифр 30/60/120… на циферблате: между кометой и внутренними концами тиков. */
+private const val DIAL_LABEL_R = 0.835f
+
+/** Радиус кольца: максимум по ширине (с местом под буквы сторон света), но не выше доли высоты Canvas. */
+private fun dialR(g: Gfx, w: Float, h: Float): Float =
+    minOf((w * 0.5f - DIAL_SIDE_DP * g.u) / CARD_LETTER_R, h * 0.29f)
 
 /** Число сегментов шлейфа стрелки. */
 private const val TRAIL_SEGS = 6
@@ -555,6 +592,7 @@ private class Gfx(d: Density, private val tm: TextMeasurer) {
     private val chipCache = HashMap<String, TextLayoutResult>()
     val chipW = 78f * u
     val chipH = 34f * u
+    val chipInset = 8f * u
 
     fun chip(text: String): TextLayoutResult {
         if (chipCache.size > 300) chipCache.clear()
@@ -659,7 +697,8 @@ private fun DrawScope.drawMode(g: Gfx, e: CompassEngine, mode: CompassMode, a: F
 private fun DrawScope.drawDial(
     g: Gfx, cx: Float, cy: Float, r: Float, azDeg: Float, a: Float, ring: Color,
     intro: Float = 1f, needleDeg: Float = Float.NaN, needleBoost: Float = 1f,
-    showCardinals: Boolean = true, labelScale: Float = 1f
+    showCardinals: Boolean = true, labelScale: Float = 1f,
+    labelR: Float = 0.66f, guideR: Float = 0.80f
 ) {
     val u = g.u
     val c = Offset(cx, cy)
@@ -675,7 +714,7 @@ private fun DrawScope.drawDial(
 
     drawCircle(ring.al(0.10f * a * ringK), r + 3f * u, c, style = g.glow)
     drawCircle(ring.al(0.85f * a * ringK), r, c, style = g.thin)
-    drawCircle(Cyan.al(0.22f * a * ringK), r * 0.80f, c, style = g.thin)
+    drawCircle(Cyan.al(0.22f * a * ringK), r * guideR, c, style = g.thin)
 
     for (i in 0 until 72) {
         var vis = 1f
@@ -739,7 +778,7 @@ private fun DrawScope.drawDial(
 
     // буквы и цифры каждые 30°, развёрнуты по радиусу вместе с циферблатом
     val aL = a * labelK * labelScale
-    val labelR = r * 0.66f
+    val labelRadius = r * labelR
     for (j in 0 until 12) {
         if (!showCardinals && j % 3 == 0) continue
         val lr = if (j % 3 == 0) g.cardLetters[j / 3] else g.numLabels[j]
@@ -752,7 +791,7 @@ private fun DrawScope.drawDial(
             drawText(
                 lr,
                 color = color,
-                topLeft = Offset(cx - lr.size.width / 2f, cy - labelR - lr.size.height / 2f)
+                topLeft = Offset(cx - lr.size.width / 2f, cy - labelRadius - lr.size.height / 2f)
             )
         }
     }
@@ -781,19 +820,49 @@ private fun DrawScope.drawGnssMarker(g: Gfx, e: CompassEngine, cx: Float, cy: Fl
     )
 }
 
-/** Курс цифрами, под ним координаты, восход/закат и румб (МАГН. — только пока нет истинного севера). */
+/**
+ * Курс цифрами, под ним координаты, восход/закат и румб (МАГН. — только пока нет истинного севера).
+ * При подмене координат вместо строки координат рисуется компактная красная плашка; она стоит только
+ * в свободном месте под кольцом и не двигает циферблат.
+ */
 private fun DrawScope.drawReadout(g: Gfx, e: CompassEngine, deg: Float, cx: Float, h: Float, ringBottom: Float, a: Float) {
+    val u = g.u
     val room = h - ringBottom
     val n = g.putHeading(deg)
-    drawGlyphRow(g, n, cx, ringBottom + room * 0.34f, Color.White.al(0.95f * a))
+    val digitsY = ringBottom + room * 0.34f
+    drawGlyphRow(g, n, cx, digitsY, Color.White.al(0.95f * a))
+    // нижняя граница уже нарисованного, чтобы строки ниже не налезали
+    var lowest = digitsY + g.glyphs[0].size.height * 0.5f
     val title = g.spoofTitle
     if (title != null) {
-        drawCentered(title, cx, ringBottom + room * 0.58f, Color(0xFFFF6B5E).al(a))
-        g.spoofSource?.let { drawCentered(it, cx, ringBottom + room * 0.69f, Color(0xFFFF6B5E).al(0.85f * a)) }
+        val src = g.spoofSource
+        val red = Color(0xFFFF6B5E)
+        val pad = 5f * u
+        val tH = title.size.height.toFloat()
+        val sH = src?.size?.height?.toFloat() ?: 0f
+        val plateH = tH + sH + 2f * pad
+        val plateW = maxOf(title.size.width, src?.size?.width ?: 0) + 20f * u
+        val plateCy = maxOf(ringBottom + room * 0.60f, lowest + 2f * u + plateH / 2f)
+        val top = plateCy - plateH / 2f
+        val left = cx - plateW / 2f
+        val corner = CornerRadius(8f * u, 8f * u)
+        drawRoundRect(red.al(0.12f * a), Offset(left, top), Size(plateW, plateH), corner)
+        drawRoundRect(red.al(0.65f * a), Offset(left, top), Size(plateW, plateH), corner, style = g.thin)
+        drawCentered(title, cx, top + pad + tH / 2f, red.al(a))
+        if (src != null) drawCentered(src, cx, top + pad + tH + sH / 2f, red.al(0.85f * a))
+        lowest = top + plateH
     } else {
-        drawCentered(g.coords ?: g.lblNoCoords, cx, ringBottom + room * 0.58f, Accent.al(0.85f * a))
+        val lr = g.coords ?: g.lblNoCoords
+        val y = ringBottom + room * 0.58f
+        drawCentered(lr, cx, y, Accent.al(0.85f * a))
     }
-    g.sunLine?.let { drawCentered(it, cx, ringBottom + room * 0.80f, Color.White.al(0.7f * a)) }
+    g.sunLine?.let {
+        val y = ringBottom + room * 0.80f
+        // под плашкой строка восхода/заката рисуется, только если для неё хватает места
+        if (title == null || y - it.size.height * 0.5f >= lowest + 2f * u) {
+            drawCentered(it, cx, y, Color.White.al(0.7f * a))
+        }
+    }
     val rumb = g.rumbs[((deg + 11.25f) / 22.5f).toInt() % 16]
     val y = ringBottom + room * 0.92f
     if (e.isTrue) {
@@ -822,9 +891,14 @@ private fun DrawScope.drawSkyBodies(g: Gfx, e: CompassEngine, cx: Float, cy: Flo
     val s = g.sky ?: return
     val u = g.u
     fun distance(alt: Float) = r + (if (alt > 0f) 16f + 24f * (alt / 90f).coerceAtMost(1f) else 11f) * u
+    // кольцо стало шире: значки у горизонта и над головой не должны вылезать за края Canvas
+    val edge = 14f * u
     fun place(az: Float, d: Float): Offset {
         val an = angleDiff(az, e.arrowDeg) * DEG2RAD
-        return Offset(cx + d * sin(an), cy - d * cos(an))
+        return Offset(
+            (cx + d * sin(an)).coerceIn(edge, size.width - edge),
+            (cy - d * cos(an)).coerceAtLeast(edge)
+        )
     }
 
     val sunD = distance(s.sunAlt)
@@ -881,11 +955,12 @@ private fun DrawScope.drawChips(g: Gfx, e: CompassEngine, cy: Float, r: Float, a
     val speed = gn?.let { "${Math.round(it.speedMps * 3.6f)} км/ч" } ?: "—"
     val course = gn?.takeIf { it.speedMps >= 1.5f }?.let { "${Math.round(it.bearingDeg) % 360}°" } ?: "—"
     val tilt = "${Math.round(acos(abs(e.levelZ).coerceAtMost(1f)) * RAD_TO_DEG)}°"
-    val right = size.width - g.chipW
+    val left = g.chipInset
+    val right = size.width - g.chipW - g.chipInset
     val bottom = cy + r + 22f * g.u
-    drawChip(g, "ВЫСОТА", alt, 0f, 8f * g.u, a)
+    drawChip(g, "ВЫСОТА", alt, left, 8f * g.u, a)
     drawChip(g, "СКОРОСТЬ", speed, right, 8f * g.u, a)
-    drawChip(g, "КУРС GPS", course, 0f, bottom, a)
+    drawChip(g, "КУРС GPS", course, left, bottom, a)
     drawChip(g, "НАКЛОН", tilt, right, bottom, a)
 }
 
@@ -918,8 +993,8 @@ private fun DrawScope.drawCardinalMarks(g: Gfx, e: CompassEngine, cx: Float, cy:
             Offset(cx + r * 1.045f * sn, cy - r * 1.045f * cs),
             (1.5f + 1.3f * lk) * u
         )
-        val lx = cx + r * 1.115f * sn
-        val ly = cy - r * 1.115f * cs
+        val lx = cx + r * CARD_LETTER_R * sn
+        val ly = cy - r * CARD_LETTER_R * cs
         scale(0.72f + 0.45f * lk, Offset(lx, ly)) {
             drawCentered(g.cardLetters[i], lx, ly, col.al((0.75f + 0.25f * lk) * a * k))
         }
@@ -931,8 +1006,8 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     val w = size.width
     val h = size.height
     val cx = w / 2f
-    val cy = h * 0.37f
-    val r = minOf(w * 0.36f, h * 0.29f)
+    val cy = h * DIAL_CY
+    val r = dialR(g, w, h)
     val c = Offset(cx, cy)
 
     // экранный угол острия (по часовой от верха); во время входной анимации к курсу добавлен «раскрут»
@@ -942,7 +1017,7 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     // буквы сторон света теперь тонкие метки на кольце (drawCardinalMarks), на циферблате их нет
     drawDial(
         g, cx, cy, r, 0f, a, Cyan, e.intro01, needle, 1f + 1.5f * e.cardFlash01,
-        showCardinals = false
+        showCardinals = false, labelR = DIAL_LABEL_R, guideR = GUIDE_R
     )
 
     // импульс кольца в момент прохода N/E/S/W
@@ -955,7 +1030,7 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
 
     // Земля в центре: выезжает при входе; север глобуса смотрит на настоящий север
     val gk = ((e.intro01 - 0.15f) / 0.6f).coerceIn(0f, 1f)
-    val gr = r * 0.50f * easeOutBack(gk)
+    val gr = r * GLOBE_R * easeOutBack(gk)
     if (gk > 0f) {
         g.earth.drawGlobe(this, cx, cy, gr, e.arrowDeg, e.parX, e.parY, a * gk, u)
     }
@@ -964,10 +1039,10 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     val nx = -e.parX * r * 0.10f
     val ny = -e.parY * r * 0.10f
 
-    // стрелка лежит снаружи глобуса (от 0.55 r до острия 0.66 r) и точку на Земле не закрывает
-    val inner = r * 0.55f
-    val tip = r * 0.66f
-    val half = r * 0.05f
+    // стрелка у внешнего края, между Землёй и кольцом (от 0.80 r до острия 0.91 r): точку на Земле не закрывает
+    val inner = r * ARROW_BASE_R
+    val tip = r * COMET_TIP_R
+    val half = r * 0.045f
     g.path.reset()
     g.path.moveTo(cx, cy - tip)
     g.path.lineTo(cx - half, cy - inner)
@@ -998,7 +1073,7 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
 
         // голова кометы на острие
         val th = needle * DEG2RAD
-        val head = Offset(cx + r * 0.66f * sin(th), cy - r * 0.66f * cos(th))
+        val head = Offset(cx + tip * sin(th), cy - tip * cos(th))
         drawCircle(Accent.al(0.14f * a), 17f * u, head)
         drawCircle(Accent.al(0.30f * a), 10f * u, head)
         drawCircle(Accent.al(0.95f * a), 5.5f * u, head)
@@ -1059,8 +1134,8 @@ private fun DrawScope.drawCalibration(g: Gfx, e: CompassEngine) {
     val w = size.width
     val h = size.height
     val cx = w / 2f
-    val cy = h * 0.37f
-    val r = minOf(w * 0.36f, h * 0.29f)
+    val cy = h * DIAL_CY
+    val r = dialR(g, w, h)
     val c = Offset(cx, cy)
 
     if (k >= 0.01f) {
@@ -1148,8 +1223,8 @@ private fun DrawScope.drawNorthLock(g: Gfx, e: CompassEngine) {
     val w = size.width
     val h = size.height
     val cx = w / 2f
-    val cy = h * 0.37f
-    val r = minOf(w * 0.36f, h * 0.29f)
+    val cy = h * DIAL_CY
+    val r = dialR(g, w, h)
     val c = Offset(cx, cy)
     val idx = e.lockShown
     val col = LOCK_COLORS[idx]
@@ -1192,8 +1267,8 @@ private fun DrawScope.drawModeSwitch(g: Gfx, e: CompassEngine, prev: CompassMode
     val w = size.width
     val h = size.height
     val cx = w / 2f
-    val cy = h * 0.37f
-    val r = minOf(w * 0.36f, h * 0.29f)
+    val cy = h * DIAL_CY
+    val r = dialR(g, w, h)
     val c = Offset(cx, cy)
 
     if (b < 0.45f) {
@@ -1234,3 +1309,5 @@ private fun DrawScope.drawCometTail(g: Gfx, e: CompassEngine, cx: Float, cy: Flo
         if (k > 0.78f) drawCircle(Color.White.al((k - 0.78f) * 3.5f * a), 1.1f * u, p)
     }
 }
+
+
