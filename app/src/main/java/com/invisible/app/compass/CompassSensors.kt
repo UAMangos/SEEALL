@@ -61,6 +61,9 @@ class CompassSensors(context: Context) {
 
     private var started = false
 
+    /** false при подмене GPS: Fused берёт склонение по системной (ложной) точке, поэтому его не слушаем. */
+    var trustLocation = true
+
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             when (event.sensor.type) {
@@ -181,7 +184,7 @@ class CompassSensors(context: Context) {
     private fun publishHeading() {
         val r = reading
         val now = SystemClock.elapsedRealtime()
-        if (FUSED_ENABLED && fusedAtMs != 0L && now - fusedAtMs < FUSED_STALE_MS) {
+        if (FUSED_ENABLED && trustLocation && fusedAtMs != 0L && now - fusedAtMs < FUSED_STALE_MS) {
             r.azimuthDeg = wrap360(fusedHeading)
             r.northRef = if (FUSED_HEADING_IS_TRUE_NORTH) NorthRef.TRUE else NorthRef.MAGNETIC
             r.fusedActive = true

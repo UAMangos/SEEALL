@@ -179,8 +179,11 @@ fun CompassScreen(
         liveMode.value = saved.isLive
     }
 
-    LaunchedEffect(location) {
-        engine.setLocation(location)
+    LaunchedEffect(location, gps.spoof) {
+        val spoofed = gps.spoof != 0
+        sensors.trustLocation = !spoofed
+        // при подмене склонение считается по последней нормальной точке, даже если ей больше 30 минут
+        engine.setLocation(if (spoofed) location?.copy(timeMs = System.currentTimeMillis()) else location)
         gfx.setCoords(location)
         gfx.altitudeM = location?.altitudeM?.takeIf { it != 0.0 }
     }
