@@ -83,6 +83,7 @@ import com.invisible.app.compass.CompassLocation
 import com.invisible.app.compass.CompassSensors
 import com.invisible.app.compass.CompassSound
 import com.invisible.app.compass.DEG2RAD
+import com.invisible.app.compass.EarthGlobe
 import com.invisible.app.compass.TAIL_N
 import com.invisible.app.compass.angleDiff
 import com.invisible.app.data.datastore.SettingsRepository
@@ -106,7 +107,7 @@ import kotlin.math.sin
 private enum class CompassMode(val id: String, val title: String, val description: String) {
     ARROW(
         "arrow", "Стрелка",
-        "Планеты N, E, S, W на орбите, стрелка-комета с хвостом. Солнце и Луна за кольцом: чем выше в небе, тем дальше."
+        "3D-Земля с днём и ночью в реальном времени, ваша точка пульсирует. Стрелка-комета; Солнце и Луна за кольцом."
     ),
     AURORA(
         "aurora", "Аврора",
@@ -169,6 +170,8 @@ fun CompassScreen(
         }
     }
     val gfx = remember(density) { Gfx(density, textMeasurer) }
+    // текстуры Земли (res/drawable-nodpi: earth_day, earth_night) грузятся вне главного потока; нет файлов — запасные
+    LaunchedEffect(gfx) { gfx.earth.loadTextures(context) }
 
     // следит только за точностью магнитометра: при низкой точности включается анимация калибровки
     val watcher = remember { CompassAccuracyWatcher(context) { low -> engine.needsCalibration = low } }
@@ -193,6 +196,11 @@ fun CompassScreen(
         gfx.setCoords(location)
         gfx.altitudeM = location?.altitudeM?.takeIf { it != 0.0 }
     }
+    // глобус: при подмене GPS берётся только проверенная точка из CompassGps, ложная не используется
+    val globeLoc = if (gps.spoof != 0) gps.location else location
+    LaunchedEffect(globeLoc?.latitude, globeLoc?.longitude, gfx) {
+        gfx.earth.setTarget(globeLoc?.latitude, globeLoc?.longitude)
+    }
     LaunchedEffect(gps.status, gfx) { gfx.setStatus(gps.status) }
     LaunchedEffect(gps.spoof, gfx) { gfx.setSpoof(gps.spoof) }
     LaunchedEffect(course, gfx) {
@@ -206,6 +214,7 @@ fun CompassScreen(
         val at = location
         while (true) {
             gfx.updateSky(at?.let { CompassAstro.compute(it.latitude, it.longitude, System.currentTimeMillis()) })
+            gfx.updateSun(System.currentTimeMillis())
             delay(30_000)
         }
     }
@@ -439,7 +448,6 @@ private val PlanetMagenta = Color(0xFFFF4FD8)
 private val PlanetGreen = Color(0xFF7CFF6B)
 private val SunCore = Color(0xFFFFE9A8)
 private val PLANET_COLORS = arrayOf(Accent, Cyan, PlanetMagenta, PlanetGreen)
-private val PLANET_R = floatArrayOf(11f, 8.5f, 9.5f, 8f)
 private val LOCK_COLORS = arrayOf(Accent, Cyan, PlanetMagenta, PlanetGreen)
 
 /**
@@ -528,6 +536,14 @@ private class Gfx(d: Density, private val tm: TextMeasurer) {
         if (s == coordText) return
         coordText = s
         coords = tm.measure(s, coordStyle)
+    }
+
+    /** 3D-Земля: шейдер и текстуры создаются один раз. */
+    val earth = EarthGlobe()
+
+    fun updateSun(nowMs: Long) {
+        val sub = CompassAstro.subsolar(nowMs)
+        earth.setSun(sub.latDeg, sub.lonDeg)
     }
 
     var sky: SkyState? = null
@@ -883,7 +899,33 @@ private fun DrawScope.drawChip(g: Gfx, title: String, value: String, x: Float, y
     drawCentered(g.chip(value), mid, y + 23f * g.u, Color.White.al(0.95f * a))
 }
 
-// ---------- Стрелка: Солнечная система ----------
+// ---------- Стрелка: 3D-Земля в центре ----------
+
+/** N, E, S, W — тонкие метки на кольце: поворачиваются вместе с севером, буква снаружи кольца. */
+private fun DrawScope.drawCardinalMarks(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float) {
+    val u = g.u
+    val k = ((e.intro01 - 0.25f) / 0.75f).coerceIn(0f, 1f)
+    if (k <= 0f) return
+    for (i in 0 until 4) {
+        val ang = (-e.arrowDeg + 90f * i) * DEG2RAD
+        val sn = sin(ang)
+        val cs = cos(ang)
+        val col = PLANET_COLORS[i]
+        val lk = if (e.lockShown == i) e.northLock01 else 0f
+        drawLine(
+            col.al((0.85f + 0.15f * lk) * a * k),
+            Offset(cx + r * 0.955f * sn, cy - r * 0.955f * cs),
+            Offset(cx + r * 1.045f * sn, cy - r * 1.045f * cs),
+            (1.5f + 1.3f * lk) * u
+        )
+        val lx = cx + r * 1.115f * sn
+        val ly = cy - r * 1.115f * cs
+        scale(0.72f + 0.45f * lk, Offset(lx, ly)) {
+            drawCentered(g.cardLetters[i], lx, ly, col.al((0.75f + 0.25f * lk) * a * k))
+        }
+    }
+}
+
 private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     val u = g.u
     val w = size.width
@@ -897,7 +939,7 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     val spin = if (e.intro01 < 1f) 540f * (1f - easeOutBack(e.intro01)) else 0f
     val needle = -(e.arrowDeg + spin)
 
-    // буквы сторон света рисуют сами планеты, поэтому на циферблате их нет
+    // буквы сторон света теперь тонкие метки на кольце (drawCardinalMarks), на циферблате их нет
     drawDial(
         g, cx, cy, r, 0f, a, Cyan, e.intro01, needle, 1f + 1.5f * e.cardFlash01,
         showCardinals = false
@@ -909,20 +951,32 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
         drawCircle(Accent.al(0.55f * cf * a), r + (3f + 8f * (1f - cf)) * u, c, style = g.glow)
     }
     drawSkyRing(g, e, cx, cy, r, a)
+    drawCardinalMarks(g, e, cx, cy, r, a)
 
-    // объём: система парит над циферблатом и сдвигается против наклона, а тень остаётся «на стекле»
+    // Земля в центре: выезжает при входе; север глобуса смотрит на настоящий север
+    val gk = ((e.intro01 - 0.15f) / 0.6f).coerceIn(0f, 1f)
+    val gr = r * 0.50f * easeOutBack(gk)
+    if (gk > 0f) {
+        g.earth.drawGlobe(this, cx, cy, gr, e.arrowDeg, e.parX, e.parY, a * gk, u)
+    }
+
+    // объём: стрелка и комета парят над циферблатом и сдвигаются против наклона, тень остаётся «на стекле»
     val nx = -e.parX * r * 0.10f
     val ny = -e.parY * r * 0.10f
 
+    // стрелка лежит снаружи глобуса (от 0.55 r до острия 0.66 r) и точку на Земле не закрывает
+    val inner = r * 0.55f
+    val tip = r * 0.66f
+    val half = r * 0.05f
     g.path.reset()
-    g.path.moveTo(cx, cy - r * 0.66f)
-    g.path.lineTo(cx - r * 0.10f, cy)
-    g.path.lineTo(cx + r * 0.10f, cy)
+    g.path.moveTo(cx, cy - tip)
+    g.path.lineTo(cx - half, cy - inner)
+    g.path.lineTo(cx + half, cy - inner)
     g.path.close()
     g.path2.reset()
-    g.path2.moveTo(cx, cy + r * 0.66f)
-    g.path2.lineTo(cx - r * 0.10f, cy)
-    g.path2.lineTo(cx + r * 0.10f, cy)
+    g.path2.moveTo(cx, cy + tip)
+    g.path2.lineTo(cx - half, cy + inner)
+    g.path2.lineTo(cx + half, cy + inner)
     g.path2.close()
 
     translate(left = 2.5f * u, top = 4f * u) {
@@ -933,7 +987,6 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     }
 
     translate(left = nx, top = ny) {
-        // стрелка стала тонким «лучом» под кометой
         rotate(degrees = needle, pivot = c) {
             drawPath(g.path, Accent.al(0.14f * a), style = g.glowWide)
             drawPath(g.path, Accent.al(0.50f * a))
@@ -941,7 +994,6 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
             drawPath(g.path2, Cyan.al(0.55f * a), style = g.thin)
         }
 
-        drawPlanets(g, e, cx, cy, r, a)
         drawCometTail(g, e, cx, cy, r, a)
 
         // голова кометы на острие
@@ -951,14 +1003,11 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
         drawCircle(Accent.al(0.30f * a), 10f * u, head)
         drawCircle(Accent.al(0.95f * a), 5.5f * u, head)
         drawCircle(Color.White.al(0.95f * a), 3f * u, head)
-
-        // Солнце в центре
-        val sp = 1f + 0.08f * sin(e.orbitPhase * 2f)
-        drawCircle(Accent.al(0.10f * a), 17f * u * sp, c)
-        drawCircle(Accent.al(0.22f * a), 11f * u * sp, c)
-        drawCircle(SunCore.al(0.95f * a), 5.5f * u, c)
-        drawCircle(Color.White.al(0.95f * a), 2.6f * u, c)
     }
+
+    // моя точка пульсирует поверх всего, что рисуется в центре
+    if (gk > 0f) g.earth.drawPin(this, cx, cy, gr, a * gk, u)
+
     drawSkyBodies(g, e, cx, cy, r, a)
     drawChips(g, e, cy, r, a)
 
@@ -1126,12 +1175,6 @@ private fun DrawScope.drawNorthLock(g: Gfx, e: CompassEngine) {
                 1.8f * u
             )
         }
-
-        // увеличенная буква N поверх обычной
-        val ly = cy - r * 0.66f
-        scale(1f + 0.5f * n, Offset(cx, ly)) {
-            drawCentered(g.cardLetters[idx], cx, ly, col.al(n))
-        }
     }
 
     if (bst >= 0.01f) {
@@ -1175,49 +1218,6 @@ private fun DrawScope.drawModeSwitch(g: Gfx, e: CompassEngine, prev: CompassMode
         val iq = 1f - q
         drawCircle(Color.White.al(iq * iq * 0.8f), r * (0.06f + 1.04f * q), c, style = g.ring)
         drawCircle(Cyan.al(iq * iq * 0.4f), r * (0.06f + 0.9f * q), c, style = g.glow)
-    }
-}
-
-/** Солнечная система: N, E, S, W — планеты на орбите; при повороте раскачиваются как маятники. */
-private fun DrawScope.drawPlanets(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float) {
-    val u = g.u
-    val k = ((e.intro01 - 0.25f) / 0.75f).coerceIn(0f, 1f)
-    if (k <= 0f) return
-    val ks = easeOutBack(k)
-    val orR = r * 0.50f
-    val c = Offset(cx, cy)
-
-    drawCircle(Cyan.al(0.16f * a * k), orR, c, style = g.thin)
-    for (i in 0 until 4) {
-        val col = PLANET_COLORS[i]
-        // отклонение планеты от курса стрелки: чем сильнее качнуло, тем дальше планета уходит от Солнца
-        val dev = angleDiff(e.arrowDeg, e.planetAng[i])
-        val sway = 2.2f * sin(e.orbitPhase + i * 1.7f)
-        val ang = (-e.planetAng[i] + 90f * i + sway) * DEG2RAD
-        val rad = orR * (1f + (abs(dev) * 0.004f).coerceAtMost(0.12f)) * ks
-        val px = cx + rad * sin(ang)
-        val py = cy - rad * cos(ang)
-        val p = Offset(px, py)
-        val lk = if (e.lockShown == i) e.northLock01 else 0f
-        val rr = PLANET_R[i] * u * ks * (1f + 0.35f * lk)
-
-        drawLine(col.al(0.14f * a * k), c, p, 1f * u)
-        drawCircle(col.al((0.16f + 0.30f * lk) * a * k), rr * (2.5f + 0.8f * lk), p)
-        drawCircle(col.al(0.28f * a * k), rr * 1.5f, p)
-        drawCircle(col.al(0.95f * a * k), rr, p)
-        drawCircle(Color.Black.al(0.28f * a * k), rr * 0.55f, Offset(px + rr * 0.30f, py + rr * 0.32f))
-        drawCircle(Color.White.al(0.55f * a * k), rr * 0.26f, Offset(px - rr * 0.33f, py - rr * 0.35f))
-        if (lk < 0.05f) {
-            drawCentered(g.cardLetters[i], px, py, BgVoid.al(0.92f * a * k))
-        }
-        if (i == 0) {
-            // у планеты N есть маленькая луна
-            val mp = e.orbitPhase * 3f
-            drawCircle(
-                Color.White.al(0.80f * a * k), 1.8f * u,
-                Offset(px + rr * 2.1f * cos(mp), py + rr * 1.2f * sin(mp))
-            )
-        }
     }
 }
 

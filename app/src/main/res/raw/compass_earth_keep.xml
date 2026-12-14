@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Не даёт сжатию ресурсов удалить текстуры Земли: к ним обращаются по имени (getIdentifier). -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/earth_day,@drawable/earth_night" />

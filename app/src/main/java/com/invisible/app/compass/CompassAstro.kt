@@ -25,6 +25,9 @@ data class SkyState(
     val blue: Boolean get() = sunAlt > -6f && sunAlt <= -4f
 }
 
+/** Подсолнечная точка на Земле: широта = склонение Солнца, долгота — где Солнце сейчас в зените (восток +). */
+data class SubSolar(val latDeg: Float, val lonDeg: Float)
+
 /** Упрощённые астрономические формулы (точность около градуса), работают без сети. */
 object CompassAstro {
     private const val RAD = PI / 180.0
@@ -61,6 +64,15 @@ object CompassAstro {
         val alt = asin(sin(phi) * sin(eq.dec) + cos(phi) * cos(eq.dec) * cos(h))
         val az = atan2(sin(h), cos(h) * sin(phi) - tan(eq.dec) * cos(phi)) + PI
         return (az / RAD).toFloat() to (alt / RAD).toFloat()
+    }
+
+    /** Подсолнечная точка на момент [nowMs]: по ней строится граница дня и ночи на глобусе. */
+    fun subsolar(nowMs: Long): SubSolar {
+        val d = days(nowMs)
+        val s = sun(d)
+        var lon = s.ra / RAD - (280.16 + 360.9856235 * d)
+        lon = ((lon + 180.0) % 360.0 + 360.0) % 360.0 - 180.0
+        return SubSolar((s.dec / RAD).toFloat(), lon.toFloat())
     }
 
     fun compute(lat: Double, lon: Double, nowMs: Long): SkyState {

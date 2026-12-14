@@ -1,0 +1,516 @@
+package com.invisible.app.compass
+
+import android.content.Context
+import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.sin
+
+private const val PI_F = 3.1415927f
+
+/** Скорость вращения Земли, пока координат нет, °/с, и широта «обзора» в этом режиме. */
+private const val SPIN_DPS = 4f
+private const val REST_LAT = 18f
+
+/** Насколько сильно наклон телефона поворачивает глобус (радианы на единицу parX/parY). */
+private const val PARALLAX_K = 0.30f
+
+/**
+ * AGSL: орфографическая проекция шара. Всё считается в системе координат Земли:
+ * uBx/uBy/uBz — векторы Земли для экранных осей x (вправо), y (вниз) и «на зрителя»,
+ * uSun — направление на Солнце. Граница дня и ночи — dot(нормаль, Солнце) = 0.
+ * Выход — премультиплицированный цвет (шар + тонкое свечение атмосферы вокруг).
+ */
+private const val EARTH_AGSL = """
+uniform shader dayTex;
+uniform shader nightTex;
+uniform float4 uGeo;
+uniform float4 uBx;
+uniform float4 uBy;
+uniform float4 uBz;
+uniform float4 uSun;
+uniform float4 uTex;
+
+const float PI = 3.14159265;
+
+float4 halo(float2 q, float r) {
+    float h = max(r - 1.0, 0.0);
+    float2 d = q / max(r, 0.0001);
+    float3 el = d.x * uBx.xyz + d.y * uBy.xyz;
+    float lit = smoothstep(-0.35, 0.45, dot(el, uSun.xyz));
+    float g = exp(-h * 60.0) * 0.50 + exp(-h * 14.0) * 0.12;
+    float fade = 1.0 - smoothstep(0.08, 0.15, h);
+    float a = g * (0.22 + 0.78 * lit) * fade;
+    float3 c = mix(float3(0.10, 0.22, 0.60), float3(0.38, 0.68, 1.0), lit);
+    return float4(c * a, a);
+}
+
+half4 main(float2 fc) {
+    float R = uGeo.z;
+    float2 q = (fc - uGeo.xy) / R;
+    float r = length(q);
+    float aa = 1.5 / R;
+    float4 hl = halo(q, r);
+    if (r > 1.0 + aa) {
+        return half4(hl * uBx.w);
+    }
+
+    float z = sqrt(max(0.0, 1.0 - r * r));
+    float3 e = q.x * uBx.xyz + q.y * uBy.xyz + z * uBz.xyz;
+    float lat = asin(clamp(e.z, -1.0, 1.0));
+    float lon = atan(e.y, e.x);
+    float2 uv = float2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
+
+    float3 dayC = float3(dayTex.eval(float2(uv.x * uTex.x, uv.y * uTex.y)).rgb);
+    float3 nightC = float3(nightTex.eval(float2(uv.x * uTex.z, uv.y * uTex.w)).rgb);
+
+    float3 sunD = uSun.xyz;
+    float ndl = dot(e, sunD);
+
+    // мягкие сумерки: плавный переход от ночи ко дню около границы
+    float dayK = smoothstep(-0.14, 0.10, ndl);
+    float shade = 0.55 + 0.55 * clamp(ndl, 0.0, 1.0);
+    float3 dayCol = dayC * shade;
+    float tt = (ndl + 0.02) / 0.075;
+    float tw = exp(-tt * tt);
+    dayCol = mix(dayCol, dayCol * float3(1.25, 0.72, 0.42), tw * 0.55);
+
+    // ночная сторона: огни городов и слабый силуэт материков
+    float3 nightCol = nightC * 2.3 + dayC * float3(0.020, 0.034, 0.070);
+    nightCol += float3(0.020, 0.040, 0.110) * tw * (1.0 - dayK);
+
+    float3 col = mix(nightCol, dayCol, dayK);
+
+    // блик Солнца на океане
+    float oceanM = smoothstep(0.06, 0.22, dayC.b - dayC.r);
+    float3 hv = sunD + uBz.xyz;
+    float hlen = length(hv);
+    float3 hh = hlen > 0.001 ? hv / hlen : uBz.xyz;
+    float eh = max(dot(e, hh), 0.0);
+    float sp = pow(eh, 150.0) * 0.95 + pow(eh, 24.0) * 0.14;
+    col += float3(1.0, 0.93, 0.80) * sp * oceanM * smoothstep(0.0, 0.25, ndl);
+
+    // тонкое свечение атмосферы по краю
+    float rim = pow(1.0 - z, 2.6);
+    float3 atm = mix(float3(0.08, 0.18, 0.46), float3(0.32, 0.64, 1.0), smoothstep(-0.25, 0.45, ndl));
+    float breathe = 0.95 + 0.05 * sin(uGeo.w * 1.3);
+    col += atm * rim * (0.28 + 0.72 * smoothstep(-0.25, 0.40, ndl)) * 0.95 * breathe;
+
+    col = clamp(col, 0.0, 1.0);
+    float sa = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r);
+    float3 outC = col * sa + hl.rgb * (1.0 - sa);
+    float outA = sa + hl.a * (1.0 - sa);
+    return half4(float4(outC, outA) * uBx.w);
+}
+"""
+
+private val PinColor = Color(0xFFFF4FD8)
+
+/**
+ * 3D-Земля для режима «Стрелка». Шейдер, BitmapShader, кисть, Path и Stroke создаются один раз;
+ * в кадре только float-вычисления и setFloatUniform. Если картинок в res/drawable-nodpi нет, текстуры
+ * генерируются на месте; если AGSL не собрался, рисуется простой запасной шар.
+ */
+class EarthGlobe {
+    private var shader: RuntimeShader? = null
+    private var brush: ShaderBrush? = null
+    private var installed = false
+    private var loading = false
+    private var broken = false
+
+    // ---- ориентация и время ----
+    private var viewLat = REST_LAT
+    private var viewLon = 0f
+    private var hasTarget = false
+    private var tLat = 0f
+    private var tLon = 0f
+    private var pinEx = 0f
+    private var pinEy = 0f
+    private var pinEz = 1f
+    private var pinFade = 0f
+    private var lastNs = 0L
+    private var dt = 0.016f
+    private var time = 0f
+
+    // ---- Солнце в системе Земли ----
+    private var sunX = 1f
+    private var sunY = 0f
+    private var sunZ = 0f
+
+    /** Базис: bx (0..2), by (3..5), bz (6..8) — векторы Земли для экранных осей. */
+    private val basis = FloatArray(9)
+
+    private val nightPath = Path()
+    private var strokeU = 0f
+    private var ringStroke = Stroke(1f)
+    private var rimStroke = Stroke(1f)
+
+    /** Положение Солнца над Землёй: широта и долгота подсолнечной точки, градусы. */
+    fun setSun(latDeg: Float, lonDeg: Float) {
+        val la = latDeg * DEG2RAD
+        val lo = lonDeg * DEG2RAD
+        sunX = cos(la) * cos(lo)
+        sunY = cos(la) * sin(lo)
+        sunZ = sin(la)
+    }
+
+    /** Проверенная точка пользователя; null — координат нет, Земля вращается сама. */
+    fun setTarget(lat: Double?, lon: Double?) {
+        if (lat == null || lon == null) {
+            hasTarget = false
+            return
+        }
+        tLat = lat.coerceIn(-89.0, 89.0).toFloat()
+        tLon = lon.toFloat()
+        val la = tLat * DEG2RAD
+        val lo = tLon * DEG2RAD
+        pinEx = cos(la) * cos(lo)
+        pinEy = cos(la) * sin(lo)
+        pinEz = sin(la)
+        hasTarget = true
+    }
+
+    /** Загружает текстуры (или строит запасные) вне главного потока и собирает шейдер. */
+    suspend fun loadTextures(context: Context) {
+        if (installed || loading) return
+        loading = true
+        val app = context.applicationContext
+        val pair = withContext(Dispatchers.Default) { runCatching { buildTextures(app) }.getOrNull() }
+        install(pair?.first, pair?.second)
+        loading = false
+    }
+
+    private fun install(day: Bitmap?, night: Bitmap?) {
+        try {
+            if (day == null || night == null) throw IllegalStateException("no textures")
+            val sh = RuntimeShader(EARTH_AGSL)
+            sh.setInputShader("dayTex", makeShader(day))
+            sh.setInputShader("nightTex", makeShader(night))
+            sh.setFloatUniform("uTex", day.width.toFloat(), day.height.toFloat(), night.width.toFloat(), night.height.toFloat())
+            shader = sh
+            brush = ShaderBrush(sh)
+        } catch (t: Throwable) {
+            broken = true
+        }
+        installed = true
+    }
+
+    private fun makeShader(b: Bitmap): BitmapShader {
+        val s = BitmapShader(b, Shader.TileMode.REPEAT, Shader.TileMode.CLAMP)
+        s.setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
+        return s
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Рисование
+    // ------------------------------------------------------------------------------------
+
+    /** Шар с атмосферой. [rad] — радиус шара, px; [headingDeg] — курс, чтобы север глобуса смотрел на север. */
+    fun drawGlobe(
+        ds: DrawScope, cx: Float, cy: Float, rad: Float,
+        headingDeg: Float, parX: Float, parY: Float, alpha: Float, u: Float
+    ) {
+        if (rad < 3f) return
+        val now = System.nanoTime()
+        dt = if (lastNs == 0L) 0.016f else ((now - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.1f)
+        lastNs = now
+        time += dt
+        if (time > 100_000f) time -= 100_000f
+        stepView()
+        stepBasis(headingDeg, parX, parY)
+        pinFade += ((if (hasTarget) 1f else 0f) - pinFade) * (1f - exp(-dt / 0.5f))
+
+        val sh = shader
+        val br = brush
+        if (!broken && sh != null && br != null) {
+            try {
+                sh.setFloatUniform("uGeo", cx, cy, rad, time)
+                sh.setFloatUniform("uBx", basis[0], basis[1], basis[2], alpha)
+                sh.setFloatUniform("uBy", basis[3], basis[4], basis[5], 0f)
+                sh.setFloatUniform("uBz", basis[6], basis[7], basis[8], 0f)
+                sh.setFloatUniform("uSun", sunX, sunY, sunZ, 0f)
+                ds.drawCircle(br, rad * 1.14f, Offset(cx, cy))
+                return
+            } catch (t: Throwable) {
+                broken = true
+            }
+        }
+        if (installed) drawFallback(ds, cx, cy, rad, alpha, u) else drawPlaceholder(ds, cx, cy, rad, alpha)
+    }
+
+    /** Моя точка: пульсирует на глобусе, виден только когда она обращена к зрителю. Рисовать после стрелки. */
+    fun drawPin(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float, u: Float) {
+        if (rad < 3f || pinFade < 0.01f) return
+        val nx = pinEx * basis[0] + pinEy * basis[1] + pinEz * basis[2]
+        val ny = pinEx * basis[3] + pinEy * basis[4] + pinEz * basis[5]
+        val nz = pinEx * basis[6] + pinEy * basis[7] + pinEz * basis[8]
+        val t = ((nz - 0.03f) / 0.19f).coerceIn(0f, 1f)
+        val vis = pinFade * t * t * (3f - 2f * t) * alpha
+        if (vis < 0.01f) return
+        ensureStrokes(u)
+        val p = Offset(cx + rad * nx, cy + rad * ny)
+        val p1 = (time * 0.9f) % 1f
+        val p2 = (p1 + 0.5f) % 1f
+        val k1 = 1f - p1
+        val k2 = 1f - p2
+        ds.drawCircle(PinColor.copy(alpha = 0.85f * k1 * k1 * vis), (3f + 20f * p1) * u, p, style = ringStroke)
+        ds.drawCircle(PinColor.copy(alpha = 0.85f * k2 * k2 * vis), (3f + 20f * p2) * u, p, style = ringStroke)
+        ds.drawCircle(PinColor.copy(alpha = 0.22f * vis), 9f * u, p)
+        ds.drawCircle(PinColor.copy(alpha = vis), 4.2f * u, p)
+        ds.drawCircle(Color.White.copy(alpha = 0.95f * vis), 1.9f * u, p)
+    }
+
+    private fun ensureStrokes(u: Float) {
+        if (strokeU == u) return
+        strokeU = u
+        ringStroke = Stroke(1.5f * u)
+        rimStroke = Stroke(1.6f * u)
+    }
+
+    private fun stepView() {
+        if (hasTarget) {
+            val k = 1f - exp(-dt / 0.55f)
+            viewLat += (tLat - viewLat) * k
+            viewLon = wrapLon(viewLon + angleDiff(tLon, viewLon) * k)
+        } else {
+            viewLon = wrapLon(viewLon + SPIN_DPS * dt)
+            viewLat += (REST_LAT - viewLat) * (1f - exp(-dt / 0.8f))
+        }
+    }
+
+    private fun wrapLon(x: Float): Float {
+        var v = x
+        while (v > 180f) v -= 360f
+        while (v < -180f) v += 360f
+        return v
+    }
+
+    /**
+     * Базис вида: центр — (viewLat, viewLon), север Земли повёрнут на экране на угол -heading
+     * (по часовой от верха), поэтому при повороте телефона север глобуса смотрит на настоящий север.
+     * Наклон телефона слегка поворачивает шар (параллакс).
+     */
+    private fun stepBasis(headingDeg: Float, parX: Float, parY: Float) {
+        val la = viewLat * DEG2RAD
+        val lo = viewLon * DEG2RAD
+        val sLa = sin(la)
+        val cLa = cos(la)
+        val sLo = sin(lo)
+        val cLo = cos(lo)
+        // P — на зрителя, N — север, E — восток в точке обзора
+        val pX = cLa * cLo
+        val pY = cLa * sLo
+        val pZ = sLa
+        val nX = -sLa * cLo
+        val nY = -sLa * sLo
+        val nZ = cLa
+        val eX = -sLo
+        val eY = cLo
+        val rho = -headingDeg * DEG2RAD
+        val sr = sin(rho)
+        val cr = cos(rho)
+        // экранный x (вправо) и y (вниз) в системе Земли
+        val xX = nX * sr + eX * cr
+        val xY = nY * sr + eY * cr
+        val xZ = nZ * sr
+        val yX = -nX * cr + eX * sr
+        val yY = -nY * cr + eY * sr
+        val yZ = -nZ * cr
+
+        val a = parX * PARALLAX_K
+        val b = -parY * PARALLAX_K
+        val ca = cos(a)
+        val sa = sin(a)
+        val cb = cos(b)
+        val sb = sin(b)
+        val m00 = ca
+        val m01 = sa * sb
+        val m02 = -sa * cb
+        val m11 = cb
+        val m12 = sb
+        val m20 = sa
+        val m21 = -ca * sb
+        val m22 = ca * cb
+
+        basis[0] = m00 * xX + m01 * yX + m02 * pX
+        basis[1] = m00 * xY + m01 * yY + m02 * pY
+        basis[2] = m00 * xZ + m01 * yZ + m02 * pZ
+        basis[3] = m11 * yX + m12 * pX
+        basis[4] = m11 * yY + m12 * pY
+        basis[5] = m11 * yZ + m12 * pZ
+        basis[6] = m20 * xX + m21 * yX + m22 * pX
+        basis[7] = m20 * xY + m21 * yY + m22 * pY
+        basis[8] = m20 * xZ + m21 * yZ + m22 * pZ
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Запасные варианты рисования
+    // ------------------------------------------------------------------------------------
+
+    private fun drawPlaceholder(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float) {
+        ds.drawCircle(Color(0xFF07121F).copy(alpha = 0.9f * alpha), rad, Offset(cx, cy))
+    }
+
+    /** Если AGSL недоступен: плоский шар с настоящей границей дня и ночи (эллипс терминатора). */
+    private fun drawFallback(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float, u: Float) {
+        ensureStrokes(u)
+        val c = Offset(cx, cy)
+        ds.drawCircle(Color(0xFF2A78C2).copy(alpha = alpha), rad, c)
+        val sx = sunX * basis[0] + sunY * basis[1] + sunZ * basis[2]
+        val sy = sunX * basis[3] + sunY * basis[4] + sunZ * basis[5]
+        val sz = sunX * basis[6] + sunY * basis[7] + sunZ * basis[8]
+        val len = hypot(sx, sy)
+        val ux = if (len > 1e-4f) sx / len else 1f
+        val uy = if (len > 1e-4f) sy / len else 0f
+        val wx = -uy
+        val wy = ux
+        nightPath.reset()
+        val n = 24
+        for (i in 0..n) {
+            val t = PI_F * i / n
+            val x = cx + rad * (cos(t) * wx - sin(t) * ux)
+            val y = cy + rad * (cos(t) * wy - sin(t) * uy)
+            if (i == 0) nightPath.moveTo(x, y) else nightPath.lineTo(x, y)
+        }
+        for (i in 0..n) {
+            val t = PI_F - PI_F * i / n
+            val x = cx + rad * (cos(t) * wx - sz * sin(t) * ux)
+            val y = cy + rad * (cos(t) * wy - sz * sin(t) * uy)
+            nightPath.lineTo(x, y)
+        }
+        nightPath.close()
+        ds.drawPath(nightPath, Color(0xFF030814).copy(alpha = 0.82f * alpha))
+        ds.drawCircle(Color(0xFF64A8FF).copy(alpha = 0.55f * alpha), rad, c, style = rimStroke)
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Текстуры: файлы из res/drawable-nodpi (earth_day, earth_night) или запасные
+    // ------------------------------------------------------------------------------------
+
+    private fun buildTextures(ctx: Context): Pair<Bitmap, Bitmap> {
+        val res = ctx.resources
+        val pkg = ctx.packageName
+        val day = decode(res, res.getIdentifier("earth_day", "drawable", pkg))
+        val night = if (day != null) decode(res, res.getIdentifier("earth_night", "drawable", pkg)) else null
+        val dayBmp = day ?: proceduralDay()
+        val nightBmp = night ?: nightFromDay(dayBmp)
+        return Pair(dayBmp, nightBmp)
+    }
+
+    private fun decode(res: Resources, id: Int): Bitmap? {
+        if (id == 0) return null
+        return runCatching {
+            val o = BitmapFactory.Options()
+            o.inScaled = false
+            o.inPreferredConfig = Bitmap.Config.ARGB_8888
+            BitmapFactory.decodeResource(res, id, o)
+        }.getOrNull()
+    }
+
+    private fun hash3(x: Int, y: Int, z: Int): Float {
+        var h = x * 374761393 + y * 668265263 + z * 1274126177
+        h = (h xor (h ushr 13)) * 1103515245
+        h = h xor (h ushr 16)
+        return (h and 0xFFFF) / 65535f
+    }
+
+    private fun mixF(a: Float, b: Float, t: Float) = a + (b - a) * t
+
+    private fun noise3(x: Float, y: Float, z: Float): Float {
+        val xi = floor(x).toInt()
+        val yi = floor(y).toInt()
+        val zi = floor(z).toInt()
+        var fx = x - xi
+        var fy = y - yi
+        var fz = z - zi
+        fx = fx * fx * (3f - 2f * fx)
+        fy = fy * fy * (3f - 2f * fy)
+        fz = fz * fz * (3f - 2f * fz)
+        val x00 = mixF(hash3(xi, yi, zi), hash3(xi + 1, yi, zi), fx)
+        val x10 = mixF(hash3(xi, yi + 1, zi), hash3(xi + 1, yi + 1, zi), fx)
+        val x01 = mixF(hash3(xi, yi, zi + 1), hash3(xi + 1, yi, zi + 1), fx)
+        val x11 = mixF(hash3(xi, yi + 1, zi + 1), hash3(xi + 1, yi + 1, zi + 1), fx)
+        return mixF(mixF(x00, x10, fy), mixF(x01, x11, fy), fz)
+    }
+
+    private fun rgb(r: Float, g: Float, b: Float): Int =
+        (0xFF shl 24) or ((r * 255f).toInt().coerceIn(0, 255) shl 16) or
+            ((g * 255f).toInt().coerceIn(0, 255) shl 8) or (b * 255f).toInt().coerceIn(0, 255)
+
+    /** Запасная дневная карта: океан, материки из шума, полярные шапки (без шва по долготе). */
+    private fun proceduralDay(): Bitmap {
+        val w = 512
+        val h = 256
+        val px = IntArray(w * h)
+        for (y in 0 until h) {
+            val lat = (0.5f - (y + 0.5f) / h) * PI_F
+            val cl = cos(lat)
+            val sl = sin(lat)
+            for (x in 0 until w) {
+                val lon = ((x + 0.5f) / w - 0.5f) * 2f * PI_F
+                val ex = cl * cos(lon) * 2.1f
+                val ey = cl * sin(lon) * 2.1f
+                val ez = sl * 2.1f
+                val n = noise3(ex, ey, ez) * 0.55f + noise3(ex * 2.1f, ey * 2.1f, ez * 2.1f) * 0.30f +
+                    noise3(ex * 4.4f, ey * 4.4f, ez * 4.4f) * 0.15f
+                px[y * w + x] = when {
+                    abs(lat) > 1.25f -> rgb(0.93f, 0.96f, 0.98f)
+                    n > 0.52f -> {
+                        val t = ((n - 0.52f) * 5f).coerceIn(0f, 1f)
+                        rgb(mixF(0.29f, 0.55f, t), mixF(0.54f, 0.48f, t), mixF(0.24f, 0.33f, t))
+                    }
+                    else -> {
+                        val d = (n / 0.52f).coerceIn(0f, 1f)
+                        val k = d * d
+                        rgb(mixF(0.04f, 0.10f, k), mixF(0.16f, 0.36f, k), mixF(0.33f, 0.62f, k))
+                    }
+                }
+            }
+        }
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /** Запасная ночная карта: огни кучками на суше (суша — где не «океанский» синий). */
+    private fun nightFromDay(day: Bitmap): Bitmap {
+        val w = 512
+        val h = 256
+        val small = Bitmap.createScaledBitmap(day, w, h, true)
+        val src = IntArray(w * h)
+        small.getPixels(src, 0, w, 0, 0, w, h)
+        val out = IntArray(w * h)
+        for (y in 0 until h) {
+            val polar = abs(0.5f - (y + 0.5f) / h) > 0.36f
+            for (x in 0 until w) {
+                val c = src[y * w + x]
+                val r = (c shr 16) and 255
+                val b = c and 255
+                val land = (b - r) < 20 && !polar
+                val cluster = noise3(x * 0.09f, y * 0.09f, 3f)
+                val v = hash3(x * 7, y * 13, 5)
+                out[y * w + x] = if (land && cluster > 0.52f && v > 0.90f) {
+                    val k = 0.5f + 0.5f * v
+                    rgb(1.0f * k, 0.78f * k, 0.40f * k)
+                } else {
+                    rgb(0.008f, 0.012f, 0.030f)
+                }
+            }
+        }
+        return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+    }
+}
