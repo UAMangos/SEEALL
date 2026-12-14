@@ -1,11 +1,14 @@
 package com.invisible.app.ui.screens
 
+import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -75,6 +78,7 @@ import com.invisible.app.compass.CompassAstro
 import com.invisible.app.compass.CompassEngine
 import com.invisible.app.compass.SkyState
 import com.invisible.app.compass.CompassGnssCourse
+import com.invisible.app.compass.CompassGps
 import com.invisible.app.compass.CompassLocation
 import com.invisible.app.compass.CompassSensors
 import com.invisible.app.compass.DEG2RAD
@@ -136,6 +140,21 @@ fun CompassScreen(
     // true, пока выбран режим «Аврора»: у неё своя вибрация, тики сторон света отключены
     val liveMode = remember { mutableStateOf(false) }
 
+    // свой источник координат: если вызывающий код их не передал, берём из GPS
+    val gps = remember { CompassGps(context) }
+    val location = lastLocation ?: gps.location
+    val course = gnssCourse ?: gps.course
+    val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        gps.start()
+    }
+    LaunchedEffect(Unit) {
+        if (!gps.hasPermission()) {
+            askLocation.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            )
+        }
+    }
+
     val sensors = remember { CompassSensors(context) }
     val engine = remember {
         CompassEngine(sensors.reading).also { en ->
@@ -160,17 +179,23 @@ fun CompassScreen(
         liveMode.value = saved.isLive
     }
 
-    LaunchedEffect(lastLocation) { engine.setLocation(lastLocation) }
-    LaunchedEffect(lastLocation, gfx) { gfx.setCoords(lastLocation) }
-    LaunchedEffect(gnssCourse, gfx) {
-        engine.gnssCourse = gnssCourse
-        gfx.gnss = gnssCourse
+    LaunchedEffect(location) {
+        engine.setLocation(location)
+        gfx.setCoords(location)
+        gfx.altitudeM = location?.altitudeM?.takeIf { it != 0.0 }
     }
-    // Солнце и Луна считаются на телефоне, без сети; обновление раз в 30 с
-    LaunchedEffect(lastLocation, gfx) {
-        gfx.altitudeM = lastLocation?.altitudeM
+    LaunchedEffect(gps.status, gfx) { gfx.setStatus(gps.status) }
+    LaunchedEffect(course, gfx) {
+        engine.gnssCourse = course
+        gfx.gnss = course
+    }
+    // Солнце и Луна: пересчёт раз в 30 с или при смещении примерно на километр
+    val latKey = location?.let { Math.round(it.latitude * 100) }
+    val lonKey = location?.let { Math.round(it.longitude * 100) }
+    LaunchedEffect(latKey, lonKey, gfx) {
+        val at = location
         while (true) {
-            gfx.updateSky(lastLocation?.let { CompassAstro.compute(it.latitude, it.longitude, System.currentTimeMillis()) })
+            gfx.updateSky(at?.let { CompassAstro.compute(it.latitude, it.longitude, System.currentTimeMillis()) })
             delay(30_000)
         }
     }
@@ -183,10 +208,12 @@ fun CompassScreen(
                 Lifecycle.Event.ON_RESUME -> {
                     sensors.start()
                     watcher.start()
+                    gps.start()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     sensors.stop()
                     watcher.stop()
+                    gps.stop()
                 }
                 else -> Unit
             }
@@ -196,11 +223,13 @@ fun CompassScreen(
         } else {
             sensors.start()
             watcher.start()
+            gps.start()
         }
         onDispose {
             owner?.lifecycle?.removeObserver(observer)
             sensors.stop()
             watcher.stop()
+            gps.stop()
         }
     }
 
@@ -443,7 +472,12 @@ private class Gfx(d: Density, private val tm: TextMeasurer) {
     val rumbs: Array<TextLayoutResult> = Array(16) { tm.measure(RUMBS[it], rumbStyle) }
 
     val lblMag = tm.measure("МАГН.", smallStyle)
-    val lblNoCoords = tm.measure("Координаты: нет данных GPS", smallStyle)
+    var lblNoCoords = tm.measure("Поиск спутников…", smallStyle)
+        private set
+
+    fun setStatus(text: String) {
+        lblNoCoords = tm.measure(text, smallStyle)
+    }
     val lblCalib = tm.measure("Покачайте телефон «восьмёркой»", smallStyle)
 
     /** Подпись координат под курсом; null, пока координат нет. Перемеряется только при смене текста (раз в несколько секунд GPS). */
@@ -770,8 +804,8 @@ private fun DrawScope.drawChips(g: Gfx, e: CompassEngine, cy: Float, r: Float, a
     val tilt = "${Math.round(acos(abs(e.levelZ).coerceAtMost(1f)) * RAD_TO_DEG)}°"
     val right = size.width - g.chipW
     val bottom = cy + r - 14f * g.u
-    drawChip(g, "ВЫСОТА", alt, 0f, 0f, a)
-    drawChip(g, "СКОРОСТЬ", speed, right, 0f, a)
+    drawChip(g, "ВЫСОТА", alt, 0f, 8f * g.u, a)
+    drawChip(g, "СКОРОСТЬ", speed, right, 8f * g.u, a)
     drawChip(g, "КУРС GPS", course, 0f, bottom, a)
     drawChip(g, "НАКЛОН", tilt, right, bottom, a)
 }
