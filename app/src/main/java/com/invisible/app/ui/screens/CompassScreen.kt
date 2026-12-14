@@ -38,6 +38,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -70,7 +71,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.invisible.app.audio.AudioEngine
+import com.invisible.app.compass.CompassAstro
 import com.invisible.app.compass.CompassEngine
+import com.invisible.app.compass.SkyState
 import com.invisible.app.compass.CompassGnssCourse
 import com.invisible.app.compass.CompassLocation
 import com.invisible.app.compass.CompassSensors
@@ -84,31 +87,28 @@ import com.invisible.app.ui.theme.BodyStyle
 import com.invisible.app.ui.theme.NeonAmber
 import com.invisible.app.ui.theme.NeonCyan
 import com.invisible.app.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/** Три режима: «Стрелка» рисуется в Canvas из потока CompassReading, «Аврора» и «Аврора 3D» — отдельные композиции. Любой неизвестный id (в том числе сохранённые раньше «magnet», «sky», «field») даёт [ARROW]. */
+/** Два режима: «Стрелка» рисуется в Canvas, «Аврора» — отдельная композиция. Неизвестный id даёт [ARROW]. */
 private enum class CompassMode(val id: String, val title: String, val description: String) {
     ARROW(
         "arrow", "Стрелка",
-        "Планеты N, E, S, W качаются на орбите, а стрелка-комета тянет хвост из частиц. Пузырёк — наклон."
+        "Планеты N, E, S, W качаются на орбите, а стрелка-комета тянет хвост из частиц. На кольце — Солнце и Луна."
     ),
     AURORA(
         "aurora", "Аврора",
         "Северное сияние над горизонтом строго на севере поверх камеры. Без доступа к камере — ночное небо."
-    ),
-    LANDSCAPE(
-        "landscape", "Аврора 3D",
-        "Горы слоями, озеро с отражением, ели и сияние; рельеф можно взять реальный. Сверху: Камера / Виртуальный пейзаж."
     );
-
     /** Режим со своей отрисовкой и датчиками: Canvas экрана для него ничего не рисует. */
-    val isLive: Boolean get() = this == AURORA || this == LANDSCAPE
+    val isLive: Boolean get() = this == AURORA
 
     companion object {
         fun fromId(id: String?): CompassMode = entries.firstOrNull { it.id == id } ?: ARROW
@@ -133,7 +133,7 @@ fun CompassScreen(
 
     val anomalyCallback by rememberUpdatedState(onMagneticAnomaly)
 
-    // true, пока выбран режим «Аврора» или «Аврора 3D»: у них своя вибрация, тики сторон света отключены
+    // true, пока выбран режим «Аврора»: у неё своя вибрация, тики сторон света отключены
     val liveMode = remember { mutableStateOf(false) }
 
     val sensors = remember { CompassSensors(context) }
@@ -162,7 +162,18 @@ fun CompassScreen(
 
     LaunchedEffect(lastLocation) { engine.setLocation(lastLocation) }
     LaunchedEffect(lastLocation, gfx) { gfx.setCoords(lastLocation) }
-    LaunchedEffect(gnssCourse) { engine.gnssCourse = gnssCourse }
+    LaunchedEffect(gnssCourse, gfx) {
+        engine.gnssCourse = gnssCourse
+        gfx.gnss = gnssCourse
+    }
+    // Солнце и Луна считаются на телефоне, без сети; обновление раз в 30 с
+    LaunchedEffect(lastLocation, gfx) {
+        gfx.altitudeM = lastLocation?.altitudeM
+        while (true) {
+            gfx.updateSky(lastLocation?.let { CompassAstro.compute(it.latitude, it.longitude, System.currentTimeMillis()) })
+            delay(30_000)
+        }
+    }
 
     // датчики и Fused-клиент: подписка по жизненному циклу, отписка в onDispose
     DisposableEffect(sensors) {
@@ -271,18 +282,14 @@ fun CompassScreen(
                 drawCalibration(gfx, engine)
             }
 
-            // «Аврора» / «Аврора 3D»: появляются после схлопывания старого режима (вторая половина кроссфейда)
+            // «Аврора»: появляются после схлопывания старого режима (вторая половина кроссфейда)
             if (selected.isLive) {
                 Box(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = ((blend.value - 0.5f) / 0.5f).coerceIn(0f, 1f) }
                 ) {
-                    if (selected == CompassMode.LANDSCAPE) {
-                        CompassAuroraLandscape(Modifier.fillMaxSize(), lastLocation)
-                    } else {
-                        CompassAuroraAR(Modifier.fillMaxSize())
-                    }
+                    CompassAuroraAR(Modifier.fillMaxSize())
                 }
             }
             }
@@ -436,7 +443,7 @@ private class Gfx(d: Density, private val tm: TextMeasurer) {
     val rumbs: Array<TextLayoutResult> = Array(16) { tm.measure(RUMBS[it], rumbStyle) }
 
     val lblMag = tm.measure("МАГН.", smallStyle)
-    val lblTrue = tm.measure("ИСТ.", smallStyle)
+    val lblNoCoords = tm.measure("Координаты: нет данных GPS", smallStyle)
     val lblCalib = tm.measure("Покачайте телефон «восьмёркой»", smallStyle)
 
     /** Подпись координат под курсом; null, пока координат нет. Перемеряется только при смене текста (раз в несколько секунд GPS). */
@@ -453,6 +460,39 @@ private class Gfx(d: Density, private val tm: TextMeasurer) {
         if (s == coordText) return
         coordText = s
         coords = tm.measure(s, coordStyle)
+    }
+
+    var sky: SkyState? = null
+        private set
+    var sunLine: TextLayoutResult? = null
+        private set
+    var gnss: CompassGnssCourse? = null
+    var altitudeM: Double? = null
+    private val chipCache = HashMap<String, TextLayoutResult>()
+    val chipW = 78f * u
+    val chipH = 34f * u
+
+    fun chip(text: String): TextLayoutResult {
+        if (chipCache.size > 300) chipCache.clear()
+        return chipCache.getOrPut(text) { tm.measure(text, coordStyle) }
+    }
+
+    fun updateSky(s: SkyState?) {
+        sky = s
+        sunLine = s?.let {
+            val light = when {
+                it.golden -> " · золотой час"
+                it.blue -> " · синий час"
+                else -> ""
+            }
+            tm.measure("Восход ${hm(it.sunriseMs)} · Закат ${hm(it.sunsetMs)}$light", smallStyle)
+        }
+    }
+
+    private fun hm(ms: Long?): String {
+        if (ms == null) return "—"
+        val c = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+        return "%02d:%02d".format(c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE))
     }
 
     fun advance(gi: Int): Float = if (gi <= 9) cell else glyphs[gi].size.width.toFloat()
@@ -522,7 +562,7 @@ private fun DrawScope.drawGlyphRow(g: Gfx, n: Int, cx: Float, cy: Float, color: 
 private fun DrawScope.drawMode(g: Gfx, e: CompassEngine, mode: CompassMode, a: Float) {
     when (mode) {
         CompassMode.ARROW -> drawArrowMode(g, e, a)
-        CompassMode.AURORA, CompassMode.LANDSCAPE -> Unit // рисуются отдельными композициями
+        CompassMode.AURORA -> Unit // рисуется отдельной композицией
     }
 }
 
@@ -657,40 +697,93 @@ private fun DrawScope.drawGnssMarker(g: Gfx, e: CompassEngine, cx: Float, cy: Fl
     )
 }
 
-/** Курс цифрами, под ним координаты, румб и подпись МАГН./ИСТ. под кольцом. */
+/** Курс цифрами, под ним координаты, восход/закат и румб (МАГН. — только пока нет истинного севера). */
 private fun DrawScope.drawReadout(g: Gfx, e: CompassEngine, deg: Float, cx: Float, h: Float, ringBottom: Float, a: Float) {
     val room = h - ringBottom
     val n = g.putHeading(deg)
-    drawGlyphRow(g, n, cx, ringBottom + room * 0.40f, Color.White.al(0.95f * a))
-    g.coords?.let { drawCentered(it, cx, ringBottom + room * 0.62f, Accent.al(0.85f * a)) }
+    drawGlyphRow(g, n, cx, ringBottom + room * 0.28f, Color.White.al(0.95f * a))
+    drawCentered(g.coords ?: g.lblNoCoords, cx, ringBottom + room * 0.57f, Accent.al(0.85f * a))
+    g.sunLine?.let { drawCentered(it, cx, ringBottom + room * 0.74f, Color.White.al(0.7f * a)) }
     val rumb = g.rumbs[((deg + 11.25f) / 22.5f).toInt() % 16]
-    val y2 = ringBottom + room * 0.80f
-    drawCentered(rumb, cx - 30f * g.u, y2, Cyan.al(0.95f * a))
-    drawCentered(if (e.isTrue) g.lblTrue else g.lblMag, cx + 30f * g.u, y2, Color.White.al(0.65f * a))
-}
-
-/** Кольцо пузырька уровня (под стрелкой): приглушается, когда телефон стоит вертикально. */
-private fun DrawScope.drawLevelRing(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float) {
-    val rr = r * 0.18f
-    val k = ((abs(e.levelZ) - 0.6f) / 0.3f).coerceIn(0.25f, 1f)
-    drawCircle(Cyan.al(0.45f * a * k), rr, Offset(cx, cy), style = g.thin)
-    drawLine(Cyan.al(0.25f * a * k), Offset(cx - rr, cy), Offset(cx + rr, cy), 1f * g.u)
-    drawLine(Cyan.al(0.25f * a * k), Offset(cx, cy - rr), Offset(cx, cy + rr), 1f * g.u)
-}
-
-/** Сам пузырёк (над стрелкой): уходит к верхней стороне по данным уровня из CompassReading. */
-private fun DrawScope.drawLevelDot(e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float) {
-    val rr = r * 0.18f
-    val k = ((abs(e.levelZ) - 0.6f) / 0.3f).coerceIn(0.25f, 1f)
-    var bu = e.levelX / 0.26f
-    var bv = -e.levelY / 0.26f
-    val bm = hypot(bu, bv)
-    if (bm > 1f) {
-        bu /= bm; bv /= bm
+    val y = ringBottom + room * 0.90f
+    if (e.isTrue) {
+        drawCentered(rumb, cx, y, Cyan.al(0.95f * a))
+    } else {
+        drawCentered(rumb, cx - 30f * g.u, y, Cyan.al(0.95f * a))
+        drawCentered(g.lblMag, cx + 30f * g.u, y, Color.White.al(0.65f * a))
     }
-    val br = rr * 0.28f
-    val range = rr - br
-    drawCircle(Cyan.al(0.95f * a * k), br, Offset(cx + bu * range, cy + bv * range))
+}
+
+/** Мягкая подсветка кольца в золотой и синий час. */
+private fun DrawScope.drawSkyRing(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float) {
+    val s = g.sky ?: return
+    val col = when {
+        s.golden -> Color(0xFFFFB238)
+        s.blue -> Color(0xFF4F7BFF)
+        else -> return
+    }
+    val k = 0.8f + 0.2f * sin(e.orbitPhase * 2f)
+    drawCircle(col.al(0.22f * k * a), r + 2f * g.u, Offset(cx, cy), style = g.glowWide)
+    drawCircle(col.al(0.55f * k * a), r, Offset(cx, cy), style = g.ring)
+}
+
+/** Солнце и Луна на кольце по своему азимуту; под горизонтом — приглушены. */
+private fun DrawScope.drawSkyBodies(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float) {
+    val s = g.sky ?: return
+    val u = g.u
+
+    val sa = angleDiff(s.sunAz, e.arrowDeg) * DEG2RAD
+    val sun = Offset(cx + r * sin(sa), cy - r * cos(sa))
+    val sk = if (s.sunAlt > -0.833f) a else 0.35f * a
+    drawCircle(Accent.al(0.25f * sk), 15f * u, sun)
+    drawCircle(Color(0xFFFFC83D).al(sk), 8f * u, sun)
+    drawCircle(SunCore.al(sk), 4.5f * u, sun)
+
+    val ma = angleDiff(s.moonAz, e.arrowDeg) * DEG2RAD
+    val mx = cx + r * sin(ma)
+    val my = cy - r * cos(ma)
+    val mk = if (s.moonAlt > 0f) a else 0.35f * a
+    val mr = 8f * u
+    drawCircle(Color(0xFF2A3350).al(mk), mr, Offset(mx, my))
+    // освещённая часть: растущая Луна светит справа (в южном полушарии — слева)
+    val side = (if (s.moonPhase < 0.5f) 1f else -1f) * (if (s.south) -1f else 1f)
+    val term = cos(s.moonPhase * TWO_PI_F)
+    g.path.reset()
+    for (i in 0..32) {
+        val outer = i <= 16
+        val t = (if (outer) -90f + i * 11.25f else 90f - (i - 16) * 11.25f) * DEG2RAD
+        val x = mx + side * mr * cos(t) * (if (outer) 1f else term)
+        val y = my + mr * sin(t)
+        if (i == 0) g.path.moveTo(x, y) else g.path.lineTo(x, y)
+    }
+    g.path.close()
+    drawPath(g.path, Color(0xFFE8EEFF).al(mk))
+    drawCircle(Color.White.al(0.5f * mk), mr, Offset(mx, my), style = g.thin)
+}
+
+/** Четыре чипа по углам вокруг кольца: высота, скорость, курс движения, наклон. */
+private fun DrawScope.drawChips(g: Gfx, e: CompassEngine, cy: Float, r: Float, a: Float) {
+    val gn = g.gnss?.takeIf { System.currentTimeMillis() - it.timeMs < 10_000L }
+    val alt = g.altitudeM?.let { "${Math.round(it)} м" } ?: "—"
+    val speed = gn?.let { "${Math.round(it.speedMps * 3.6f)} км/ч" } ?: "—"
+    val course = gn?.takeIf { it.speedMps >= 1.5f }?.let { "${Math.round(it.bearingDeg) % 360}°" } ?: "—"
+    val tilt = "${Math.round(acos(abs(e.levelZ).coerceAtMost(1f)) * RAD_TO_DEG)}°"
+    val right = size.width - g.chipW
+    val bottom = cy + r - 14f * g.u
+    drawChip(g, "ВЫСОТА", alt, 0f, 0f, a)
+    drawChip(g, "СКОРОСТЬ", speed, right, 0f, a)
+    drawChip(g, "КУРС GPS", course, 0f, bottom, a)
+    drawChip(g, "НАКЛОН", tilt, right, bottom, a)
+}
+
+private fun DrawScope.drawChip(g: Gfx, title: String, value: String, x: Float, y: Float, a: Float) {
+    val corner = CornerRadius(10f * g.u, 10f * g.u)
+    val sz = Size(g.chipW, g.chipH)
+    drawRoundRect(Cyan.al(0.08f * a), Offset(x, y), sz, corner)
+    drawRoundRect(Cyan.al(0.4f * a), Offset(x, y), sz, corner, style = g.thin)
+    val mid = x + g.chipW / 2f
+    scale(0.7f, Offset(mid, y + 9f * g.u)) { drawCentered(g.chip(title), mid, y + 9f * g.u, Cyan.al(0.9f * a)) }
+    drawCentered(g.chip(value), mid, y + 23f * g.u, Color.White.al(0.95f * a))
 }
 
 // ---------- Стрелка: Солнечная система ----------
@@ -699,8 +792,8 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     val w = size.width
     val h = size.height
     val cx = w / 2f
-    val cy = h * 0.40f
-    val r = minOf(w * 0.44f, h * 0.36f)
+    val cy = h * 0.37f
+    val r = minOf(w * 0.44f, h * 0.32f)
     val c = Offset(cx, cy)
 
     // экранный угол острия (по часовой от верха); во время входной анимации к курсу добавлен «раскрут»
@@ -718,7 +811,7 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     if (cf > 0.01f) {
         drawCircle(Accent.al(0.55f * cf * a), r + (3f + 8f * (1f - cf)) * u, c, style = g.glow)
     }
-    drawLevelRing(g, e, cx, cy, r, a)
+    drawSkyRing(g, e, cx, cy, r, a)
 
     // объём: система парит над циферблатом и сдвигается против наклона, а тень остаётся «на стекле»
     val nx = -e.parX * r * 0.10f
@@ -769,7 +862,8 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
         drawCircle(SunCore.al(0.95f * a), 5.5f * u, c)
         drawCircle(Color.White.al(0.95f * a), 2.6f * u, c)
     }
-    drawLevelDot(e, cx, cy, r, a)
+    drawSkyBodies(g, e, cx, cy, r, a)
+    drawChips(g, e, cy, r, a)
 
     drawGlare(g, e, cx, cy, r, a)
     drawReadout(g, e, e.arrowDeg, cx, h, cy + r, a)
@@ -819,8 +913,8 @@ private fun DrawScope.drawCalibration(g: Gfx, e: CompassEngine) {
     val w = size.width
     val h = size.height
     val cx = w / 2f
-    val cy = h * 0.40f
-    val r = minOf(w * 0.44f, h * 0.36f)
+    val cy = h * 0.37f
+    val r = minOf(w * 0.44f, h * 0.32f)
     val c = Offset(cx, cy)
 
     if (k >= 0.01f) {
@@ -908,8 +1002,8 @@ private fun DrawScope.drawNorthLock(g: Gfx, e: CompassEngine) {
     val w = size.width
     val h = size.height
     val cx = w / 2f
-    val cy = h * 0.40f
-    val r = minOf(w * 0.44f, h * 0.36f)
+    val cy = h * 0.37f
+    val r = minOf(w * 0.44f, h * 0.32f)
     val c = Offset(cx, cy)
     val idx = e.lockShown
     val col = LOCK_COLORS[idx]
@@ -958,8 +1052,8 @@ private fun DrawScope.drawModeSwitch(g: Gfx, e: CompassEngine, prev: CompassMode
     val w = size.width
     val h = size.height
     val cx = w / 2f
-    val cy = h * 0.40f
-    val r = minOf(w * 0.44f, h * 0.36f)
+    val cy = h * 0.37f
+    val r = minOf(w * 0.44f, h * 0.32f)
     val c = Offset(cx, cy)
 
     if (b < 0.45f) {

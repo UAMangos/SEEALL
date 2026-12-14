@@ -1,0 +1,107 @@
+package com.invisible.app.compass
+
+import java.util.Calendar
+import kotlin.math.PI
+import kotlin.math.acos
+import kotlin.math.asin
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sign
+import kotlin.math.sin
+import kotlin.math.tan
+
+/** Положение Солнца и Луны: азимуты от истинного севера, высоты в градусах, фаза 0 — новолуние, 0.5 — полнолуние. */
+data class SkyState(
+    val sunAz: Float,
+    val sunAlt: Float,
+    val moonAz: Float,
+    val moonAlt: Float,
+    val moonPhase: Float,
+    val sunriseMs: Long?,
+    val sunsetMs: Long?,
+    val south: Boolean
+) {
+    val golden: Boolean get() = sunAlt > -4f && sunAlt < 6f
+    val blue: Boolean get() = sunAlt > -6f && sunAlt <= -4f
+}
+
+/** Упрощённые астрономические формулы (точность около градуса), работают без сети. */
+object CompassAstro {
+    private const val RAD = PI / 180.0
+    private const val OBLIQUITY = 23.4397 * RAD
+    private const val STEP_MS = 5 * 60_000L
+
+    private class Eq(val ra: Double, val dec: Double, val dist: Double)
+
+    private fun days(ms: Long) = ms / 86_400_000.0 - 10957.5
+
+    private fun equatorial(l: Double, b: Double, dist: Double) = Eq(
+        atan2(sin(l) * cos(OBLIQUITY) - tan(b) * sin(OBLIQUITY), cos(l)),
+        asin(sin(b) * cos(OBLIQUITY) + cos(b) * sin(OBLIQUITY) * sin(l)),
+        dist
+    )
+
+    private fun sun(d: Double): Eq {
+        val m = (357.5291 + 0.98560028 * d) * RAD
+        val c = (1.9148 * sin(m) + 0.02 * sin(2 * m) + 0.0003 * sin(3 * m)) * RAD
+        return equatorial(m + c + (102.9372 + 180.0) * RAD, 0.0, 149_598_000.0)
+    }
+
+    private fun moon(d: Double): Eq {
+        val l = (218.316 + 13.176396 * d) * RAD
+        val m = (134.963 + 13.064993 * d) * RAD
+        val f = (93.272 + 13.229350 * d) * RAD
+        return equatorial(l + 6.289 * RAD * sin(m), 5.128 * RAD * sin(f), 385_001.0 - 20_905.0 * cos(m))
+    }
+
+    /** Азимут и высота, градусы. */
+    private fun horizontal(eq: Eq, d: Double, lat: Double, lon: Double): Pair<Float, Float> {
+        val h = (280.16 + 360.9856235 * d + lon) * RAD - eq.ra
+        val phi = lat * RAD
+        val alt = asin(sin(phi) * sin(eq.dec) + cos(phi) * cos(eq.dec) * cos(h))
+        val az = atan2(sin(h), cos(h) * sin(phi) - tan(eq.dec) * cos(phi)) + PI
+        return (az / RAD).toFloat() to (alt / RAD).toFloat()
+    }
+
+    fun compute(lat: Double, lon: Double, nowMs: Long): SkyState {
+        val d = days(nowMs)
+        val s = sun(d)
+        val m = moon(d)
+        val (sunAz, sunAlt) = horizontal(s, d, lat, lon)
+        val (moonAz, moonAlt) = horizontal(m, d, lat, lon)
+
+        val elong = acos((sin(s.dec) * sin(m.dec) + cos(s.dec) * cos(m.dec) * cos(s.ra - m.ra)).coerceIn(-1.0, 1.0))
+        val inc = atan2(s.dist * sin(elong), m.dist - s.dist * cos(elong))
+        val limb = atan2(
+            cos(s.dec) * sin(s.ra - m.ra),
+            sin(s.dec) * cos(m.dec) - cos(s.dec) * sin(m.dec) * cos(s.ra - m.ra)
+        )
+        val phase = 0.5 + 0.5 * inc * sign(limb) / PI
+
+        // восход и закат за местные сутки: шаг 5 минут с линейной интерполяцией
+        var t = Calendar.getInstance().apply {
+            timeInMillis = nowMs
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        fun height(ms: Long): Float {
+            val x = days(ms)
+            return horizontal(sun(x), x, lat, lon).second + 0.833f
+        }
+        var rise: Long? = null
+        var set: Long? = null
+        var prev = height(t)
+        repeat(288) {
+            val next = height(t + STEP_MS)
+            if ((prev < 0f) != (next < 0f)) {
+                val cross = t + (STEP_MS * (prev / (prev - next))).toLong()
+                if (next >= 0f) rise = cross else set = cross
+            }
+            prev = next
+            t += STEP_MS
+        }
+        return SkyState(sunAz, sunAlt, moonAz, moonAlt, phase.toFloat(), rise, set, lat < 0)
+    }
+}
