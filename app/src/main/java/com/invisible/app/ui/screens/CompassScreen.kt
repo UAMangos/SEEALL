@@ -107,6 +107,7 @@ import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Два режима: «Стрелка» рисуется в Canvas, «Аврора» — отдельная композиция. Неизвестный id даёт [ARROW]. */
@@ -347,8 +348,9 @@ fun CompassScreen(
             Canvas(
                 Modifier
                     // циферблат шире полей экрана: Canvas выступает за поля Column на CANVAS_BLEED_DP с каждой стороны
+                    // при зуме Земли выступ растёт до полей Column, и Canvas занимает всю ширину экрана
                     .layout { measurable, constraints ->
-                        val bleed = CANVAS_BLEED_DP.dp.roundToPx()
+                        val bleed = (CANVAS_BLEED_DP + (SCREEN_PAD_DP - CANVAS_BLEED_DP) * expandAnim.value).dp.roundToPx()
                         val wide = constraints.maxWidth + 2 * bleed
                         val placeable = measurable.measure(constraints.copy(minWidth = wide, maxWidth = wide))
                         layout(constraints.maxWidth, placeable.height) { placeable.place(-bleed, 0) }
@@ -397,10 +399,14 @@ fun CompassScreen(
                 )
             }
 
-            // переключатель и описание гаснут при зуме Земли; место за ними остаётся, чтобы Canvas не менял высоту
+            // переключатель и описание гаснут при зуме Земли, а их место отдаётся Canvas: его высота плавно растёт
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .layout { measurable, constraints ->
+                        val p = measurable.measure(constraints)
+                        layout(p.width, (p.height * (1f - expandAnim.value)).roundToInt()) { p.place(0, 0) }
+                    }
                     .graphicsLayer { alpha = 1f - expandAnim.value }
             ) {
                 ModeSwitch(selected = selected, onSelect = { if (!expandedEarth) select(it) })
@@ -500,14 +506,16 @@ private const val ARROW_BASE_R = 0.80f
 private const val DIAL_LABEL_R = 0.835f
 
 /** Развёрнутая Земля (тап): радиус шара, направляющая окружность и основание/острие стрелки у внешнего ободка. */
-private const val GLOBE_R_EXP = 0.85f
+private const val GLOBE_R_EXP = 0.86f
 private const val GUIDE_R_EXP = 0.885f
 private const val ARROW_BASE_R_EXP = 0.91f
 private const val TIP_R_EXP = 1.0f
-/** Радиус кольца при зуме в долях ширины экрана: кольцо вместе с метками занимает ~95 % ширины. */
-private const val EXPAND_RING_K = 0.455f
-/** Сверху при зуме остаётся место под компактный азимут, dp. */
-private const val EXPAND_TOP_DP = 64f
+/** Отступ внешнего кольца от края экрана при зуме, dp: кольцо вместе с метками занимает ~96 % ширины. */
+private const val EXPAND_SIDE_DP = 8f
+/** Зазор между компактным азимутом и верхом кольца при зуме, dp. */
+private const val EXPAND_GAP_DP = 10f
+/** Боковое поле Column с Canvas, dp: при зуме Canvas выходит за него и занимает всю ширину экрана. */
+private const val SCREEN_PAD_DP = 16
 
 private fun mix(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
@@ -520,17 +528,20 @@ private fun dialRadius(g: Gfx, w: Float, h: Float): Float {
     val base = dialR(g, w, h)
     val ex = g.expand
     if (ex <= 0f) return base
-    val screenW = w - 2f * CANVAS_BLEED_DP * g.u
-    val full = minOf(screenW * EXPAND_RING_K, (h - (EXPAND_TOP_DP + 8f) * g.u) / 2.1f)
+    // при зуме Canvas на всю ширину экрана: кольцо от края до края с отступом EXPAND_SIDE_DP, высота его не сжимает
+    val full = minOf(w * 0.5f - EXPAND_SIDE_DP * g.u, (h - expandTop(g) - 8f * g.u) * 0.5f)
     return mix(base, maxOf(full, base), ex)
 }
 
-/** Текущий центр кольца по вертикали: при зуме кольцо уходит в середину места под азимутом. */
+/** Высота блока «компактный азимут + зазор» над кольцом при зуме. */
+private fun expandTop(g: Gfx): Float = g.glyphs[0].size.height * 0.8f + EXPAND_GAP_DP * g.u
+
+/** Текущий центр кольца по вертикали: при зуме азимут и кольцо стоят вплотную и вместе по центру Canvas. */
 private fun dialCenterY(g: Gfx, h: Float): Float {
     val base = h * DIAL_CY
     val ex = g.expand
     if (ex <= 0f) return base
-    return mix(base, (EXPAND_TOP_DP * g.u + h) * 0.5f, ex)
+    return mix(base, (expandTop(g) + h) * 0.5f, ex)
 }
 
 /** Попадание тапа в область 3D-Земли (с небольшим запасом по краю). */
@@ -905,10 +916,13 @@ private fun DrawScope.drawReadout(g: Gfx, e: CompassEngine, deg: Float, cx: Floa
     val room = h - ringBottom
     val n = g.putHeading(deg)
     val digitsNormal = ringBottom + room * 0.34f
-    val digitsY = mix(digitsNormal, 34f * u, ex)
-    val dScale = mix(1f, 0.8f, ex)
-    scale(dScale, Offset(cx, digitsY)) { drawGlyphRow(g, n, cx, digitsY, Color.White.al(0.95f * a)) }
     val digitsHalf = g.glyphs[0].size.height * 0.5f
+    val dScale = mix(1f, 0.8f, ex)
+    // при зуме азимут стоит вплотную над кольцом: верх кольца = 2·cy − низ кольца
+    val ringTop = 2f * dialCenterY(g, h) - ringBottom
+    val digitsZoom = ringTop - EXPAND_GAP_DP * u - digitsHalf * dScale
+    val digitsY = mix(digitsNormal, digitsZoom, ex)
+    scale(dScale, Offset(cx, digitsY)) { drawGlyphRow(g, n, cx, digitsY, Color.White.al(0.95f * a)) }
     // нижняя граница уже нарисованного, чтобы строки ниже не налезали
     var lowest = digitsY + digitsHalf * dScale
     val title = g.spoofTitle
@@ -1172,12 +1186,11 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     // моя точка пульсирует поверх всего, что рисуется в центре
     if (gk > 0f) g.earth.drawPin(this, cx, cy, gr, a * gk, u)
 
-    // Солнце, Луна и чипы гаснут при зуме
+    // чипы гаснут при зуме; Солнце и Луна исчезают полностью уже в начале зума и при expandedEarth не рисуются вовсе
     val extras = a * (1f - ex)
-    if (extras > 0.01f) {
-        drawSkyBodies(g, e, cx, cy, r, extras)
-        drawChips(g, e, cy, r, extras)
-    }
+    val skyK = a * (1f - ex * 4f).coerceAtLeast(0f)
+    if (ex < 0.25f && skyK > 0.01f) drawSkyBodies(g, e, cx, cy, r, skyK)
+    if (extras > 0.01f) drawChips(g, e, cy, r, extras)
 
     drawGlare(g, e, cx, cy, r, a)
     drawReadout(g, e, e.arrowDeg, cx, h, cy + r, a)
@@ -1402,6 +1415,8 @@ private fun DrawScope.drawCometTail(g: Gfx, e: CompassEngine, cx: Float, cy: Flo
         if (k > 0.78f) drawCircle(Color.White.al((k - 0.78f) * 3.5f * a), 1.1f * u, p)
     }
 }
+
+
 
 
 

@@ -16,6 +16,9 @@ import kotlin.math.max
  *  1. украинская сеть (MCC 255 либо страна оператора UA), а точка вне Украины; рядом с Лимой (Перу) — почерк «Lima»;
  *  2. спутниковая точка далеко (> 200 км) от свежей сетевой;
  *  3. резкий скачок от последней достоверной точки: больше 100 км и скорость выше 300 м/с.
+ *
+ * Сырой спутниковый провайдер (GPS_PROVIDER) проверяет отдельный [checkRaw]: он ничего не запоминает и ловит
+ * подмену, даже когда Fused/Network продолжают отдавать настоящие координаты.
  */
 class GpsSpoofGuard(context: Context) {
 
@@ -66,8 +69,27 @@ class GpsSpoofGuard(context: Context) {
         return OK
     }
 
+    /**
+     * Проверка сырой точки LocationManager.GPS_PROVIDER, состояние детектора не меняет.
+     *  1. украинская сеть (MCC 255 / страна оператора UA), а спутниковая точка вне Украины (Лима, Перу — почерк «Lima»);
+     *  2. резкий скачок > 500 км от настоящего положения ([lastTrusted], сетевая точка или [netRef]) не старше 15 минут.
+     * Возвращает [OK], [SPOOFED] или [LIMA].
+     */
+    fun checkRaw(l: Location, netRef: Location? = null): Int {
+        if (l.provider != LocationManager.GPS_PROVIDER) return OK
+        if (isUkrainianNetwork() && outsideUkraine(l.latitude, l.longitude)) return classify(l)
+        val ref = lastTrusted ?: lastNet ?: netRef ?: return OK
+        val dtS = abs(l.elapsedRealtimeNanos - ref.elapsedRealtimeNanos) / 1_000_000_000f
+        if (dtS > RAW_REF_MAX_S) return OK
+        val dM = distanceM(l.latitude, l.longitude, ref.latitude, ref.longitude) - l.accuracy - ref.accuracy
+        return if (dM > RAW_JUMP_M) classify(l) else OK
+    }
+
     private fun classify(l: Location): Int =
-        if (distanceM(l.latitude, l.longitude, LIMA_LAT, LIMA_LON) < LIMA_RADIUS_M) LIMA else SPOOFED
+        if (distanceM(l.latitude, l.longitude, LIMA_LAT, LIMA_LON) < LIMA_RADIUS_M || inPeru(l.latitude, l.longitude)) LIMA
+        else SPOOFED
+
+    private fun inPeru(lat: Double, lon: Double) = lat in -18.4..-0.03 && lon in -81.4..-68.6
 
     private fun outsideUkraine(lat: Double, lon: Double) = lat !in 43.5..53.0 || lon !in 21.0..41.0
 
@@ -88,5 +110,9 @@ class GpsSpoofGuard(context: Context) {
         private const val NET_MISMATCH_M = 200_000f
         private const val JUMP_MIN_M = 100_000f
         private const val JUMP_MIN_MPS = 300f
+        private const val RAW_JUMP_M = 500_000f
+        private const val RAW_REF_MAX_S = 900f
     }
 }
+
+

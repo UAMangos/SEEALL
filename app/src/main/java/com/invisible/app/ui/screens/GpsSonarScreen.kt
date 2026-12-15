@@ -199,6 +199,14 @@ fun GpsSonarScreen(onBack: () -> Unit) {
     }
 }
 
+/** Последняя известная сетевая точка: опора для проверки скачка сырого GPS. */
+@SuppressLint("MissingPermission")
+private fun lastNetworkFix(lm: LocationManager): Location? = try {
+    lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+} catch (_: Exception) {
+    null
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 private fun GpsContent() {
@@ -214,6 +222,8 @@ private fun GpsContent() {
     // детектор подмены GNSS: 0 — нет, 1 — подмена, 2 — почерк РЭБ «Lima»; ложные точки в location не попадают
     val spoofGuard = remember { GpsSpoofGuard(context) }
     var spoofLevel by remember { mutableIntStateOf(0) }
+    // когда сырой GPS_PROVIDER (или Fused/Network) последний раз отдал подменную точку, elapsedRealtime, мс
+    val spoofSeenMs = remember { longArrayOf(0L) }
 
     // границы стран и столицы (assets), читаются в фоне
     var geo by remember { mutableStateOf<GpsGeoData?>(null) }
@@ -278,6 +288,45 @@ private fun GpsContent() {
         }
     }
 
+    // Параллельная подписка на сырой спутниковый провайдер LocationManager.GPS_PROVIDER: он первым показывает подмену
+    // РЭБ «Lima», даже когда Fused/Network отдают настоящие координаты. Координаты карточки он не меняет — только плашка.
+    DisposableEffect(Unit) {
+        val rawListener = object : LocationListenerCompat {
+            override fun onLocationChanged(loc: Location) {
+                val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
+                if (ageMs > 90_000L) return
+                val verdict = spoofGuard.checkRaw(loc, lastNetworkFix(lm))
+                if (verdict != GpsSpoofGuard.OK) {
+                    spoofLevel = verdict
+                    spoofSeenMs[0] = android.os.SystemClock.elapsedRealtime()
+                } else if (ageMs <= 10_000L) {
+                    // настоящая свежая спутниковая точка — подмена закончилась
+                    spoofLevel = 0
+                }
+            }
+        }
+        try {
+            if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, rawListener, Looper.getMainLooper())
+            }
+        } catch (_: Exception) {
+        }
+        onDispose {
+            try {
+                lm.removeUpdates(rawListener)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // плашка подмены гаснет сама, если подменных спутниковых точек не было 20 секунд (например, спутников нет)
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(2000)
+            if (spoofLevel != 0 && android.os.SystemClock.elapsedRealtime() - spoofSeenMs[0] > 20_000L) spoofLevel = 0
+        }
+    }
+
     // Подписка на обновления координат — только после нажатия кнопки
     DisposableEffect(attempt) {
         if (attempt == 0) return@DisposableEffect onDispose { }
@@ -285,15 +334,18 @@ private fun GpsContent() {
             val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
             // устаревшая «последняя известная» позиция (минуты и часы назад) не показывается как ваши координаты
             if (ageMs <= 90_000L) {
-                val verdict = spoofGuard.check(loc)
+                val rawGps = loc.provider == LocationManager.GPS_PROVIDER
+                val rawVerdict = if (rawGps) spoofGuard.checkRaw(loc, lastNetworkFix(lm)) else GpsSpoofGuard.OK
+                val verdict = if (rawVerdict != GpsSpoofGuard.OK) rawVerdict else spoofGuard.check(loc)
                 if (verdict != GpsSpoofGuard.OK) {
                     // подмена: ложные координаты, высоту, скорость и курс не используем ни для основной точки, ни для экрана «Погода»;
                     // остаются сетевые координаты (NETWORK_PROVIDER) или последняя достоверная точка
                     spoofLevel = verdict
+                    spoofSeenMs[0] = android.os.SystemClock.elapsedRealtime()
                 } else {
                     val fromNet = loc.provider == LocationManager.NETWORK_PROVIDER
-                    // спутниковая точка снова достоверна и свежая — подмена закончилась
-                    if (!fromNet && ageMs <= 10_000L) spoofLevel = 0
+                    // подмену снимает только свежая достоверная точка сырого GPS_PROVIDER: Fused/Network настоящие и при подмене спутников
+                    if (rawGps && ageMs <= 10_000L) spoofLevel = 0
                     // общая точка для экрана «Погода»: только достаточно точные позиции (не грубая сеть)
                     if (loc.accuracy <= 150f) com.invisible.app.data.system.GpsFixStore.publish(loc)
                     val cur = location
@@ -569,7 +621,7 @@ private fun GpsContent() {
             )
 
             // предупреждения сверху: выключенная геолокация и подмена спутниковых координат
-            if ((!providerOn || spoofLevel != 0) && attempt > 0) {
+            if ((!providerOn && attempt > 0) || spoofLevel != 0) {
                 Column(
                     Modifier
                         .align(Alignment.TopCenter)
@@ -4233,5 +4285,7 @@ private fun DrawScope.drawGpsMarkers(
         }
     }
 }
+
+
 
 
