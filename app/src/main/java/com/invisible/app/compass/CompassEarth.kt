@@ -115,10 +115,7 @@ half4 main(float2 fc) {
     // долгота: восток вправо, левый край карты = -180°; по X u заворачивается через fract в texPos, битмап с запасом PAD (CLAMP), по Y — CLAMP
     // долгота без скачка: u считается относительно центра вида (uC), поэтому разрыв 1.0 -> 0.0 уходит на обратную сторону шара,
     // а на видимой стороне соседние пиксели всегда дают соседние координаты (аналог uA / uB = fract(u + 0.5) - 0.5 без fwidth)
-    float uC = atan(uBz.y, uBz.x) / (2.0 * PI) + 0.5;
-    float uA = lon / (2.0 * PI) + 0.5;
-    float uB = uC + fract(uA - uC + 0.5) - 0.5;
-    float2 uv = float2(uB, 0.5 - lat / PI);
+    float2 uv = float2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
 
     float2 tp = texPos(uv, uTex.x, uTex.y);
     float3 dayC = float3(dayTex.eval(tp).rgb);
