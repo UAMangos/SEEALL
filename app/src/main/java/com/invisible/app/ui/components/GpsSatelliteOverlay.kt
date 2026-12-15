@@ -37,27 +37,34 @@ import kotlin.math.tan
 
 private const val TILE_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile"
 private const val CREDIT = "Esri, Maxar, Earthstar Geographics"
-private const val SHOW_FROM = 0.30f
-private const val FULL_AT = 0.65f
-private const val MAX_ALPHA = 0.94f
+// плавное проявление: тайлы начинают появляться почти сразу, к FULL_AT стоят на 100% и базовая текстура не просвечивает
+private const val SHOW_FROM = 0.08f
+private const val FULL_AT = 0.48f
+private const val MAX_ALPHA = 1.0f
+
+/** С этого zoomT тайлы начинают грузиться заранее (ещё невидимые), чтобы к концу подлёта уже лежать в кэше. */
+private const val PREFETCH_FROM = 0.02f
 private const val MIN_Z = 5
-private const val MAX_Z = 11
-private const val MAX_VISIBLE = 96
-private const val MAX_PENDING = 12
+private const val MAX_Z = 10
+
+/** Сколько уровней грубее нужного показывать под ещё не загруженным тайлом. */
+private const val FALLBACK_LEVELS = 4
+private const val MAX_VISIBLE = 128
+private const val MAX_PENDING = 16
 private const val RETRY_MS = 30_000L
 private const val MESH = 8
 private const val RAD = (PI / 180.0).toFloat()
 
 /** Загрузка тайлов в фоне и кэш в памяти. Любая ошибка сети проглатывается, повтор через [RETRY_MS]. */
 private object TileStore {
-    private val cache = object : LruCache<Long, Bitmap>(64 * 1024 * 1024) {
+    private val cache = object : LruCache<Long, Bitmap>(96 * 1024 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap): Int = value.allocationByteCount
     }
     private val pending: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     private val failed = ConcurrentHashMap<Long, Long>()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(6))
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(8))
 
     fun key(z: Int, x: Int, y: Int): Long = (z.toLong() shl 48) or (x.toLong() shl 24) or y.toLong()
 
@@ -104,6 +111,36 @@ private object OverlayDraw {
 
 private class TileRange(val z: Int, val x0: Int, val x1: Int, val y0: Int, val y1: Int) {
     val count: Int get() = (x1 - x0 + 1) * (y1 - y0 + 1)
+}
+
+/** Уровень тайлов под радиус шара: один пиксель тайла ≈ один пиксель глобуса в центре кадра. */
+private fun tileLevel(radius: Float, lat: Float): Int =
+    log2(2f * PI.toFloat() * radius * cos(lat * RAD).coerceAtLeast(0.1f) / 256f).roundToInt().coerceIn(MIN_Z, MAX_Z)
+
+/**
+ * Заранее грузит тайлы под финальный кадр подлёта: от грубых уровней к точному, вокруг точки пользователя.
+ * Когда камера дойдёт до финального радиуса, нужные тайлы уже в кэше и проявляются сразу, без размытой базовой текстуры.
+ */
+private fun DrawScope.prefetchTiles(lat: Float, lon: Float, finalRadius: Float) {
+    val latC = lat.coerceIn(-85f, 85f)
+    val zF = tileLevel(finalRadius, latC)
+    val tilePxF = (2f * PI.toFloat() * finalRadius * cos(latC * RAD).coerceAtLeast(0.1f) / (1 shl zF)).coerceAtLeast(32f)
+    for (z in maxOf(MIN_Z, zF - FALLBACK_LEVELS)..zF) {
+        val n = 1 shl z
+        val tileScreen = tilePxF * (1 shl (zF - z))
+        val hx = kotlin.math.ceil(0.55f * size.width / tileScreen).toInt().coerceAtLeast(1)
+        val hy = kotlin.math.ceil(0.80f * size.height / tileScreen).toInt().coerceAtLeast(1)
+        val cx = ((lon + 180f) / 360f * n).toInt()
+        val cy = ((1f - asinh(tan(latC * RAD)) / PI.toFloat()) / 2f * n).toInt().coerceIn(0, n - 1)
+        for (dy in -hy..hy) {
+            val ty = cy + dy
+            if (ty < 0 || ty >= n) continue
+            for (dx in -hx..hx) {
+                val tx = Math.floorMod(cx + dx, n)
+                if (TileStore.get(TileStore.key(z, tx, ty)) == null) TileStore.request(z, tx, ty)
+            }
+        }
+    }
 }
 
 /** Какие тайлы уровня [z] попадают на экран: обратная ортографическая проекция сетки экранных точек. */
@@ -169,17 +206,22 @@ private fun DrawScope.drawTile(bmp: Bitmap, z: Int, x: Int, y: Int, lat: Float, 
  * Спутниковые тайлы поверх 3D-Земли. Камера та же, что у глобуса: в центре диска ([lat], [lon]), север сверху.
  * Вызывается из Canvas каждый кадр; пока тайла нет (или нет сети), на его месте виден сам глобус.
  */
-fun DrawScope.GpsSatelliteOverlay(lat: Float, lon: Float, zoomT: Float, center: Offset, radius: Float) {
-    val t = ((zoomT - SHOW_FROM) / (FULL_AT - SHOW_FROM)).coerceIn(0f, 1f)
-    val alpha = t * t * (3f - 2f * t) * MAX_ALPHA
-    if (alpha < 0.01f || radius < 1f) return
+fun DrawScope.GpsSatelliteOverlay(
+    lat: Float, lon: Float, zoomT: Float, center: Offset, radius: Float,
+    finalRadius: Float = 0f
+) {
     var lo = lon % 360f
     if (lo > 180f) lo -= 360f
     if (lo < -180f) lo += 360f
+    // предзагрузка идёт с начала подлёта, ещё до того как тайлы станут видны
+    if (finalRadius > radius && zoomT > PREFETCH_FROM) prefetchTiles(lat, lo, finalRadius)
+
+    val t = ((zoomT - SHOW_FROM) / (FULL_AT - SHOW_FROM)).coerceIn(0f, 1f)
+    val alpha = t * t * t * (t * (t * 6f - 15f) + 10f) * MAX_ALPHA // smootherstep: нулевая скорость и в начале, и в конце
+    if (alpha < 0.01f || radius < 1f) return
 
     // уровень под разрешение экрана: один пиксель тайла ≈ один пиксель глобуса в центре кадра
-    var z = log2(2f * PI.toFloat() * radius * cos(lat * RAD).coerceAtLeast(0.1f) / 256f)
-        .roundToInt().coerceIn(MIN_Z, MAX_Z)
+    var z = tileLevel(radius, lat)
     var range = visibleTiles(z, lat, lo, center, radius)
     while (range.count > MAX_VISIBLE && z > 3) {
         z--
@@ -199,8 +241,9 @@ fun DrawScope.GpsSatelliteOverlay(lat: Float, lon: Float, zoomT: Float, center: 
     OverlayDraw.clip.rewind()
     OverlayDraw.clip.addOval(Rect(center, radius))
     clipPath(OverlayDraw.clip) {
-        // пока точные тайлы грузятся, под ними остаются более грубые из кэша
-        for (up in 2 downTo 1) {
+        // пока точные тайлы грузятся, под ними остаются более грубые из кэша (от самых грубых к ближним)
+        for (up in FALLBACK_LEVELS downTo 1) {
+            if (z - up < 0) continue
             for ((x, y) in missing.map { (it.first shr up) to (it.second shr up) }.distinct()) {
                 val b = TileStore.get(TileStore.key(z - up, x, y)) ?: continue
                 if (drawTile(b, z - up, x, y, lat, lo, center, radius)) drawn = true

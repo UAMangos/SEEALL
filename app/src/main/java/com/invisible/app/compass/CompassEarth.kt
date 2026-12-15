@@ -93,7 +93,12 @@ half4 main(float2 fc) {
     float lat = asin(clamp(e.z, -1.0, 1.0));
     float lon = atan(e.y, e.x);
     // долгота: восток вправо, левый край карты = -180°; по X — REPEAT (края текстуры сшиты в healSeam), по Y — CLAMP
-    float2 uv = float2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
+    // долгота без скачка: u считается относительно центра вида (uC), поэтому разрыв 1.0 -> 0.0 уходит на обратную сторону шара,
+    // а на видимой стороне соседние пиксели всегда дают соседние координаты (аналог uA / uB = fract(u + 0.5) - 0.5 без fwidth)
+    float uC = atan(uBz.y, uBz.x) / (2.0 * PI) + 0.5;
+    float uA = lon / (2.0 * PI) + 0.5;
+    float uB = uC + fract(uA - uC + 0.5) - 0.5;
+    float2 uv = float2(uB, 0.5 - lat / PI);
 
     float2 tp = float2(uv.x * uTex.x, uv.y * uTex.y);
     float3 dayC = float3(dayTex.eval(tp).rgb);
@@ -276,6 +281,8 @@ class EarthGlobe {
     }
 
     private fun makeShader(b: Bitmap): BitmapShader {
+        // без мипмапов: GPU не выбирает грубый уровень текстуры по скачку координат
+        b.setHasMipMap(false)
         val s = BitmapShader(b, Shader.TileMode.REPEAT, Shader.TileMode.CLAMP)
         s.setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
         return s

@@ -3083,9 +3083,15 @@ private fun DrawScope.drawSpace(
         drawCircle(col.copy(alpha = a), s[2] * 0.7f * u, Offset(s[0] * w, s[1] * h))
     }
     // геометрия Земли: базовая (вся планета) и приближенная
-    val r0 = min(w * 0.28f, h * 0.27f) * (1f - 0.20f * shift)
+    val r0 = min(w * 0.28f, h * 0.27f) * (1f - 0.20f * shift) * GPS_EARTH_SCALE
     val c0 = Offset(w / 2f, h * (0.46f - 0.20f * shift))
-    val bigK = (0.42f * min(w, h * 0.85f) / (r0 * max(zoomAlpha, 0.012f))).coerceIn(1.6f, 26f)
+    // зум в GPS_ZOOM_BOOST раз сильнее прежнего: вместо страны камера идёт к региону и городу (тайлы z ≈ 8..10);
+    // радиус не меньше GPS_CITY_R / cos(широта), даже если страна огромная
+    val zoomLat = (flagPos?.second ?: user?.second ?: 0f) * GPS_DEG
+    val cityK = GPS_CITY_R / (r0 * max(cos(zoomLat), 0.2f))
+    val bigK = max(GPS_ZOOM_BOOST * 0.42f * min(w, h * 0.85f) / (r0 * max(zoomAlpha, 0.012f)), cityK)
+        .coerceIn(1.6f, 26f * GPS_ZOOM_BOOST)
+    val finalR = r0 * bigK
     val zoomScale = exp(ln(bigK) * zoomT)
     val r = r0 * zoomScale
 
@@ -3190,7 +3196,7 @@ private fun DrawScope.drawSpace(
             )
         }
     }
-    drawGpsEarth(earth, globe, lockEff, geo, zoomScale, if (zoomT > 0.02f) countryIso else null, gpsSmooth(zoomT * 2f), tw)
+    drawGpsEarth(earth, globe, lockEff, geo, zoomScale, if (zoomT > 0.02f) countryIso else null, gpsSmooth(zoomT * 2f), tw, finalR)
 
     // сигнал главного спутника: он зовёт станцию, и она прилетает справа (0.5–3.0 с), потом открывается люк
     val callA = if (showT >= 0f && stationK > 0.01f) stationK * gpsSmooth((showT - GPS_CALL_T) / 0.4f) * (1f - gpsSmooth((showT - 4.85f) / 0.5f)) * satK else 0f
@@ -3877,6 +3883,11 @@ private class GpsEarth(val c: Offset, val r: Float, val rot: Float, val tilt: Fl
 /** Смещение «Солнца» от центра вида по долготе, пока Земля свободно вращается: освещённая сторона остаётся справа. */
 private const val GPS_SUN_OFFSET_DEG = 35f
 
+/** Земля на общем плане крупнее на 25%; зум к точке пользователя в 3 раза сильнее; GPS_CITY_R — радиус на экваторе для тайлов z ≈ 7.8. */
+private const val GPS_EARTH_SCALE = 1.25f
+private const val GPS_ZOOM_BOOST = 3f
+private const val GPS_CITY_R = 9080f
+
 // ---------------------------------------------------------------- Земля
 
 /** Кисть, которая пересоздаётся только при смене ключа (размер, свечение и т. п.). */
@@ -3927,7 +3938,8 @@ private fun DrawScope.drawGpsEarth(
     zoomScale: Float,
     hiIso: String?,
     hiT: Float,
-    tw: Float
+    tw: Float,
+    finalR: Float
 ) {
     val u = 1.dp.toPx()
     val c = e.c
@@ -3944,7 +3956,7 @@ private fun DrawScope.drawGpsEarth(
     globe.setSun(sub.latDeg, sunLon)
     globe.setExternalView(e.tilt, viewLon)
     globe.drawGlobe(this, c.x, c.y, r, 0f, 0f, 0f, 1f, u)
-    GpsSatelliteOverlay(lat = e.tilt, lon = viewLon, zoomT = zoomT, center = c, radius = r)
+    GpsSatelliteOverlay(lat = e.tilt, lon = viewLon, zoomT = zoomT, center = c, radius = r, finalRadius = finalR)
 
     if (geo == null) return
     val borderK = gpsSmooth(zoomT * 4f)
