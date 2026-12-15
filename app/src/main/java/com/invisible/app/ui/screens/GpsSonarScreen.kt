@@ -642,14 +642,10 @@ private fun GpsContent() {
     val zoomAlpha = country?.halfExtent ?: 0.09f
     val cfgH = LocalConfiguration.current.screenHeightDp.dp
 
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val boxH = if (constraints.hasBoundedHeight) maxHeight else (cfgH - 96.dp).coerceAtLeast(360.dp)
 
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(boxH)
-        ) {
+        Box(Modifier.fillMaxSize()) {
             SatelliteEarthView(
                 linking = linking,
                 linkMode = linkMode,
@@ -3962,6 +3958,8 @@ private fun DrawScope.drawGpsEarth(
     val sunLon = freeLon + (fm360(sub.lonDeg - freeLon + 180f) - 180f) * lockK.coerceIn(0f, 1f)
     globe.setSun(sub.latDeg, sunLon)
     globe.setExternalView(e.tilt, viewLon)
+    // atmosphere glow and limb fade out within the first ~1% of zoom, so the bright rim never sweeps over the screen sides
+    globe.atmosphere = 1f - gpsSmooth(zoomT / 0.012f)
     if (zoomT < 0.38f) { globe.drawGlobe(this, c.x, c.y, r, 0f, 0f, 0f, 1f, u) }
     GpsSatelliteOverlay(lat = e.tilt, lon = viewLon, zoomT = zoomT, center = c, radius = r, finalRadius = finalR, warm = warm)
 

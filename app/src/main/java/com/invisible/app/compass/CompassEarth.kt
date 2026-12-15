@@ -63,6 +63,7 @@ uniform float4 uBy;
 uniform float4 uBz;
 uniform float4 uSun;
 uniform float4 uTex;
+uniform float uAtm;
 
 const float PI = 3.14159265;
 // запас столбцов по бокам битмапа (копия противоположного края карты), см. TEX_PAD в Kotlin
@@ -103,7 +104,7 @@ half4 main(float2 fc) {
     float2 q = (fc - uGeo.xy) / R;
     float r = length(q);
     float aa = 1.5 / R;
-    float4 hl = halo(q, r);
+    float4 hl = halo(q, r) * uAtm;
     if (r > 1.0 + aa) {
         return half4(hl * uBx.w);
     }
@@ -187,7 +188,7 @@ half4 main(float2 fc) {
     float3 atm = mix(float3(0.06, 0.14, 0.40), float3(0.32, 0.64, 1.0), sunSide);
     // orange terminator arc removed
     float breathe = 0.95 + 0.05 * sin(uGeo.w * 1.3);
-    col += atm * fres * (0.25 + 0.75 * max(sunSide, twk)) * 1.05 * breathe;
+    col += atm * fres * (0.25 + 0.75 * max(sunSide, twk)) * 1.05 * breathe * uAtm;
 
     col = clamp(col, 0.0, 1.0);
     float sa = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r);
@@ -224,6 +225,9 @@ class EarthGlobe {
     private var lastNs = 0L
     private var dt = 0.016f
     private var time = 0f
+
+    /** Atmosphere strength 0..1 (halo around the disc and the bright rim); the GPS screen fades it out while zooming. */
+    var atmosphere = 1f
 
     // ---- Солнце в системе Земли ----
     private var sunX = 1f
@@ -343,6 +347,7 @@ class EarthGlobe {
                 sh.setFloatUniform("uBy", basis[3], basis[4], basis[5], 0f)
                 sh.setFloatUniform("uBz", basis[6], basis[7], basis[8], 0f)
                 sh.setFloatUniform("uSun", sunX, sunY, sunZ, 0f)
+                sh.setFloatUniform("uAtm", atmosphere.coerceIn(0f, 1f))
                 ds.drawCircle(br, rad * 1.14f, Offset(cx, cy))
                 return
             } catch (t: Throwable) {
