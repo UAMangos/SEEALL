@@ -188,11 +188,7 @@ fun GpsSonarScreen(onBack: () -> Unit) {
     val leave = remember { { AudioEngine.fadeOutGps(GPS_EXIT_FADE_MS); backNow() } }
     BackHandler(onBack = leave)
     DisposableEffect(Unit) { onDispose { AudioEngine.fadeOutGps(GPS_EXIT_FADE_MS) } }
-    ScreenScaffold(
-        title = "",
-        onBack = leave,
-        accent = NeonGreen
-    ) {
+    Box(Modifier.fillMaxSize().background(Color(0xFF04070D))) {
         PermissionGate(
             permissions = listOf(
                 android.Manifest.permission.ACCESS_FINE_LOCATION,
@@ -202,6 +198,23 @@ fun GpsSonarScreen(onBack: () -> Unit) {
             accent = NeonGreen
         ) {
             GpsContent()
+        }
+        Box(
+            modifier = Modifier
+                .statusBarsPadding()
+                .padding(start = 14.dp, top = 10.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xCC0A1812))
+                .border(1.2.dp, NeonGreen.copy(alpha = 0.75f), RoundedCornerShape(50))
+                .clickable(onClick = leave)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "‹  Назад",
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }
@@ -3947,7 +3960,7 @@ private fun DrawScope.drawGpsEarth(
     val sunLon = freeLon + (fm360(sub.lonDeg - freeLon + 180f) - 180f) * lockK.coerceIn(0f, 1f)
     globe.setSun(sub.latDeg, sunLon)
     globe.setExternalView(e.tilt, viewLon)
-    globe.drawGlobe(this, c.x, c.y, r, 0f, 0f, 0f, 1f, u)
+    if (zoomT < 0.38f) { globe.drawGlobe(this, c.x, c.y, r, 0f, 0f, 0f, 1f, u) }
     GpsSatelliteOverlay(lat = e.tilt, lon = viewLon, zoomT = zoomT, center = c, radius = r, finalRadius = finalR, warm = warm)
 
     if (geo == null) return
