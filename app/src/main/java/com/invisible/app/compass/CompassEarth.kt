@@ -5,6 +5,9 @@ import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import androidx.compose.ui.geometry.Offset
@@ -20,6 +23,7 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val PI_F = 3.1415927f
@@ -31,8 +35,17 @@ private const val REST_LAT = 18f
 /** Насколько сильно наклон телефона поворачивает глобус (радианы на единицу parX/parY). */
 private const val PARALLAX_K = 0.30f
 
-/** Сколько столбцов с каждой стороны шва ±180° перерисовывается при загрузке текстуры. */
+/** Сколько крайних столбцов с каждой стороны шва ±180° заменяется градиентом между «здоровыми» соседями. */
 private const val SEAM_PX = 4
+
+/** Общая ширина зоны сглаживания шва по U (доля ширины карты): по половине с каждой стороны шва. */
+private const val SEAM_BLEND = 0.015f
+
+/**
+ * Запас столбцов по бокам битмапа: слева копия последних, справа копия первых столбцов карты.
+ * Тайлинг по X больше не нужен (CLAMP), линейная фильтрация и bump-выборка на шве читают настоящих «соседей через шов».
+ */
+private const val TEX_PAD = 4
 
 /**
  * AGSL: орфографическая проекция шара. Всё считается в системе координат Земли:
@@ -52,6 +65,13 @@ uniform float4 uSun;
 uniform float4 uTex;
 
 const float PI = 3.14159265;
+// запас столбцов по бокам битмапа (копия противоположного края карты), см. TEX_PAD в Kotlin
+const float PAD = ${TEX_PAD}.0;
+
+// координаты в текстеле: u заворачивается вручную через fract, по Y — зажим; шов ±180° читает соседей из запаса PAD
+float2 texPos(float2 uv, float W, float H) {
+    return float2(fract(uv.x) * W + PAD, clamp(uv.y, 0.0, 1.0) * H);
+}
 
 float lum(float3 c) {
     return dot(c, float3(0.299, 0.587, 0.114));
@@ -92,7 +112,7 @@ half4 main(float2 fc) {
     float3 e = q.x * uBx.xyz + q.y * uBy.xyz + z * uBz.xyz;
     float lat = asin(clamp(e.z, -1.0, 1.0));
     float lon = atan(e.y, e.x);
-    // долгота: восток вправо, левый край карты = -180°; по X — REPEAT (края текстуры сшиты в healSeam), по Y — CLAMP
+    // долгота: восток вправо, левый край карты = -180°; по X u заворачивается через fract в texPos, битмап с запасом PAD (CLAMP), по Y — CLAMP
     // долгота без скачка: u считается относительно центра вида (uC), поэтому разрыв 1.0 -> 0.0 уходит на обратную сторону шара,
     // а на видимой стороне соседние пиксели всегда дают соседние координаты (аналог uA / uB = fract(u + 0.5) - 0.5 без fwidth)
     float uC = atan(uBz.y, uBz.x) / (2.0 * PI) + 0.5;
@@ -100,9 +120,9 @@ half4 main(float2 fc) {
     float uB = uC + fract(uA - uC + 0.5) - 0.5;
     float2 uv = float2(uB, 0.5 - lat / PI);
 
-    float2 tp = float2(uv.x * uTex.x, uv.y * uTex.y);
+    float2 tp = texPos(uv, uTex.x, uTex.y);
     float3 dayC = float3(dayTex.eval(tp).rgb);
-    float3 nightC = float3(nightTex.eval(float2(uv.x * uTex.z, uv.y * uTex.w)).rgb);
+    float3 nightC = float3(nightTex.eval(texPos(uv, uTex.z, uTex.w)).rgb);
 
     float3 sunD = uSun.xyz;
     // ndl = sin(высоты Солнца в этой точке). Граница восхода и заката — центр Солнца на -0.833° (sin = -0.0145),
@@ -278,7 +298,9 @@ class EarthGlobe {
             val sh = RuntimeShader(EARTH_AGSL)
             sh.setInputShader("dayTex", makeShader(day))
             sh.setInputShader("nightTex", makeShader(night))
-            sh.setFloatUniform("uTex", day.width.toFloat(), day.height.toFloat(), night.width.toFloat(), night.height.toFloat())
+            // ширина карты без запаса по бокам: в шейдере u * ширина + PAD
+            val pad2 = 2 * TEX_PAD
+            sh.setFloatUniform("uTex", (day.width - pad2).toFloat(), day.height.toFloat(), (night.width - pad2).toFloat(), night.height.toFloat())
             shader = sh
             brush = ShaderBrush(sh)
         } catch (t: Throwable) {
@@ -288,9 +310,10 @@ class EarthGlobe {
     }
 
     private fun makeShader(b: Bitmap): BitmapShader {
-        // без мипмапов: GPU не выбирает грубый уровень текстуры по скачку координат
+        // без мипмапов: GPU не выбирает грубый уровень текстуры по скачку координат;
+        // CLAMP по обеим осям: заворот по долготе делает шейдер (fract) и запас TEX_PAD в самом битмапе
         b.setHasMipMap(false)
-        val s = BitmapShader(b, Shader.TileMode.REPEAT, Shader.TileMode.CLAMP)
+        val s = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         s.setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
         return s
     }
@@ -489,7 +512,8 @@ class EarthGlobe {
         val night = if (day != null) decode(res, res.getIdentifier("earth_night", "drawable", pkg)) else null
         val dayBmp = healSeam(day ?: proceduralDay())
         val nightBmp = healSeam(night ?: nightFromDay(dayBmp))
-        return Pair(dayBmp, nightBmp)
+        // запас по бокам делается в последнюю очередь: ночная карта из дневной строится по чистому битмапу
+        return Pair(padWrap(dayBmp), padWrap(nightBmp))
     }
 
     private fun decode(res: Resources, id: Int): Bitmap? {
@@ -504,8 +528,10 @@ class EarthGlobe {
     }
 
     /**
-     * Убирает шов ±180°: по SEAM_PX столбцов у левого и правого краёв заменяются плавным переходом
-     * между соседними «здоровыми» столбцами. Тёмная или полупрозрачная кромка картинки пропадает.
+     * Убирает шов ±180° в два шага. 1) По SEAM_PX крайних столбцов у левого и правого краёв заменяются плавным
+     * переходом между соседними «здоровыми» столбцами: тёмная или полупрозрачная кромка картинки пропадает.
+     * 2) На ширине SEAM_BLEND по U (по половине с каждой стороны) оба края сводятся к общему значению у самого шва
+     * (зеркальный crossfade, вдали от шва картинка не меняется): скачка цвета и градиента на линии шва нет.
      */
     private fun healSeam(src: Bitmap): Bitmap {
         val bmp = if (src.isMutable) src else src.copy(Bitmap.Config.ARGB_8888, true) ?: return src
@@ -529,7 +555,59 @@ class EarthGlobe {
         }
         bmp.setPixels(east, 0, s, w - s, 0, s, h)
         bmp.setPixels(west, 0, s, 0, 0, s, h)
+        blendSeam(bmp)
         return bmp
+    }
+
+    /**
+     * Зеркальный crossfade краёв: столбец на расстоянии d от шва смешивается с зеркальным столбцом другой стороны
+     * с весом 0.5 * (1 - smoothstep(d / B)). У самого шва обе стороны равны среднему, дальше плавно возвращаются к оригиналу.
+     */
+    private fun blendSeam(bmp: Bitmap) {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 128) return
+        val b = (w * SEAM_BLEND * 0.5f).roundToInt().coerceIn(8, w / 16)
+        val east = IntArray(b * h) // столбцы w-b .. w-1
+        val west = IntArray(b * h) // столбцы 0 .. b-1
+        bmp.getPixels(east, 0, b, w - b, 0, b, h)
+        bmp.getPixels(west, 0, b, 0, 0, b, h)
+        for (y in 0 until h) {
+            val row = y * b
+            for (i in 0 until b) {
+                val d = (i + 0.5f) / b
+                val k = 0.5f * (1f - d * d * (3f - 2f * d))
+                val ei = row + (b - 1 - i) // столбец w-1-i
+                val wi = row + i // столбец i
+                val e = east[ei]
+                val v = west[wi]
+                east[ei] = lerpRgb(e, v, k)
+                west[wi] = lerpRgb(v, e, k)
+            }
+        }
+        bmp.setPixels(east, 0, b, w - b, 0, b, h)
+        bmp.setPixels(west, 0, b, 0, 0, b, h)
+    }
+
+    /**
+     * Битмап с запасом по бокам: слева копия последних TEX_PAD столбцов карты, справа копия первых.
+     * Тогда на шве линейная фильтрация и bump-выборка получают настоящих соседей через ±180°, а не зажатый край.
+     * Копирование 1:1 без фильтрации, альфа отключена: полупрозрачность кромки не может затемнить шов.
+     */
+    private fun padWrap(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        val out = Bitmap.createBitmap(w + 2 * TEX_PAD, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val p = Paint()
+        p.isFilterBitmap = false
+        p.isAntiAlias = false
+        c.drawBitmap(src, TEX_PAD.toFloat(), 0f, p)
+        c.drawBitmap(src, Rect(w - TEX_PAD, 0, w, h), Rect(0, 0, TEX_PAD, h), p)
+        c.drawBitmap(src, Rect(0, 0, TEX_PAD, h), Rect(w + TEX_PAD, 0, w + 2 * TEX_PAD, h), p)
+        out.setHasAlpha(false)
+        src.recycle()
+        return out
     }
 
     private fun lerpRgb(a: Int, b: Int, t: Float): Int {

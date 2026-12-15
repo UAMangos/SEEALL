@@ -153,7 +153,7 @@ private const val CHAOS_MS = 25000L
 private const val PANEL_MS = 5000L
 
 /** После скрытия карточки приближение (карта и флаг) остаётся ещё 60 секунд, затем камера плавно возвращается в космос. */
-private const val ZOOM_HOLD_MS = 60_000L
+private const val ZOOM_HOLD_MS = 15_000L
 
 /** Сценарий экрана: стартовая кнопка → сигнал 7 с → поворот и зум к флагу → окно 5 с → удержание приближения 60 с → кнопка повтора → шоу 25 с → ... */
 private enum class GpsPhase { START, LINKING, REVEAL, PANEL, REPEAT, FAILED }
