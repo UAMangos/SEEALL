@@ -72,7 +72,7 @@ class GpsSpoofGuard(context: Context) {
     /**
      * Проверка сырой точки LocationManager.GPS_PROVIDER, состояние детектора не меняет.
      *  1. украинская сеть (MCC 255 / страна оператора UA), а спутниковая точка вне Украины (Лима, Перу — почерк «Lima»);
-     *  2. резкий скачок > 500 км от настоящего положения ([lastTrusted], сетевая точка или [netRef]) не старше 15 минут.
+     *  2. резкий скачок > 500 км от настоящего положения ([lastTrusted], сетевая точка или [netRef]) не старше 30 минут.
      * Возвращает [OK], [SPOOFED] или [LIMA].
      */
     fun checkRaw(l: Location, netRef: Location? = null): Int {
@@ -111,8 +111,6 @@ class GpsSpoofGuard(context: Context) {
         private const val JUMP_MIN_M = 100_000f
         private const val JUMP_MIN_MPS = 300f
         private const val RAW_JUMP_M = 500_000f
-        private const val RAW_REF_MAX_S = 900f
+        private const val RAW_REF_MAX_S = 1800f
     }
 }
-
-

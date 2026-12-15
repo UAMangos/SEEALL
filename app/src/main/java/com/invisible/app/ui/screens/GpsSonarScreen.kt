@@ -93,6 +93,8 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.invisible.app.audio.AudioEngine
 import com.invisible.app.audio.MusicPulse
+import com.invisible.app.compass.CompassAstro
+import com.invisible.app.compass.EarthGlobe
 import com.invisible.app.ui.theme.neonColor
 import com.invisible.app.data.system.WeatherTools
 import com.invisible.app.ui.components.HintText
@@ -239,6 +241,9 @@ private fun SpoofAlertPlate(lima: Boolean) {
     }
 }
 
+/** Сырые спутниковые точки старше этого возраста (30 минут) на подмену не проверяются. */
+private const val RAW_SPOOF_MAX_AGE_MS = 30L * 60_000L
+
 /** Последняя известная сетевая точка: опора для проверки скачка сырого GPS. */
 @SuppressLint("MissingPermission")
 private fun lastNetworkFix(lm: LocationManager): Location? = try {
@@ -328,29 +333,34 @@ private fun GpsContent() {
         }
     }
 
+    // Проверка сырой спутниковой точки LocationManager.GPS_PROVIDER на подмену (РЭБ «Lima»).
+    // Жёсткой отсечки по свежести (90 с) нет: проверяются точки до 30 минут, включая getLastKnownLocation,
+    // чтобы плашка гарантированно загоралась при спуфинге. Координаты карточки эта проверка не трогает.
+    fun inspectRawPoint(loc: Location) {
+        val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
+        if (ageMs > RAW_SPOOF_MAX_AGE_MS) return
+        val verdict = spoofGuard.checkRaw(loc, lastNetworkFix(lm))
+        if (verdict != GpsSpoofGuard.OK) {
+            spoofLevel = verdict
+            spoofSeenMs[0] = android.os.SystemClock.elapsedRealtime()
+        } else if (ageMs <= 10_000L) {
+            // настоящая свежая спутниковая точка — подмена закончилась
+            spoofLevel = 0
+        }
+    }
+
     // Параллельная подписка на сырой спутниковый провайдер LocationManager.GPS_PROVIDER: он первым показывает подмену
     // РЭБ «Lima», даже когда Fused/Network отдают настоящие координаты. Координаты карточки он не меняет — только плашка.
     // Ключ providerOn: если геолокацию выключили и включили, подписка на сырой GPS_PROVIDER создаётся заново.
     DisposableEffect(providerOn) {
         val rawListener = object : LocationListenerCompat {
-            override fun onLocationChanged(loc: Location) {
-                val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
-                if (ageMs > 90_000L) return
-                val verdict = spoofGuard.checkRaw(loc, lastNetworkFix(lm))
-                if (verdict != GpsSpoofGuard.OK) {
-                    spoofLevel = verdict
-                    spoofSeenMs[0] = android.os.SystemClock.elapsedRealtime()
-                } else if (ageMs <= 10_000L) {
-                    // настоящая свежая спутниковая точка — подмена закончилась
-                    spoofLevel = 0
-                }
-            }
+            override fun onLocationChanged(loc: Location) = inspectRawPoint(loc)
         }
         try {
             if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) {
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, rawListener, Looper.getMainLooper())
-                // свежая последняя спутниковая точка проверяется сразу, не дожидаясь следующего обновления
-                lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { rawListener.onLocationChanged(it) }
+                // последняя спутниковая точка (до 30 минут) проверяется сразу, не дожидаясь следующего обновления
+                lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { inspectRawPoint(it) }
             }
         } catch (_: Exception) {
         }
@@ -362,10 +372,17 @@ private fun GpsContent() {
         }
     }
 
-    // плашка подмены гаснет сама, если подменных спутниковых точек не было 20 секунд (например, спутников нет)
+    // плашка подмены гаснет сама, если подменных спутниковых точек не было 20 секунд (например, спутников нет);
+    // пока подменная точка лежит в getLastKnownLocation (до 30 минут), её перепроверка каждые 2 с держит плашку
     LaunchedEffect(Unit) {
         while (true) {
             delay(2000)
+            try {
+                if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) {
+                    lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { inspectRawPoint(it) }
+                }
+            } catch (_: Exception) {
+            }
             if (spoofLevel != 0 && android.os.SystemClock.elapsedRealtime() - spoofSeenMs[0] > 20_000L) spoofLevel = 0
         }
     }
@@ -878,6 +895,9 @@ private fun SatelliteEarthView(
     val ctxV = LocalContext.current
     val vibrator = remember(ctxV) { gpsVibrator(ctxV) }
     DisposableEffect(vibrator) { onDispose { runCatching { vibrator?.cancel() } } }
+    // фотореалистичный AGSL-глобус (текстуры NASA, огни городов, терминатор); камера берётся из GpsEarth в drawSpace
+    val globe = remember { EarthGlobe() }
+    LaunchedEffect(globe) { globe.loadTextures(ctxV) }
     // часы шоу (секунды) и поворот Земли к вашей точке (0..1): шоу не идёт к лазеру, пока координат нет
     val showT = remember { mutableFloatStateOf(0f) }
     val lockV = remember { mutableFloatStateOf(0f) }
@@ -1095,6 +1115,7 @@ private fun SatelliteEarthView(
                 flagPaint = flagPaint,
                 stars = stars,
                 geo = geo,
+                globe = globe,
                 sat = style,
                 orbitRate = orbitEff.floatValue,
                 s2Run = s2Flag.value,
@@ -3021,6 +3042,7 @@ private fun DrawScope.drawSpace(
     flagPaint: android.graphics.Paint,
     stars: List<FloatArray>,
     geo: GpsGeoData?,
+    globe: EarthGlobe,
     sat: GpsSatStyle,
     orbitRate: Float,
     showLockV: Float,
@@ -3167,7 +3189,7 @@ private fun DrawScope.drawSpace(
             )
         }
     }
-    drawGpsEarth(earth, clock * 3f, glowOn, geo, zoomScale, if (zoomT > 0.02f) countryIso else null, gpsSmooth(zoomT * 2f), tw)
+    drawGpsEarth(earth, globe, lockEff, geo, zoomScale, if (zoomT > 0.02f) countryIso else null, gpsSmooth(zoomT * 2f), tw)
 
     // сигнал главного спутника: он зовёт станцию, и она прилетает справа (0.5–3.0 с), потом открывается люк
     val callA = if (showT >= 0f && stationK > 0.01f) stationK * gpsSmooth((showT - GPS_CALL_T) / 0.4f) * (1f - gpsSmooth((showT - 4.85f) / 0.5f)) * satK else 0f
@@ -3851,98 +3873,10 @@ private class GpsEarth(val c: Offset, val r: Float, val rot: Float, val tilt: Fl
     }
 }
 
-// ---------------------------------------------------------------- география (лёд, облака, огни городов)
-
-private fun gpsDensify(poly: List<Pair<Float, Float>>, step: Float): List<Pair<Float, Float>> {
-    val out = ArrayList<Pair<Float, Float>>()
-    for (i in poly.indices) {
-        val a = poly[i]
-        val b = poly[(i + 1) % poly.size]
-        val steps = max(1, (max(abs(b.first - a.first), abs(b.second - a.second)) / step).toInt())
-        for (s in 0 until steps) {
-            val t = s / steps.toFloat()
-            out.add((a.first + (b.first - a.first) * t) to (a.second + (b.second - a.second) * t))
-        }
-    }
-    return out
-}
-
-/** Антарктида и арктический лёд: шапки у полюсов. */
-private val GpsIceDense: List<List<Pair<Float, Float>>> = run {
-    val south = ArrayList<Pair<Float, Float>>()
-    val north = ArrayList<Pair<Float, Float>>()
-    for (lon in -180..180 step 20) {
-        south.add(lon.toFloat() to (-71f - 2.5f * sin(lon * 0.05f)))
-        north.add(lon.toFloat() to (81f + 2f * sin(lon * 0.08f)))
-    }
-    south.add(180f to -90f)
-    south.add(-180f to -90f)
-    north.add(180f to 90f)
-    north.add(-180f to 90f)
-    listOf(gpsDensify(south, 8f), gpsDensify(north, 8f))
-}
-
-/** Облачные «клочья»: долгота, широта, размер (доли радиуса), прозрачность. */
-private val GpsClouds: List<FloatArray> = run {
-    val rnd = Random(5)
-    val out = ArrayList<FloatArray>()
-    repeat(24) {
-        val lon = rnd.nextFloat() * 360f - 180f
-        val lat = (rnd.nextFloat() - 0.5f) * 130f
-        repeat(3) {
-            out.add(
-                floatArrayOf(
-                    lon + (rnd.nextFloat() - 0.5f) * 14f,
-                    lat + (rnd.nextFloat() - 0.5f) * 7f,
-                    0.05f + rnd.nextFloat() * 0.06f,
-                    0.35f + rnd.nextFloat() * 0.35f
-                )
-            )
-        }
-    }
-    out
-}
-
-/** Крупные города (долгота, широта) для огней на ночной стороне. */
-private val GpsCities = floatArrayOf(
-    -74f, 40.7f, -118f, 34f, -87.6f, 41.9f, -99f, 19.4f, -46.6f, -23.5f, -58.4f, -34.6f, -77f, -12f,
-    -0.1f, 51.5f, 2.3f, 48.9f, 13.4f, 52.5f, 12.5f, 41.9f, 37.6f, 55.7f, 30.5f, 50.4f, 31.2f, 30f,
-    3.4f, 6.5f, 28f, -26f, 36.8f, -1.3f, 46.7f, 24.7f, 51.4f, 35.7f, 77.2f, 28.6f, 72.9f, 19f,
-    88.4f, 22.6f, 100.5f, 13.8f, 106.8f, -6.2f, 121.5f, 31.2f, 116.4f, 39.9f, 139.7f, 35.7f,
-    126.9f, 37.6f, 114.2f, 22.3f, 151.2f, -33.9f, 174.8f, -36.8f, -123f, 49f, -79.4f, 43.7f,
-    28.9f, 41f, 24.9f, 60.2f, 18f, 59.3f, 30.3f, 59.9f
-)
-
+/** Смещение «Солнца» от центра вида по долготе, пока Земля свободно вращается: освещённая сторона остаётся справа. */
+private const val GPS_SUN_OFFSET_DEG = 35f
 
 // ---------------------------------------------------------------- Земля
-
-/** Цвета биомов по широте: тундра, леса, пустыни, саванна, экваториальные леса. */
-private val GpsBiomes: List<Pair<Float, Color>> = listOf(
-    90f to Color(0xFFEFF5F8),
-    81f to Color(0xFFC9D6CC),
-    66.6f to Color(0xFF4C8A44),
-    46.8f to Color(0xFF5E9A45),
-    36f to Color(0xFFC5A765),
-    23.4f to Color(0xFF6FA043),
-    0f to Color(0xFF2F7A34),
-    -23.4f to Color(0xFF6FA043),
-    -36f to Color(0xFFC9AA68),
-    -54f to Color(0xFF58923F),
-    -75.6f to Color(0xFFC9D6CC),
-    -90f to Color(0xFFEFF5F8)
-)
-
-private fun gpsBiomeAt(lat: Float): Color {
-    for (k in 0 until GpsBiomes.size - 1) {
-        val a = GpsBiomes[k]
-        val b = GpsBiomes[k + 1]
-        if (lat <= a.first && lat >= b.first) {
-            val f = if (a.first == b.first) 0f else (a.first - lat) / (a.first - b.first)
-            return colorLerp(a.second, b.second, f)
-        }
-    }
-    return if (lat > 0f) GpsBiomes.first().second else GpsBiomes.last().second
-}
 
 /** Кисть, которая пересоздаётся только при смене ключа (размер, свечение и т. п.). */
 private class KeyedBrush {
@@ -3966,41 +3900,10 @@ private class KeyedBrush {
  * поэтому не пересоздаются при смене положения и размера Земли. Экран один, рисование идёт в одном потоке.
  */
 private object GpsEarthBrushes {
-    val halo = KeyedBrush()
-    val fresnel = KeyedBrush()
-    val land = KeyedBrush()
     val nebulaA = KeyedBrush()
     val nebulaB = KeyedBrush()
 
-    val ocean: Brush = Brush.radialGradient(
-        0f to Color(0xFF4DB3F0),
-        0.40f to Color(0xFF1B6BC0),
-        0.78f to Color(0xFF0B3A78),
-        1f to Color(0xFF041A3A),
-        center = Offset(-0.30f, -0.34f),
-        radius = 1.5f
-    )
-    val terminator: Brush = Brush.radialGradient(
-        0f to Color.Transparent,
-        0.58f to Color.Transparent,
-        0.74f to Color(0xFF01030A).copy(alpha = 0.40f),
-        0.88f to Color(0xFF01030A).copy(alpha = 0.80f),
-        1f to Color(0xFF01030A).copy(alpha = 0.95f),
-        center = Offset(-0.52f, -0.58f),
-        radius = 1.9f
-    )
-    val specular: Brush = Brush.radialGradient(
-        listOf(Color.White, Color.Transparent),
-        center = Offset(-0.36f, -0.40f),
-        radius = 0.42f
-    )
-    val cloud: Brush = Brush.radialGradient(
-        listOf(Color.White, Color.Transparent),
-        center = Offset.Zero,
-        radius = 1f
-    )
-
-    /** Один путь на все многоугольники: каждый рисуется сразу после построения, затем путь очищается. */
+    /** Один путь на все контуры стран: каждый рисуется сразу после построения, затем путь очищается. */
     val scratch = Path()
 
     val clip = Path()
@@ -4009,10 +3912,16 @@ private object GpsEarthBrushes {
     var clipR = Float.NaN
 }
 
+/**
+ * Земля: фотореалистичный AGSL-глобус [EarthGlobe] (текстуры, огни городов, терминатор по [CompassAstro]) и поверх него
+ * контуры границ стран. Камера глобуса — это камера [GpsEarth] (центр, радиус, вращение, наклон), поэтому глобус вращается,
+ * поворачивается к стране пользователя и приближается ровно под контуры границ, пульсирующую точку и флаг.
+ * [lockK] — насколько Земля уже повёрнута к точке пользователя (0 — свободное вращение, 1 — полный захват).
+ */
 private fun DrawScope.drawGpsEarth(
     e: GpsEarth,
-    cloudRot: Float,
-    glow: Float,
+    globe: EarthGlobe,
+    lockK: Float,
     geo: GpsGeoData?,
     zoomScale: Float,
     hiIso: String?,
@@ -4022,32 +3931,23 @@ private fun DrawScope.drawGpsEarth(
     val u = 1.dp.toPx()
     val c = e.c
     val r = e.r
-    val sky = Color(0xFF6EC8FF)
     val zoomT = ((zoomScale - 1f) / 3f).coerceIn(0f, 1f)
-    val far = zoomScale > 4f
 
-    // атмосфера снаружи (при сильном приближении за кадром)
-    if (zoomScale < 3f) {
-        val haloBrush = GpsEarthBrushes.halo.get(glow, 0f, 0f, 0f) {
-            Brush.radialGradient(
-                0f to Color.Transparent,
-                0.82f to Color.Transparent,
-                0.845f to sky.copy(alpha = 0.50f + 0.20f * glow),
-                0.92f to sky.copy(alpha = 0.14f),
-                1f to Color.Transparent,
-                center = Offset.Zero,
-                radius = 1.20f
-            )
-        }
-        withTransform({ translate(c.x, c.y); scale(r, r, Offset.Zero) }) {
-            drawCircle(haloBrush, radius = 1.20f, center = Offset.Zero)
-        }
-    }
+    // ---- 3D-глобус. Центр вида: широта = e.tilt, долгота = -e.rot (так устроена проекция GpsEarth), север сверху.
+    // Солнце: пока Земля свободно вращается, оно неподвижно относительно зрителя (освещённая сторона не «едет» вместе
+    // с материками), а по мере захвата плавно переходит в настоящую подсолнечную точку из CompassAstro.
+    val viewLon = -e.rot
+    val sub = CompassAstro.subsolar(System.currentTimeMillis())
+    val freeLon = viewLon + GPS_SUN_OFFSET_DEG
+    val sunLon = freeLon + (fm360(sub.lonDeg - freeLon + 180f) - 180f) * lockK.coerceIn(0f, 1f)
+    globe.setSun(sub.latDeg, sunLon)
+    globe.setExternalView(e.tilt, viewLon)
+    globe.drawGlobe(this, c.x, c.y, r, 0f, 0f, 0f, 1f, u)
 
-    // океан
-    withTransform({ translate(c.x, c.y); scale(r, r, Offset.Zero) }) {
-        drawCircle(GpsEarthBrushes.ocean, radius = 1f, center = Offset.Zero)
-    }
+    if (geo == null) return
+    val borderK = gpsSmooth(zoomT * 4f)
+    val showHi = hiIso != null && hiT > 0.01f
+    if (borderK < 0.01f && !showHi) return
 
     val out = FloatArray(2)
 
@@ -4067,44 +3967,7 @@ private fun DrawScope.drawGpsEarth(
         return p
     }
 
-    fun pairPath(pts: List<Pair<Float, Float>>): Path? {
-        var any = false
-        val p = GpsEarthBrushes.scratch
-        p.rewind()
-        for ((i, pt) in pts.withIndex()) {
-            val z = e.projInto(pt.first, pt.second, e.rot, out)
-            if (z > 0f) any = true
-            if (i == 0) p.moveTo(out[0], out[1]) else p.lineTo(out[0], out[1])
-        }
-        if (!any) return null
-        p.close()
-        return p
-    }
-
-    // биомы по широте с учётом наклона Земли: кисть пересоздаётся только при смене наклона, центра или радиуса
-    val tl = e.tilt
-    val landBrush: Brush = GpsEarthBrushes.land.get(tl, c.y, r, 0f) {
-        val topLat = min(90f, 90f + tl)
-        val botLat = max(-90f, tl - 90f)
-        fun yAt(lat: Float): Float = c.y - r * sin((lat - tl) * GPS_DEG)
-        val stops = ArrayList<Pair<Float, Color>>()
-        val y0 = yAt(topLat)
-        val y1 = yAt(botLat)
-        stops.add(0f to gpsBiomeAt(topLat))
-        for ((lat, col) in GpsBiomes) {
-            if (lat < topLat - 0.5f && lat > botLat + 0.5f) {
-                val f = (yAt(lat) - y0) / (y1 - y0)
-                if (f > stops.last().first + 0.002f && f < 0.998f) stops.add(f to col)
-            }
-        }
-        stops.add(1f to gpsBiomeAt(botLat))
-        if (abs(y1 - y0) > 1f && stops.size >= 2) {
-            Brush.verticalGradient(*stops.toTypedArray(), startY = y0, endY = y1)
-        } else {
-            Brush.verticalGradient(listOf(Color(0xFF4C8A44), Color(0xFF4C8A44)))
-        }
-    }
-
+    // контуры не выходят за диск планеты
     val clip = GpsEarthBrushes.clip
     if (GpsEarthBrushes.clipX != c.x || GpsEarthBrushes.clipY != c.y || GpsEarthBrushes.clipR != r) {
         clip.rewind()
@@ -4114,16 +3977,8 @@ private fun DrawScope.drawGpsEarth(
         GpsEarthBrushes.clipR = r
     }
     clipPath(clip) {
-        // арктический лёд — только на общем плане
-        if (zoomScale < 2f) {
-            for (poly in GpsIceDense) {
-                val p = pairPath(poly) ?: continue
-                drawPath(p, Color(0xFFEAF4FA).copy(alpha = 0.96f))
-            }
-        }
-
-        // страны: на общем плане грубые контуры, при приближении точные границы
-        if (geo != null) {
+        // границы стран: на общем плане грубые, при приближении точные; проявляются вместе с приближением
+        if (borderK >= 0.01f) {
             val useFine = zoomScale > 2.2f
             val set = if (useFine) geo.fine else geo.coarse
             val vLon = (fm360(-e.rot + 180f) - 180f) * GPS_DEG
@@ -4133,102 +3988,33 @@ private fun DrawScope.drawGpsEarth(
             val viewHalf = if (dr >= 0.98f) 1.75f else (asin(dr) + 0.12f)
             val sv = sin(vLat)
             val cv = cos(vLat)
-            val borderCol = colorLerp(Color(0xFF1F4A2A).copy(alpha = 0.55f), Color(0xFFFFF3C4).copy(alpha = 0.85f), zoomT)
-            val borderW = (0.7f + 1.1f * zoomT) * u
+            val base = colorLerp(Color.White.copy(alpha = 0.30f), Color(0xFFFFF3C4).copy(alpha = 0.85f), zoomT)
+            val borderCol = base.copy(alpha = base.alpha * borderK)
+            val borderW = (0.8f + 1.1f * zoomT) * u
             for (cty in set.countries) {
                 for (poly in cty.polys) {
                     val cosD = sv * sin(poly.cLat) + cv * cos(poly.cLat) * cos(vLon - poly.cLon)
                     val d = acos(cosD.coerceIn(-1f, 1f))
                     if (d - poly.radius > viewHalf) continue
                     val p = ringPath(poly.pts) ?: continue
-                    if (!useFine) drawPath(p, Color(0xFF5CE0E8).copy(alpha = 0.18f), style = Stroke(5f * u))
-                    drawPath(p, landBrush)
                     drawPath(p, borderCol, style = Stroke(borderW))
                 }
             }
+        }
 
-            // подсветка страны, где стоит флаг
-            if (hiIso != null && hiT > 0.01f) {
-                val target = geo.fine.byIso[hiIso]
-                if (target != null) {
-                    val pulse = 0.85f + 0.15f * sin(tw * 4f * PI.toFloat())
-                    for (poly in target.polys) {
-                        val p = ringPath(poly.pts) ?: continue
-                        drawPath(p, GPS_GREEN.copy(alpha = 0.20f * hiT * pulse))
-                        drawPath(p, GPS_GREEN.copy(alpha = 0.30f * hiT), style = Stroke(5f * u))
-                        drawPath(p, Color.White.copy(alpha = 0.90f * hiT), style = Stroke(1.4f * u))
-                    }
+        // подсветка страны, где стоит флаг
+        if (showHi) {
+            val target = hiIso?.let { geo.fine.byIso[it] }
+            if (target != null) {
+                val pulse = 0.85f + 0.15f * sin(tw * 4f * PI.toFloat())
+                for (poly in target.polys) {
+                    val p = ringPath(poly.pts) ?: continue
+                    drawPath(p, GPS_GREEN.copy(alpha = 0.20f * hiT * pulse))
+                    drawPath(p, GPS_GREEN.copy(alpha = 0.30f * hiT), style = Stroke(5f * u))
+                    drawPath(p, Color.White.copy(alpha = 0.90f * hiT), style = Stroke(1.4f * u))
                 }
             }
         }
-
-        // облака: дрейфуют чуть быстрее поверхности
-        if (!far) {
-            for (cl in GpsClouds) {
-                val gz = e.projInto(cl[0], cl[1], e.rot + cloudRot, out)
-                if (gz <= 0f || gz < 0.05f) continue
-                val rad = cl[2] * r * (0.55f + 0.55f * gz)
-                val a = cl[3] * (0.30f + 0.70f * gz) * (1f - 0.7f * zoomT)
-                val cx = out[0]
-                val cy = out[1]
-                withTransform({ translate(cx, cy); scale(rad, rad, Offset.Zero) }) {
-                    drawCircle(GpsEarthBrushes.cloud, radius = 1f, center = Offset.Zero, alpha = a.coerceIn(0f, 1f))
-                }
-            }
-        }
-
-        // тень терминатора: «солнце» слева-сверху
-        val lc = c + Offset(-0.52f * r, -0.58f * r)
-        val lr = 1.9f * r
-        withTransform({ translate(c.x, c.y); scale(r, r, Offset.Zero) }) {
-            drawCircle(GpsEarthBrushes.terminator, radius = 1f, center = Offset.Zero)
-        }
-
-        // огни городов на ночной стороне
-        if (!far) {
-            var i = 0
-            while (i < GpsCities.size) {
-                val gz = e.projInto(GpsCities[i], GpsCities[i + 1], e.rot, out)
-                i += 2
-                if (gz <= 0f || gz < 0.06f) continue
-                val go = Offset(out[0], out[1])
-                val dx = go.x - lc.x
-                val dy = go.y - lc.y
-                val frac = sqrt(dx * dx + dy * dy) / lr
-                val nt = gpsSmooth((frac - 0.70f) / 0.18f)
-                if (nt < 0.02f) continue
-                drawCircle(Color(0xFFFFC857).copy(alpha = 0.35f * nt), 4f * u, go)
-                drawCircle(Color(0xFFFFF1B8).copy(alpha = 0.95f * nt), 1.3f * u, go)
-            }
-        }
-
-        // блик океана
-        withTransform({ translate(c.x, c.y); scale(r, r, Offset.Zero) }) {
-            drawCircle(GpsEarthBrushes.specular, radius = 1f, center = Offset.Zero, alpha = (0.20f * (1f - zoomT)).coerceIn(0f, 1f))
-        }
-        // атмосфера на краю диска (эффект Френеля)
-        if (zoomScale < 3f) {
-            val fresnelBrush = GpsEarthBrushes.fresnel.get(glow, 0f, 0f, 0f) {
-                Brush.radialGradient(
-                    0f to Color.Transparent,
-                    0.80f to Color.Transparent,
-                    0.93f to sky.copy(alpha = 0.30f + 0.15f * glow),
-                    1f to Color(0xFFBFE8FF).copy(alpha = 0.75f),
-                    center = Offset.Zero,
-                    radius = 1f
-                )
-            }
-            withTransform({ translate(c.x, c.y); scale(r, r, Offset.Zero) }) {
-                drawCircle(fresnelBrush, radius = 1f, center = Offset.Zero)
-            }
-        }
-    }
-    if (zoomScale < 3f) {
-        drawArc(
-            Color(0xFFD6F0FF).copy(alpha = 0.55f), 195f, 70f, false,
-            Offset(c.x - r, c.y - r), Size(2f * r, 2f * r),
-            style = Stroke(1.6f * u, cap = StrokeCap.Round)
-        )
     }
 }
 

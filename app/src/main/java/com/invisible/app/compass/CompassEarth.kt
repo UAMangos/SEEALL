@@ -170,6 +170,20 @@ class EarthGlobe {
         sunZ = sin(la)
     }
 
+    /** Внешняя камера (экран GPS): центр вида задаётся снаружи каждый кадр, собственное вращение и плавный довод отключены. */
+    private var externalView = false
+
+    /** Центр вида в градусах (широта, долгота). null — вернуть собственное вращение и довод к точке. */
+    fun setExternalView(latDeg: Float?, lonDeg: Float?) {
+        if (latDeg == null || lonDeg == null) {
+            externalView = false
+            return
+        }
+        externalView = true
+        viewLat = latDeg.coerceIn(-89.9f, 89.9f)
+        viewLon = wrapLon(lonDeg)
+    }
+
     /** Проверенная точка пользователя; null — координат нет, Земля вращается сама. */
     fun setTarget(lat: Double?, lon: Double?) {
         if (lat == null || lon == null) {
@@ -284,6 +298,7 @@ class EarthGlobe {
     }
 
     private fun stepView() {
+        if (externalView) return
         if (hasTarget) {
             val k = 1f - exp(-dt / 0.55f)
             viewLat += (tLat - viewLat) * k
