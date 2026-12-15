@@ -35,7 +35,8 @@ private const val PARALLAX_K = 0.30f
  * AGSL: орфографическая проекция шара. Всё считается в системе координат Земли:
  * uBx/uBy/uBz — векторы Земли для экранных осей x (вправо), y (вниз) и «на зрителя»,
  * uSun — направление на Солнце. Граница дня и ночи — dot(нормаль, Солнце) = 0.
- * Выход — премультиплицированный цвет (шар + тонкое свечение атмосферы вокруг).
+ * Выход — премультиплицированный цвет (шар + тонкое свечение атмосферы вокруг). Объём: limb darkening, Fresnel-свечение
+ * с тёплым оттенком на терминаторе, bump-рельеф суши по яркости карты, блик Солнца на океане.
  */
 private const val EARTH_AGSL = """
 uniform shader dayTex;
@@ -49,15 +50,28 @@ uniform float4 uTex;
 
 const float PI = 3.14159265;
 
+float lum(float3 c) {
+    return dot(c, float3(0.299, 0.587, 0.114));
+}
+
+// высота рельефа по яркости дневной карты (tp — координаты в текстеле)
+float hgt(float2 tp) {
+    return lum(float3(dayTex.eval(tp).rgb));
+}
+
+// свечение атмосферы вокруг шара: голубое на дневной стороне, тёплое на линии терминатора
 float4 halo(float2 q, float r) {
     float h = max(r - 1.0, 0.0);
     float2 d = q / max(r, 0.0001);
     float3 el = d.x * uBx.xyz + d.y * uBy.xyz;
-    float lit = smoothstep(-0.35, 0.45, dot(el, uSun.xyz));
+    float s = dot(el, uSun.xyz);
+    float lit = smoothstep(-0.35, 0.45, s);
+    float warm = exp(-(s * s) / 0.045);
     float g = exp(-h * 60.0) * 0.50 + exp(-h * 14.0) * 0.12;
     float fade = 1.0 - smoothstep(0.08, 0.15, h);
     float a = g * (0.22 + 0.78 * lit) * fade;
     float3 c = mix(float3(0.10, 0.22, 0.60), float3(0.38, 0.68, 1.0), lit);
+    c = mix(c, float3(1.0, 0.52, 0.22), warm * 0.65);
     return float4(c * a, a);
 }
 
@@ -75,9 +89,11 @@ half4 main(float2 fc) {
     float3 e = q.x * uBx.xyz + q.y * uBy.xyz + z * uBz.xyz;
     float lat = asin(clamp(e.z, -1.0, 1.0));
     float lon = atan(e.y, e.x);
+    // долгота: восток вправо, левый край карты = -180°; шов на ±180° закрыт режимом REPEAT по X, по Y — CLAMP
     float2 uv = float2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
 
-    float3 dayC = float3(dayTex.eval(float2(uv.x * uTex.x, uv.y * uTex.y)).rgb);
+    float2 tp = float2(uv.x * uTex.x, uv.y * uTex.y);
+    float3 dayC = float3(dayTex.eval(tp).rgb);
     float3 nightC = float3(nightTex.eval(float2(uv.x * uTex.z, uv.y * uTex.w)).rgb);
 
     float3 sunD = uSun.xyz;
@@ -86,10 +102,27 @@ half4 main(float2 fc) {
     float ndl = dot(e, sunD);
     float sr = -0.0145;
 
+    // суша и океан по цвету карты
+    float oceanM = smoothstep(0.06, 0.22, dayC.b - dayC.r);
+    float landM = 1.0 - oceanM;
+
+    // микрорельеф: градиент яркости карты превращается в наклон нормали (восток = +u, север = -v)
+    float hx = hgt(tp + float2(1.0, 0.0)) - hgt(tp - float2(1.0, 0.0));
+    float hy = hgt(tp + float2(0.0, 1.0)) - hgt(tp - float2(0.0, 1.0));
+    float3 tE = float3(-e.y, e.x, 0.0);
+    float tl = length(tE);
+    tE = tE / max(tl, 0.0001);
+    float3 tN = cross(e, tE);
+    float bumpK = landM * smoothstep(0.15, 0.40, tl);
+    float3 nb = normalize(e - 2.6 * bumpK * (hx * tE - hy * tN));
+    float ndlB = dot(nb, sunD);
+    // рельеф заметнее при низком Солнце (длинные тени) и почти пропадает на ночной стороне
+    float relief = (ndlB - ndl) * bumpK * smoothstep(-0.05, 0.25, ndl);
+
     // день и ночь: переход от конца гражданских сумерек до +4.4°, его центр точно на границе восхода и заката
     float dayK = smoothstep(-0.1045, 0.0767, ndl);
     // освещённость: у границы дня тёмная, к полудню яркая; при низком Солнце (Европа зимой) суша остаётся хорошо видна
-    float shade = 0.40 + 0.78 * sqrt(clamp(ndl, 0.0, 1.0));
+    float shade = max(0.40 + 0.78 * sqrt(clamp(ndl, 0.0, 1.0)) + relief * 1.9, 0.12);
     float3 dayCol = dayC * shade;
     float tt = (ndl - sr) / 0.075;
     float tw = exp(-tt * tt);
@@ -102,20 +135,27 @@ half4 main(float2 fc) {
 
     float3 col = mix(nightCol, dayCol, dayK) + nightC * 2.3 * lightsK;
 
-    // блик Солнца на океане
-    float oceanM = smoothstep(0.06, 0.22, dayC.b - dayC.r);
+    // блик Солнца на океане: узкое ядро и мягкое пятно вокруг
     float3 hv = sunD + uBz.xyz;
     float hlen = length(hv);
     float3 hh = hlen > 0.001 ? hv / hlen : uBz.xyz;
     float eh = max(dot(e, hh), 0.0);
-    float sp = pow(eh, 150.0) * 0.95 + pow(eh, 24.0) * 0.14;
+    float sp = pow(eh, 170.0) * 0.95 + pow(eh, 26.0) * 0.16 + pow(eh, 7.0) * 0.025;
     col += float3(1.0, 0.93, 0.80) * sp * oceanM * smoothstep(0.0, 0.25, ndl);
 
-    // тонкое свечение атмосферы по краю
-    float rim = pow(1.0 - z, 2.6);
-    float3 atm = mix(float3(0.08, 0.18, 0.46), float3(0.32, 0.64, 1.0), smoothstep(-0.25, 0.45, ndl));
+    // сферическое затемнение к краю диска (limb darkening): центр ярче, кромка глубже
+    float limb = 0.30 + 0.70 * pow(z, 0.55);
+    col *= limb;
+
+    // Fresnel-свечение атмосферы по кромке: голубое на дневной стороне, тёплое закатное на терминаторе
+    float fres = pow(1.0 - z, 2.8);
+    float sunSide = smoothstep(-0.25, 0.45, ndl);
+    float tw2 = (ndl - sr) / 0.17;
+    float twk = exp(-tw2 * tw2);
+    float3 atm = mix(float3(0.06, 0.14, 0.40), float3(0.32, 0.64, 1.0), sunSide);
+    atm = mix(atm, float3(1.0, 0.55, 0.24), twk * 0.70);
     float breathe = 0.95 + 0.05 * sin(uGeo.w * 1.3);
-    col += atm * rim * (0.28 + 0.72 * smoothstep(-0.25, 0.40, ndl)) * 0.95 * breathe;
+    col += atm * fres * (0.25 + 0.75 * max(sunSide, twk)) * 1.05 * breathe;
 
     col = clamp(col, 0.0, 1.0);
     float sa = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r);
@@ -521,7 +561,11 @@ class EarthGlobe {
                 val r = (c shr 16) and 255
                 val b = c and 255
                 val land = (b - r) < 20 && !polar
-                val cluster = noise3(x * 0.09f, y * 0.09f, 3f)
+                val lat = (0.5f - (y + 0.5f) / h) * PI_F
+                val lon = ((x + 0.5f) / w - 0.5f) * 2f * PI_F
+                val cl = cos(lat)
+                // шум по точке на сфере, а не по пикселям: кучки огней не рвутся на шве ±180°
+                val cluster = noise3(cl * cos(lon) * 7.3f, cl * sin(lon) * 7.3f, sin(lat) * 7.3f + 3f)
                 val v = hash3(x * 7, y * 13, 5)
                 out[y * w + x] = if (land && cluster > 0.52f && v > 0.90f) {
                     val k = 0.5f + 0.5f * v
@@ -534,3 +578,4 @@ class EarthGlobe {
         return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
     }
 }
+
