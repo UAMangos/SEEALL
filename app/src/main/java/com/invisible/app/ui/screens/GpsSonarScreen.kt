@@ -275,6 +275,8 @@ private fun GpsContent() {
     var fixOk by remember { mutableStateOf(false) }
     var giveUp by remember { mutableStateOf(false) }
     var showEnded by remember { mutableStateOf(false) }
+    // сценарий 2: часы шоу стоят на конце шоу, пока приближение держится; отпускаются вместе с возвратом Земли в космос
+    var endingHold by remember { mutableStateOf(false) }
     val linking = phase == GpsPhase.LINKING
 
     // 0 — Земля свободно вращается; 1 — столица страны смотрит на нас
@@ -284,6 +286,7 @@ private fun GpsContent() {
 
     fun startLink(mode: Int, keepLocation: Boolean, sc: Int) {
         scenario = sc
+        endingHold = sc == 2
         if (!keepLocation) {
             location = null
             address = null
@@ -578,10 +581,15 @@ private fun GpsContent() {
         panelVisible = false
         // приближение остаётся на экране ещё минуту
         delay(ZOOM_HOLD_MS)
-        phase = GpsPhase.REPEAT
-        scenario = 1
+        // 60 с прошли: часы шоу отпускаются, Земля возвращается в космос, и вместе с ней идёт концовка сценария 2
+        // (зонды возвращаются в люк, станция улетает); нижняя кнопка появляется, когда концовка доиграла
+        val ending = scenario == 2
+        endingHold = false
         val j3 = launch { zoomT.animateTo(0f, tween(1600, easing = FastOutSlowInEasing)) }
         val j4 = launch { lockT.animateTo(0f, tween(1900, easing = FastOutSlowInEasing)) }
+        if (ending) delay(GPS_ENDING_MS)
+        phase = GpsPhase.REPEAT
+        scenario = 1
         j3.join()
         j4.join()
     }
@@ -649,6 +657,7 @@ private fun GpsContent() {
                 fixOk = fixOk,
                 giveUp = giveUp,
                 onShowEnd = { showEnded = true },
+                holdEnding = endingHold,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -848,6 +857,7 @@ private fun SatelliteEarthView(
     fixOk: Boolean,
     giveUp: Boolean,
     onShowEnd: () -> Unit,
+    holdEnding: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val clock = remember { mutableFloatStateOf(0f) }
@@ -884,6 +894,7 @@ private fun SatelliteEarthView(
     val speedNow by rememberUpdatedState(orbitSpeed)
     val modeNow by rememberUpdatedState(linkMode)
     val linkingNow by rememberUpdatedState(linking)
+    val holdEndingNow by rememberUpdatedState(holdEnding)
     val glowOn by animateFloatAsState(if (linking) 1f else 0f, tween(500), label = "glowOn")
     val sigOn by animateFloatAsState(if (linking) 1f else 0f, tween(600), label = "sigOn")
 
@@ -957,6 +968,9 @@ private fun SatelliteEarthView(
                             endNow()
                         }
                     }
+                    // сценарий 2: пока приближение держится (60 с), часы шоу стоят на конце шоу; возврат зондов в люк
+                    // и отлёт станции начинаются, только когда Земля возвращается в космос
+                    if (holdEndingNow && s2Flag.value && st > GPS_SHOW_S) st = GPS_SHOW_S
                     // вибрация только в момент, когда луч попал в Землю (на наведении и зарядке вибрации нет)
                     if (linkingNow && modeNow == 2 && !preroll && !giveUpNow && st - prevSt < 0.5f) {
                         if (prevSt < GPS_HIT_T && st >= GPS_HIT_T) gpsVibrate(vibrator, GPS_VIB_HIT_T, GPS_VIB_HIT_A)
@@ -1185,6 +1199,9 @@ private const val GPS_S2_HOVER_OFF = 32.5f
 
 /** Сколько карточка «Координаты» висит после сценария 2. */
 private const val GPS_S2_PANEL_MS = 5000L
+
+/** Сколько после возврата Земли в космос доигрывает концовка сценария 2 (зонды в люк, отлёт станции) до появления нижней кнопки. */
+private const val GPS_ENDING_MS = 8000L
 
 /**
  * Окно «ожидания координат»: пока их нет, шоу крутит поиск между этими секундами. Длина окна подобрана так,
@@ -3061,7 +3078,7 @@ private fun DrawScope.drawSpace(
     val zoomLat = (flagPos?.second ?: user?.second ?: 0f) * GPS_DEG
     val cityK = GPS_CITY_R / (r0 * max(cos(zoomLat), 0.2f))
     val bigK = max(GPS_ZOOM_BOOST * 0.42f * min(w, h * 0.85f) / (r0 * max(zoomAlpha, 0.012f)), cityK)
-        .coerceIn(1.6f, 26f * GPS_ZOOM_BOOST)
+        .coerceIn(1.6f, GPS_MAX_ZOOM_K)
     val finalR = r0 * bigK
     val zoomScale = exp(ln(bigK) * zoomT)
     val r = r0 * zoomScale
@@ -3167,7 +3184,7 @@ private fun DrawScope.drawSpace(
             )
         }
     }
-    drawGpsEarth(earth, globe, lockEff, geo, zoomScale, if (zoomT > 0.02f) countryIso else null, gpsSmooth(zoomT * 2f), tw, finalR)
+    drawGpsEarth(earth, globe, lockEff, geo, zoomScale, if (zoomT > 0.02f) countryIso else null, gpsSmooth(zoomT * 2f), tw, finalR, warm = user != null && lockEff > 0.98f)
 
     // сигнал главного спутника: он зовёт станцию, и она прилетает справа (0.5–3.0 с), потом открывается люк
     val callA = if (showT >= 0f && stationK > 0.01f) stationK * gpsSmooth((showT - GPS_CALL_T) / 0.4f) * (1f - gpsSmooth((showT - 4.85f) / 0.5f)) * satK else 0f
@@ -3854,10 +3871,13 @@ private class GpsEarth(val c: Offset, val r: Float, val rot: Float, val tilt: Fl
 /** Смещение «Солнца» от центра вида по долготе, пока Земля свободно вращается: освещённая сторона остаётся справа. */
 private const val GPS_SUN_OFFSET_DEG = 35f
 
-/** Земля на общем плане крупнее на 47%; зум к точке пользователя в 3 раза сильнее; GPS_CITY_R — радиус на экваторе для тайлов z ≈ 7.8. */
+/** Земля на общем плане крупнее на 47%; зум к точке пользователя в 3 раза сильнее; GPS_CITY_R — радиус на экваторе для тайлов z ≈ 11.6 (уровень города и реки). */
 private const val GPS_EARTH_SCALE = 1.47f
 private const val GPS_ZOOM_BOOST = 3f
-private const val GPS_CITY_R = 9080f
+private const val GPS_CITY_R = 126500f
+
+/** Верхняя граница кратности приближения камеры: город и река, тайлы z = 11..12. */
+private const val GPS_MAX_ZOOM_K = 1600f
 
 // ---------------------------------------------------------------- Земля
 
@@ -3910,7 +3930,8 @@ private fun DrawScope.drawGpsEarth(
     hiIso: String?,
     hiT: Float,
     tw: Float,
-    finalR: Float
+    finalR: Float,
+    warm: Boolean = false
 ) {
     val u = 1.dp.toPx()
     val c = e.c
@@ -3927,7 +3948,7 @@ private fun DrawScope.drawGpsEarth(
     globe.setSun(sub.latDeg, sunLon)
     globe.setExternalView(e.tilt, viewLon)
     globe.drawGlobe(this, c.x, c.y, r, 0f, 0f, 0f, 1f, u)
-    GpsSatelliteOverlay(lat = e.tilt, lon = viewLon, zoomT = zoomT, center = c, radius = r, finalRadius = finalR)
+    GpsSatelliteOverlay(lat = e.tilt, lon = viewLon, zoomT = zoomT, center = c, radius = r, finalRadius = finalR, warm = warm)
 
     if (geo == null) return
     val borderK = gpsSmooth(zoomT * 4f)
