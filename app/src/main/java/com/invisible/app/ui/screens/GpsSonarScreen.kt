@@ -27,7 +27,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -150,10 +149,13 @@ private const val LINK1_MS = 7000
 /** «Повторить сигнал на землю»: большая анимация ровно 25 секунд (длительность AudioEngine.playGpsExchange2()). */
 private const val CHAOS_MS = 25000L
 
-/** Окно с координатами висит ровно 8 секунд и затем плавно исчезает само. */
-private const val PANEL_MS = 8000L
+/** Карточка «Координаты» висит ровно 5 секунд после подлёта и затем плавно исчезает сама. */
+private const val PANEL_MS = 5000L
 
-/** Сценарий экрана: стартовая кнопка → сигнал 7 с → поворот и зум к флагу → окно 8 с → кнопка повтора → шоу 25 с → ... */
+/** После скрытия карточки приближение (карта и флаг) остаётся ещё 60 секунд, затем камера плавно возвращается в космос. */
+private const val ZOOM_HOLD_MS = 60_000L
+
+/** Сценарий экрана: стартовая кнопка → сигнал 7 с → поворот и зум к флагу → окно 5 с → удержание приближения 60 с → кнопка повтора → шоу 25 с → ... */
 private enum class GpsPhase { START, LINKING, REVEAL, PANEL, REPEAT, FAILED }
 
 /** Адрес и двухбуквенный ISO-код страны. */
@@ -204,40 +206,23 @@ fun GpsSonarScreen(onBack: () -> Unit) {
     }
 }
 
-/** Крупная красная плашка о подмене GNSS (РЭБ «Lima»): шрифт 17–18 sp Bold, плотная заливка, толстая рамка. */
+/** Компактная капсула о подмене GNSS в одну строку (РЭБ «Lima»): 16 sp Bold, малые вертикальные отступы, не закрывает станцию и флаг. */
 @Composable
 private fun SpoofAlertPlate(lima: Boolean) {
-    val shape = RoundedCornerShape(18.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xF2420A0E), shape)
-            .border(2.5.dp, GPS_ALERT, shape)
-            .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    val shape = RoundedCornerShape(50)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Text(
-            text = if (lima) "⚠ Координаты умышленно подменены" else "⚠ Координаты GPS подменены",
+            text = if (lima) "⚠ Похоже на РЭБ «Lima»" else "⚠ Координаты GPS подменены",
             color = Color.White,
-            fontSize = 18.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center
-        )
-        if (lima) {
-            Text(
-                text = "Похоже на РЭБ «Lima»",
-                color = Color(0xFFFF8A80),
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-        }
-        Text(
-            text = "Ложные спутниковые данные отброшены: показаны сетевые координаты или последняя достоверная точка.",
-            color = Color.White.copy(alpha = 0.8f),
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center
+            maxLines = 1,
+            softWrap = false,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .background(Color(0xF2420A0E), shape)
+                .border(1.5.dp, GPS_ALERT, shape)
+                .padding(horizontal = 14.dp, vertical = 5.dp)
         )
     }
 }
@@ -290,8 +275,6 @@ private fun GpsContent() {
     var fixOk by remember { mutableStateOf(false) }
     var giveUp by remember { mutableStateOf(false) }
     var showEnded by remember { mutableStateOf(false) }
-    // касание экрана при открытой карточке «Координаты» — досрочное закрытие (тайминги шоу не меняются)
-    var panelTapClose by remember { mutableStateOf(false) }
     val linking = phase == GpsPhase.LINKING
 
     // 0 — Земля свободно вращается; 1 — столица страны смотрит на нас
@@ -568,12 +551,8 @@ private fun GpsContent() {
             delay(100)
             waited += 100
         }
-        // ждём указанное время или касания экрана (досрочное закрытие карточки)
-        suspend fun holdPanel(ms: Long) {
-            val t0 = System.currentTimeMillis()
-            while (!panelTapClose && System.currentTimeMillis() - t0 < ms) delay(40)
-        }
-        // «повторить сигнал на землю»: Земля приближается 2.5 с (27.5–30 с шоу), карточка выезжает во время приближения и висит 5 с (30–35 с)
+        // Карточка «Координаты» висит 5 с после подлёта и плавно уходит; приближение (карта и флаг) держится ещё 60 с,
+        // затем камера возвращается в космос и идёт концовка сценария. Тапов по Земле нет: досрочный выход только верхней кнопкой «Назад».
         val quick = scenario == 2
         val j1 = launch { lockT.animateTo(1f, tween(if (quick) 600 else 1800, easing = FastOutSlowInEasing)) }
         val j2 = launch {
@@ -581,28 +560,24 @@ private fun GpsContent() {
             zoomT.animateTo(1f, tween(if (quick) 2500 else 2600, easing = FastOutSlowInEasing))
         }
         if (quick) {
+            // «повторить сигнал на землю»: карточка выезжает во время приближения
             delay(700)
             markerOn = true
-            panelTapClose = false
-            panelVisible = true
-            phase = GpsPhase.PANEL
-            // приближение Земли идёт, пока касание не закроет карточку раньше времени
-            while (!panelTapClose && (j1.isActive || j2.isActive)) delay(30)
-            j1.cancel()
-            j2.cancel()
-            holdPanel(GPS_S2_PANEL_MS)
         } else {
             j1.join()
             j2.join()
             markerOn = true
             delay(900)
-            panelTapClose = false
-            panelVisible = true
-            phase = GpsPhase.PANEL
-            holdPanel(PANEL_MS)
         }
+        panelVisible = true
+        phase = GpsPhase.PANEL
+        // 5 секунд отсчитываются с момента, когда камера долетела до точки
+        j1.join()
+        j2.join()
+        delay(if (quick) GPS_S2_PANEL_MS else PANEL_MS)
         panelVisible = false
-        delay(500)
+        // приближение остаётся на экране ещё минуту
+        delay(ZOOM_HOLD_MS)
         phase = GpsPhase.REPEAT
         scenario = 1
         val j3 = launch { zoomT.animateTo(0f, tween(1600, easing = FastOutSlowInEasing)) }
@@ -651,10 +626,6 @@ private fun GpsContent() {
             Modifier
                 .fillMaxWidth()
                 .height(boxH)
-                // касание в любом месте (карта, карточка мимо кнопки): кнопка «поделиться» забирает свой тап сама
-                .pointerInput(panelVisible) {
-                    if (panelVisible) detectTapGestures { panelTapClose = true }
-                }
         ) {
             SatelliteEarthView(
                 linking = linking,
@@ -713,7 +684,7 @@ private fun GpsContent() {
                 }
             }
 
-            // Всплывающее окно с координатами (ровно 8 секунд, затем плавно исчезает)
+            // Всплывающее окно с координатами (ровно 5 секунд после подлёта, затем плавно исчезает)
             AnimatedVisibility(
                 visible = panelVisible && loc != null,
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -3883,8 +3854,8 @@ private class GpsEarth(val c: Offset, val r: Float, val rot: Float, val tilt: Fl
 /** Смещение «Солнца» от центра вида по долготе, пока Земля свободно вращается: освещённая сторона остаётся справа. */
 private const val GPS_SUN_OFFSET_DEG = 35f
 
-/** Земля на общем плане крупнее на 25%; зум к точке пользователя в 3 раза сильнее; GPS_CITY_R — радиус на экваторе для тайлов z ≈ 7.8. */
-private const val GPS_EARTH_SCALE = 1.25f
+/** Земля на общем плане крупнее на 47%; зум к точке пользователя в 3 раза сильнее; GPS_CITY_R — радиус на экваторе для тайлов z ≈ 7.8. */
+private const val GPS_EARTH_SCALE = 1.47f
 private const val GPS_ZOOM_BOOST = 3f
 private const val GPS_CITY_R = 9080f
 
