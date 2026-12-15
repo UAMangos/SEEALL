@@ -98,6 +98,7 @@ import com.invisible.app.compass.EarthGlobe
 import com.invisible.app.ui.theme.neonColor
 import com.invisible.app.data.system.WeatherTools
 import com.invisible.app.ui.components.HintText
+import com.invisible.app.ui.components.GpsSatelliteOverlay
 import com.invisible.app.ui.components.InfoRow
 import com.invisible.app.ui.components.NeonCard
 import com.invisible.app.ui.components.PermissionGate
@@ -3943,6 +3944,7 @@ private fun DrawScope.drawGpsEarth(
     globe.setSun(sub.latDeg, sunLon)
     globe.setExternalView(e.tilt, viewLon)
     globe.drawGlobe(this, c.x, c.y, r, 0f, 0f, 0f, 1f, u)
+    GpsSatelliteOverlay(lat = e.tilt, lon = viewLon, zoomT = zoomT, center = c, radius = r)
 
     if (geo == null) return
     val borderK = gpsSmooth(zoomT * 4f)
