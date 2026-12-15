@@ -104,6 +104,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.acos
+import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -180,7 +181,7 @@ fun CompassScreen(
             en.onCardinalTick = { if (!liveMode.value) haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
         }
     }
-    val gfx = remember(density) { Gfx(density, textMeasurer) }
+    val gfx = remember(density) { Gfx(density, textMeasurer).also { it.updateSun(System.currentTimeMillis()) } }
     // текстуры Земли (res/drawable-nodpi: earth_day, earth_night) грузятся вне главного потока; нет файлов — запасные
     LaunchedEffect(gfx) { gfx.earth.loadTextures(context) }
 
@@ -225,14 +226,24 @@ fun CompassScreen(
         engine.gnssCourse = course
         gfx.gnss = course
     }
-    // Солнце и Луна: пересчёт раз в 30 с или при смещении примерно на километр
+    // Подсолнечная точка (по ней строится терминатор Земли) считается ТОЛЬКО по текущему времени UTC:
+    // координаты и подмена GPS (РЭБ «Lima») на освещение планеты не влияют
+    LaunchedEffect(gfx) {
+        while (true) {
+            gfx.updateSun(System.currentTimeMillis())
+            delay(5_000)
+        }
+    }
+    // Солнце и Луна (азимут и высота для значков 2-го экрана, восход и закат): всегда для проверенной точки; при подмене это
+    // последняя достоверная точка из CompassGps, ложная точка (Лима) сюда никогда не попадает. Берём самое свежее значение
+    // trusted на каждом шаге, пересчёт раз в 30 с, при смене точки или уровня подмены — сразу
+    val trustedNow by rememberUpdatedState(trusted)
     val latKey = trusted?.let { Math.round(it.latitude * 100) }
     val lonKey = trusted?.let { Math.round(it.longitude * 100) }
-    LaunchedEffect(latKey, lonKey, gfx) {
-        val at = trusted
+    LaunchedEffect(latKey, lonKey, spoofLevel, gfx) {
         while (true) {
+            val at = trustedNow
             gfx.updateSky(at?.let { CompassAstro.compute(it.latitude, it.longitude, System.currentTimeMillis()) })
-            gfx.updateSun(System.currentTimeMillis())
             delay(30_000)
         }
     }
@@ -686,6 +697,7 @@ private class Gfx(d: Density, private val tm: TextMeasurer) {
     /** 3D-Земля: шейдер и текстуры создаются один раз. */
     val earth = EarthGlobe()
 
+    /** Освещение Земли: подсолнечная точка только по времени UTC, координаты и подмена GPS не используются. */
     fun updateSun(nowMs: Long) {
         val sub = CompassAstro.subsolar(nowMs)
         earth.setSun(sub.latDeg, sub.lonDeg)
@@ -1020,40 +1032,41 @@ private fun DrawScope.drawSkyRing(g: Gfx, e: CompassEngine, cx: Float, cy: Float
     drawCircle(col.al(0.55f * k * a), r, Offset(cx, cy), style = g.ring)
 }
 
-/** Солнце и Луна за кольцом: направление — азимут, удаление от кольца — высота над горизонтом. */
-private fun DrawScope.drawSkyBodies(g: Gfx, e: CompassEngine, cx: Float, cy: Float, r: Float, a: Float) {
+/**
+ * Солнце и Луна только на 2-м экране (развёрнутая Земля): чистые значки без подписей на орбите вокруг Земли.
+ * Направление значка — азимут тела относительно курса телефона, то есть в той же системе, что и сам глобус
+ * (верх экрана = курс), поэтому Солнце стоит со стороны, откуда на планету идёт свет, а короткий луч от него
+ * показывает направление света к Земле. Азимуты считаются для проверенной точки (см. updateSky в CompassScreen).
+ * [gr] — радиус развёрнутой Земли; орбита не выходит за края Canvas (Земля почти во всю ширину экрана).
+ */
+private fun DrawScope.drawSkyBodies(g: Gfx, e: CompassEngine, cx: Float, cy: Float, gr: Float, a: Float) {
     val s = g.sky ?: return
     val u = g.u
-    fun distance(alt: Float) = r + (if (alt > 0f) 16f + 24f * (alt / 90f).coerceAtMost(1f) else 11f) * u
-    // кольцо стало шире: значки у горизонта и над головой не должны вылезать за края Canvas
     val edge = 14f * u
-    fun place(az: Float, d: Float): Offset {
-        val an = angleDiff(az, e.arrowDeg) * DEG2RAD
-        return Offset(
-            (cx + d * sin(an)).coerceIn(edge, size.width - edge),
-            (cy - d * cos(an)).coerceAtLeast(edge)
-        )
+    val ro = minOf(gr + 20f * u, size.width * 0.5f - 18f * u).coerceAtLeast(gr * 0.5f)
+    fun at(anDeg: Float, d: Float): Offset {
+        val an = anDeg * DEG2RAD
+        return Offset(cx + d * sin(an), (cy - d * cos(an)).coerceAtLeast(edge))
     }
 
-    val sunD = distance(s.sunAlt)
-    val sun = place(s.sunAz, sunD)
-    var moonD = distance(s.moonAlt)
-    var moon = place(s.moonAz, moonD)
-    // чтобы значки не налезали друг на друга, Луна отодвигается по тому же направлению
-    if (hypot(moon.x - sun.x, moon.y - sun.y) < 26f * u) {
-        moonD = sunD + 26f * u
-        moon = place(s.moonAz, moonD)
-    }
+    val sunAn = angleDiff(s.sunAz, e.arrowDeg)
+    var moonAn = angleDiff(s.moonAz, e.arrowDeg)
+    // чтобы значки не налезали друг на друга, Луна сдвигается по орбите от Солнца
+    val minGap = Math.toDegrees(2.0 * asin(minOf(1.0, (30f * u) / (2f * ro).toDouble()))).toFloat()
+    val gap = angleDiff(moonAn, sunAn)
+    if (abs(gap) < minGap) moonAn = sunAn + (if (gap >= 0f) minGap else -minGap)
 
+    val sun = at(sunAn, ro)
     val sk = if (s.sunAlt > -0.833f) a else 0.4f * a
-    drawLine(Accent.al(0.5f * sk), place(s.sunAz, r), sun, 1.2f * u)
+    drawLine(Accent.al(0.5f * sk), sun, at(sunAn, ro - 40f * u), 1.2f * u)
     drawCircle(Accent.al(0.25f * sk), 14f * u, sun)
     drawCircle(Color(0xFFFFC83D).al(sk), 8f * u, sun)
     drawCircle(SunCore.al(sk), 4.5f * u, sun)
 
+    val moon = at(moonAn, ro)
     val mk = if (s.moonAlt > 0f) a else 0.4f * a
     val mr = 8f * u
-    drawLine(Color.White.al(0.4f * mk), place(s.moonAz, r), moon, 1.2f * u)
+    drawLine(Color.White.al(0.4f * mk), moon, at(moonAn, ro - 30f * u), 1.2f * u)
     drawCircle(Color(0xFF2A3350).al(mk), mr, moon)
     val side = (if (s.moonPhase < 0.5f) 1f else -1f) * (if (s.south) -1f else 1f)
     val term = cos(s.moonPhase * TWO_PI_F)
@@ -1228,10 +1241,11 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     // моя точка пульсирует поверх всего, что рисуется в центре
     if (gk > 0f) g.earth.drawPin(this, cx, cy, gr, a * gk, u)
 
-    // чипы гаснут при зуме; значки Солнца и Луны (без подписей) исчезают в самом начале зума и при expandedEarth не рисуются вовсе
+    // чипы гаснут при зуме; значки Солнца и Луны (без подписей) есть только на 2-м экране (expandedEarth): появляются,
+    // когда Земля почти развёрнута, и сразу гаснут при возврате; на 1-м экране их нет вовсе
     val extras = a * (1f - ex)
-    val skyK = a * (1f - ex * 6f).coerceAtLeast(0f)
-    if (ex < 0.17f && skyK > 0.01f) drawSkyBodies(g, e, cx, cy, r, skyK)
+    val skyK = a * ((ex - 0.6f) / 0.4f).coerceIn(0f, 1f)
+    if (skyK > 0.01f) drawSkyBodies(g, e, cx, cy, r * mix(GLOBE_R, GLOBE_R_EXP, ex), skyK)
     if (extras > 0.01f) drawChips(g, e, cy, r, extras)
 
     // блик «стекла» и дужка на ободе кольца в развёрнутом режиме не нужны

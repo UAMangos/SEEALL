@@ -81,21 +81,26 @@ half4 main(float2 fc) {
     float3 nightC = float3(nightTex.eval(float2(uv.x * uTex.z, uv.y * uTex.w)).rgb);
 
     float3 sunD = uSun.xyz;
+    // ndl = sin(высоты Солнца в этой точке). Граница восхода и заката — центр Солнца на -0.833° (sin = -0.0145),
+    // гражданские сумерки кончаются на -6° (sin = -0.1045)
     float ndl = dot(e, sunD);
+    float sr = -0.0145;
 
-    // мягкие сумерки: плавный переход от ночи ко дню около границы
-    float dayK = smoothstep(-0.14, 0.10, ndl);
-    float shade = 0.55 + 0.55 * clamp(ndl, 0.0, 1.0);
+    // день и ночь: переход от конца гражданских сумерек до +4.4°, его центр точно на границе восхода и заката
+    float dayK = smoothstep(-0.1045, 0.0767, ndl);
+    // освещённость: у границы дня тёмная, к полудню яркая; при низком Солнце (Европа зимой) суша остаётся хорошо видна
+    float shade = 0.40 + 0.78 * sqrt(clamp(ndl, 0.0, 1.0));
     float3 dayCol = dayC * shade;
-    float tt = (ndl + 0.02) / 0.075;
+    float tt = (ndl - sr) / 0.075;
     float tw = exp(-tt * tt);
     dayCol = mix(dayCol, dayCol * float3(1.25, 0.72, 0.42), tw * 0.55);
 
-    // ночная сторона: огни городов и слабый силуэт материков
-    float3 nightCol = nightC * 2.3 + dayC * float3(0.020, 0.034, 0.070);
+    // ночная сторона: слабый силуэт материков; огни городов гаснут к границе дня и не видны там, где Солнце над горизонтом
+    float3 nightCol = dayC * float3(0.020, 0.034, 0.070);
     nightCol += float3(0.020, 0.040, 0.110) * tw * (1.0 - dayK);
+    float lightsK = 1.0 - smoothstep(-0.1045, sr, ndl);
 
-    float3 col = mix(nightCol, dayCol, dayK);
+    float3 col = mix(nightCol, dayCol, dayK) + nightC * 2.3 * lightsK;
 
     // блик Солнца на океане
     float oceanM = smoothstep(0.06, 0.22, dayC.b - dayC.r);
