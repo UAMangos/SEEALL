@@ -3184,7 +3184,7 @@ private fun DrawScope.drawSpace(
             )
         }
     }
-    drawGpsEarth(earth, globe, lockEff, geo, zoomScale, if (zoomT > 0.02f) countryIso else null, gpsSmooth(zoomT * 2f), tw, finalR, warm = user != null && lockEff > 0.98f)
+    drawGpsEarth(earth, globe, lockEff, geo, zoomScale, if (zoomT > 0.02f) countryIso else null, gpsSmooth(zoomT * 2f) * (1f - gpsSmooth((zoomScale - 150f) / 250f)), tw, finalR, warm = user != null && lockEff > 0.98f)
 
     // сигнал главного спутника: он зовёт станцию, и она прилетает справа (0.5–3.0 с), потом открывается люк
     val callA = if (showT >= 0f && stationK > 0.01f) stationK * gpsSmooth((showT - GPS_CALL_T) / 0.4f) * (1f - gpsSmooth((showT - 4.85f) / 0.5f)) * satK else 0f
@@ -3871,13 +3871,13 @@ private class GpsEarth(val c: Offset, val r: Float, val rot: Float, val tilt: Fl
 /** Смещение «Солнца» от центра вида по долготе, пока Земля свободно вращается: освещённая сторона остаётся справа. */
 private const val GPS_SUN_OFFSET_DEG = 35f
 
-/** Земля на общем плане крупнее на 47%; зум к точке пользователя в 3 раза сильнее; GPS_CITY_R — радиус на экваторе для тайлов z ≈ 11.6 (уровень города и реки). */
-private const val GPS_EARTH_SCALE = 1.47f
+/** Земля на общем плане крупнее на 69%; зум к точке пользователя в 3 раза сильнее; GPS_CITY_R — радиус на экваторе для тайлов z ≈ 15.6 (дома, дороги, берега; обзор микрорайона 1–2 км). */
+private const val GPS_EARTH_SCALE = 1.69f
 private const val GPS_ZOOM_BOOST = 3f
-private const val GPS_CITY_R = 126500f
+private const val GPS_CITY_R = 2023000f
 
-/** Верхняя граница кратности приближения камеры: город и река, тайлы z = 11..12. */
-private const val GPS_MAX_ZOOM_K = 1600f
+/** Верхняя граница кратности приближения камеры: дома и дороги, тайлы z = 15..16. */
+private const val GPS_MAX_ZOOM_K = 24000f
 
 // ---------------------------------------------------------------- Земля
 
@@ -3951,7 +3951,7 @@ private fun DrawScope.drawGpsEarth(
     GpsSatelliteOverlay(lat = e.tilt, lon = viewLon, zoomT = zoomT, center = c, radius = r, finalRadius = finalR, warm = warm)
 
     if (geo == null) return
-    val borderK = gpsSmooth(zoomT * 4f)
+    val borderK = gpsSmooth(zoomT * 4f) * (1f - gpsSmooth((zoomScale - 150f) / 250f))
     val showHi = hiIso != null && hiT > 0.01f
     if (borderK < 0.01f && !showHi) return
 

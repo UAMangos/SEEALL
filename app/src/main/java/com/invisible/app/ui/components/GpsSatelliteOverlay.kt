@@ -2,6 +2,8 @@ package com.invisible.app.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.os.SystemClock
 import android.util.LruCache
@@ -51,20 +53,40 @@ private const val MAX_ALPHA = 1.0f
 private const val PREFETCH_FROM = 0.02f
 private const val MIN_Z = 5
 
-/** Верхний уровень тайлов: z = 12 это городская застройка, русло рек, острова и мосты. */
-private const val MAX_Z = 12
+/** Верхний уровень тайлов: z = 16 это микрорайон 1–2 км, отдельные дома, дороги, мосты и берег реки. */
+private const val MAX_Z = 16
 
 /** Небольшой перекос к более детальному уровню: пиксель тайла чуть меньше пикселя экрана, картинка чётче. */
 private const val LEVEL_BIAS = 0.15f
 
 /** Сколько уровней грубее нужного показывать под ещё не загруженным тайлом. */
-private const val FALLBACK_LEVELS = 6
+private const val FALLBACK_LEVELS = 8
 private const val MAX_VISIBLE = 200
 private const val MAX_PENDING = 24
 private const val RETRY_MS = 30_000L
 private const val MESH = 8
 private const val RAD = (PI / 180.0).toFloat()
 private const val RAD_D = PI / 180.0
+
+/** Контраст спутниковых тайлов (+18%) и яркость (+12%): здания, дороги и вода читаются чётко, не тонут в тёмно-зелёном. */
+private const val TILE_CONTRAST = 1.18f
+private const val TILE_BRIGHTNESS = 1.12f
+
+/** Контраст вокруг середины серого, затем усиление яркости: out = ((c - 0.5) * contrast + 0.5) * brightness. */
+private fun tileColorFilter(): ColorMatrixColorFilter {
+    val s = TILE_CONTRAST * TILE_BRIGHTNESS
+    val t = 255f * 0.5f * (1f - TILE_CONTRAST) * TILE_BRIGHTNESS
+    return ColorMatrixColorFilter(
+        ColorMatrix(
+            floatArrayOf(
+                s, 0f, 0f, 0f, t,
+                0f, s, 0f, 0f, t,
+                0f, 0f, s, 0f, t,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+    )
+}
 
 /** Загрузка тайлов в фоне и кэш в памяти. Любая ошибка сети проглатывается, повтор через [RETRY_MS]. */
 private object TileStore {
@@ -116,7 +138,7 @@ private object TileStore {
 
 /** Переиспользуемые объекты рисования (только главный поток). */
 private object OverlayDraw {
-    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = tileColorFilter() }
     val credit = Paint(Paint.ANTI_ALIAS_FLAG)
     val verts = FloatArray((MESH + 1) * (MESH + 1) * 2)
     val clip = Path()
