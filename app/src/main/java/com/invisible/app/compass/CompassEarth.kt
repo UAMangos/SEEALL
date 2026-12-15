@@ -78,24 +78,28 @@ float lum(float3 c) {
     return dot(c, float3(0.299, 0.587, 0.114));
 }
 
+// smootherstep: нулевая первая и вторая производные на концах, переход без видимого «излома» (бархат)
+float soft(float a, float b, float x) {
+    float t = clamp((x - a) / (b - a), 0.0, 1.0);
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
 // высота рельефа по яркости дневной карты (tp — координаты в текстеле)
 float hgt(float2 tp) {
     return lum(float3(dayTex.eval(tp).rgb));
 }
 
-// свечение атмосферы вокруг шара: голубое на дневной стороне, тёплое на линии терминатора
+// свечение атмосферы вокруг шара: голубое на дневной стороне, глубокий синий на ночной (без оранжевого на терминаторе)
 float4 halo(float2 q, float r) {
     float h = max(r - 1.0, 0.0);
     float2 d = q / max(r, 0.0001);
     float3 el = d.x * uBx.xyz + d.y * uBy.xyz;
     float s = dot(el, uSun.xyz);
     float lit = smoothstep(-0.35, 0.45, s);
-    float warm = exp(-(s * s) / 0.045);
     float g = exp(-h * 60.0) * 0.50 + exp(-h * 14.0) * 0.12;
     float fade = 1.0 - smoothstep(0.08, 0.15, h);
     float a = g * (0.22 + 0.78 * lit) * fade;
     float3 c = mix(float3(0.10, 0.22, 0.60), float3(0.38, 0.68, 1.0), lit);
-    c = mix(c, float3(1.0, 0.52, 0.22), warm * 0.65);
     return float4(c * a, a);
 }
 
@@ -145,26 +149,29 @@ half4 main(float2 fc) {
     // рельеф заметнее при низком Солнце (длинные тени) и почти пропадает на ночной стороне
     float relief = (ndlB - ndl) * bumpK * smoothstep(-0.05, 0.25, ndl);
 
-    // день и ночь: широкий плавный переход (сумерки от -9.5° до +6°), без резкой тёмной полосы на терминаторе
-    float dayK = smoothstep(-0.165, 0.105, ndl);
+    // день и ночь: очень широкий мягкий переход (сумерки от -15° до +11.5°, smootherstep), без тёмной дуги на терминаторе
+    float dayK = soft(-0.26, 0.20, ndl);
     // освещённость: у границы дня тёмная, к полудню яркая; при низком Солнце (Европа зимой) суша остаётся хорошо видна
-    float shade = max(0.40 + 0.78 * sqrt(clamp(ndl, 0.0, 1.0)) + relief * 1.9, 0.12);
+    float shade = max(0.46 + 0.72 * sqrt(clamp(ndl, 0.0, 1.0)) + relief * 1.9, 0.14);
     float3 dayCol = dayC * shade;
+    // у терминатора дневные цвета уходят в холодный сине-серый (а не в тёмно-коричневый): чем ниже Солнце, тем сильнее
+    float cool = 1.0 - smoothstep(0.0, 0.45, ndl);
+    dayCol = mix(dayCol, float3(lum(dayCol)) * float3(0.70, 0.88, 1.18), cool * 0.70);
     float tt = (ndl - sr) / 0.075;
     float tw = exp(-tt * tt);
     // тёплый оттенок заката: лёгкий оранжевый, а не коричневый (раньше он вычитал синий и зелёный и давал бурую полосу)
     // sunset tint removed
     // сумеречная подсветка: мягкий пик на стыке дня и ночи, закрывает «провал» яркости
-    float du = (ndl + 0.03) / 0.11;
+    float du = (ndl + 0.05) / 0.20;
     float dusk = exp(-du * du);
 
     // ночная сторона: слабый силуэт материков; огни городов гаснут к границе дня и не видны там, где Солнце над горизонтом
     float3 nightCol = dayC * float3(0.026, 0.042, 0.085);
     nightCol += float3(0.030, 0.055, 0.140) * tw * (1.0 - dayK);
     // сине-фиолетовый свет сумерек поверх карты: яркость падает от дня к ночи без тёмного провала
-    nightCol += dayC * float3(0.075, 0.095, 0.170) * dusk;
+    nightCol += dayC * float3(0.080, 0.110, 0.200) * dusk;
     // огни городов проявляются уже в сумерках и перекрывают зону перехода
-    float lightsK = 1.0 - smoothstep(-0.13, 0.0, ndl);
+    float lightsK = 1.0 - smoothstep(-0.20, 0.02, ndl);
 
     float3 col = mix(nightCol, dayCol, dayK) + nightC * 2.3 * lightsK;
 

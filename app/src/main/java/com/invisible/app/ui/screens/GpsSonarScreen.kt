@@ -678,7 +678,8 @@ private fun GpsContent() {
                     Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(8.dp),
+                        .statusBarsPadding()
+                        .padding(start = 8.dp, end = 8.dp, top = 58.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (spoofLevel != 0) {
@@ -3083,7 +3084,7 @@ private fun DrawScope.drawSpace(
     }
     // геометрия Земли: базовая (вся планета) и приближенная
     val r0 = min(w * 0.28f, h * 0.27f) * (1f - 0.20f * shift) * GPS_EARTH_SCALE
-    val c0 = Offset(w / 2f, h * (0.46f - 0.20f * shift))
+    val c0 = Offset(w / 2f, h * (0.50f - 0.20f * shift))
     // зум в GPS_ZOOM_BOOST раз сильнее прежнего: вместо страны камера идёт к региону и городу (тайлы z ≈ 8..10);
     // радиус не меньше GPS_CITY_R / cos(широта), даже если страна огромная
     val zoomLat = (flagPos?.second ?: user?.second ?: 0f) * GPS_DEG
@@ -3883,7 +3884,7 @@ private class GpsEarth(val c: Offset, val r: Float, val rot: Float, val tilt: Fl
 private const val GPS_SUN_OFFSET_DEG = 35f
 
 /** Земля на общем плане крупнее на 69%; зум к точке пользователя в 3 раза сильнее; GPS_CITY_R — радиус на экваторе для тайлов z ≈ 15.6 (дома, дороги, берега; обзор микрорайона 1–2 км). */
-private const val GPS_EARTH_SCALE = 1.69f
+private const val GPS_EARTH_SCALE = 1.40f
 private const val GPS_ZOOM_BOOST = 3f
 private const val GPS_CITY_R = 2023000f
 
