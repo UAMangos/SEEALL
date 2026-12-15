@@ -229,7 +229,7 @@ private fun SpoofAlertPlate(lima: Boolean) {
         Text(
             text = if (lima) "⚠ Похоже на РЭБ «Lima»" else "⚠ Координаты GPS подменены",
             color = Color.White,
-            fontSize = 16.sp,
+            fontSize = 14.5.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             softWrap = false,
@@ -237,7 +237,7 @@ private fun SpoofAlertPlate(lima: Boolean) {
             modifier = Modifier
                 .background(Color(0xF2420A0E), shape)
                 .border(1.5.dp, GPS_ALERT, shape)
-                .padding(horizontal = 14.dp, vertical = 5.dp)
+                .padding(horizontal = 11.dp, vertical = 6.dp)
         )
     }
 }
@@ -676,10 +676,10 @@ private fun GpsContent() {
             if ((!providerOn && attempt > 0) || spoofLevel != 0) {
                 Column(
                     Modifier
-                        .align(Alignment.TopCenter)
+                        .align(Alignment.TopEnd)
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(start = 8.dp, end = 8.dp, top = 58.dp, bottom = 8.dp),
+                        .padding(start = 126.dp, end = 12.dp, top = 11.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (spoofLevel != 0) {
