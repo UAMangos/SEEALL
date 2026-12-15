@@ -152,7 +152,7 @@ half4 main(float2 fc) {
     float tt = (ndl - sr) / 0.075;
     float tw = exp(-tt * tt);
     // тёплый оттенок заката: лёгкий оранжевый, а не коричневый (раньше он вычитал синий и зелёный и давал бурую полосу)
-    dayCol = mix(dayCol, dayCol * float3(1.18, 0.86, 0.66), tw * 0.30);
+    // sunset tint removed
     // сумеречная подсветка: мягкий пик на стыке дня и ночи, закрывает «провал» яркости
     float du = (ndl + 0.03) / 0.11;
     float dusk = exp(-du * du);
@@ -185,7 +185,7 @@ half4 main(float2 fc) {
     float tw2 = (ndl - sr) / 0.17;
     float twk = exp(-tw2 * tw2);
     float3 atm = mix(float3(0.06, 0.14, 0.40), float3(0.32, 0.64, 1.0), sunSide);
-    atm = mix(atm, float3(1.0, 0.55, 0.24), twk * 0.70);
+    // orange terminator arc removed
     float breathe = 0.95 + 0.05 * sin(uGeo.w * 1.3);
     col += atm * fres * (0.25 + 0.75 * max(sunSide, twk)) * 1.05 * breathe;
 
