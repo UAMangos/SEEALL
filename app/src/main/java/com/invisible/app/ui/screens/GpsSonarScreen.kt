@@ -124,6 +124,7 @@ import com.invisible.app.data.system.GeoPoly
 import com.invisible.app.data.system.GeoSet
 import com.invisible.app.data.system.GpsGeo
 import com.invisible.app.data.system.GpsGeoData
+import com.invisible.app.data.system.GpsSpoofGuard
 import kotlinx.coroutines.launch
 import kotlin.math.acos
 import kotlin.math.exp
@@ -210,6 +211,10 @@ private fun GpsContent() {
     var countryCode by remember { mutableStateOf<String?>(null) }
     var providerOn by remember { mutableStateOf(true) }
 
+    // детектор подмены GNSS: 0 — нет, 1 — подмена, 2 — почерк РЭБ «Lima»; ложные точки в location не попадают
+    val spoofGuard = remember { GpsSpoofGuard(context) }
+    var spoofLevel by remember { mutableIntStateOf(0) }
+
     // границы стран и столицы (assets), читаются в фоне
     var geo by remember { mutableStateOf<GpsGeoData?>(null) }
     // страна, в которой стоит пользователь (определяется по своим же контурам, без интернета)
@@ -280,14 +285,28 @@ private fun GpsContent() {
             val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
             // устаревшая «последняя известная» позиция (минуты и часы назад) не показывается как ваши координаты
             if (ageMs <= 90_000L) {
-                // общая точка для экрана «Погода»: только достаточно точные позиции (не грубая сеть)
-                if (loc.accuracy <= 150f) com.invisible.app.data.system.GpsFixStore.publish(loc)
-                val cur = location
-                val curAge = if (cur == null) Long.MAX_VALUE
-                else (android.os.SystemClock.elapsedRealtimeNanos() - cur.elapsedRealtimeNanos) / 1_000_000L
-                // точнее — заменяем; хуже — только если прежняя позиция уже устарела (человек мог переместиться)
-                if (cur == null || loc.accuracy <= cur.accuracy + 5f || (curAge > 20_000L && loc.accuracy <= maxOf(cur.accuracy * 3f, 60f))) {
-                    location = loc
+                val verdict = spoofGuard.check(loc)
+                if (verdict != GpsSpoofGuard.OK) {
+                    // подмена: ложные координаты, высоту, скорость и курс не используем ни для основной точки, ни для экрана «Погода»;
+                    // остаются сетевые координаты (NETWORK_PROVIDER) или последняя достоверная точка
+                    spoofLevel = verdict
+                } else {
+                    val fromNet = loc.provider == LocationManager.NETWORK_PROVIDER
+                    // спутниковая точка снова достоверна и свежая — подмена закончилась
+                    if (!fromNet && ageMs <= 10_000L) spoofLevel = 0
+                    // общая точка для экрана «Погода»: только достаточно точные позиции (не грубая сеть)
+                    if (loc.accuracy <= 150f) com.invisible.app.data.system.GpsFixStore.publish(loc)
+                    val cur = location
+                    val curAge = if (cur == null) Long.MAX_VALUE
+                    else (android.os.SystemClock.elapsedRealtimeNanos() - cur.elapsedRealtimeNanos) / 1_000_000L
+                    // при подмене устаревшую точку заменяет реальная сетевая, какой бы грубой она ни была
+                    val netReplacesStale = spoofLevel != 0 && fromNet && curAge > 20_000L
+                    // точнее — заменяем; хуже — только если прежняя позиция уже устарела (человек мог переместиться)
+                    if (cur == null || loc.accuracy <= cur.accuracy + 5f ||
+                        (curAge > 20_000L && loc.accuracy <= maxOf(cur.accuracy * 3f, 60f)) || netReplacesStale
+                    ) {
+                        location = loc
+                    }
                 }
             }
         }
@@ -549,23 +568,39 @@ private fun GpsContent() {
                 modifier = Modifier.fillMaxSize()
             )
 
-            if (!providerOn && attempt > 0) {
-                Box(
+            // предупреждения сверху: выключенная геолокация и подмена спутниковых координат
+            if ((!providerOn || spoofLevel != 0) && attempt > 0) {
+                Column(
                     Modifier
                         .align(Alignment.TopCenter)
-                        .padding(8.dp)
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    NeonCard(NeonAmber) {
-                        SectionTitle("Геолокация выключена", NeonAmber)
-                        HintText("Включите геолокацию в настройках телефона, иначе координаты определить нельзя.")
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            VolumeButton("Открыть настройки", NeonAmber) {
-                                try {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                } catch (_: Exception) {
+                    if (spoofLevel != 0) {
+                        NeonCard(GPS_ALERT) {
+                            SectionTitle(
+                                if (spoofLevel == GpsSpoofGuard.LIMA) "⚠ Координаты умышленно подменены" else "⚠ Координаты GPS подменены",
+                                GPS_ALERT
+                            )
+                            if (spoofLevel == GpsSpoofGuard.LIMA) {
+                                Text(text = "Похоже на РЭБ «Lima»", color = GPS_ALERT, fontSize = 14.sp)
+                            }
+                            HintText("Ложные спутниковые данные отброшены: показаны сетевые координаты или последняя достоверная точка.")
+                        }
+                    }
+                    if (!providerOn) {
+                        NeonCard(NeonAmber) {
+                            SectionTitle("Геолокация выключена", NeonAmber)
+                            HintText("Включите геолокацию в настройках телефона, иначе координаты определить нельзя.")
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                VolumeButton("Открыть настройки", NeonAmber) {
+                                    try {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    } catch (_: Exception) {
+                                    }
                                 }
                             }
                         }
@@ -613,6 +648,7 @@ private fun GpsContent() {
                         InfoRow("Точность", "±${l.accuracy.toInt()} м")
                         InfoRow("Сигнал", gpsSignalText(l.accuracy), gpsLampColor(l.accuracy, false, false))
                         InfoRow("Высота", if (l.hasAltitude()) "${l.altitude.toInt()} м" else "недоступно")
+                        if (spoofLevel != 0) InfoRow("Источник", "сеть / последняя достоверная точка", GPS_ALERT)
                         InfoRow(
                             "Адрес",
                             address ?: if (addressDone) "не определён (нужен интернет)" else "определяю…"
@@ -690,6 +726,8 @@ private fun GpsContent() {
 private val GPS_BUTTONS_LIFT = 64.dp
 
 private val GPS_CYAN = Color(0xFF5CE0E8)
+/** Красное предупреждение о подмене GNSS. */
+private val GPS_ALERT = Color(0xFFFF4D4D)
 /** Кнопка «повторить сигнал на землю»: слегка оранжевая. */
 private val GPS_ORANGE = Color(0xFFFF8A33)
 private val GPS_VIOLET = Color(0xFFC77DFF)
@@ -4195,3 +4233,5 @@ private fun DrawScope.drawGpsMarkers(
         }
     }
 }
+
+

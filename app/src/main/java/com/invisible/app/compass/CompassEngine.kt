@@ -140,6 +140,9 @@ class CompassEngine(private val reading: CompassReading) {
     private val tailVx = FloatArray(TAIL_N)
     private val tailVy = FloatArray(TAIL_N)
     private var tailHead = 0
+
+    /** Радиус острия стрелки в долях радиуса кольца (меняется при зуме Земли): отсюда рождается хвост. */
+    var tipR = COMET_TIP_R
     private var tailAcc = 0f
     private var rng = 0x2545F491
 
@@ -457,8 +460,8 @@ class CompassEngine(private val reading: CompassReading) {
             n++
             val i = tailHead
             tailHead = if (i + 1 >= TAIL_N) 0 else i + 1
-            tailX[i] = dx * COMET_TIP_R + (rnd() - 0.5f) * 0.02f
-            tailY[i] = dy * COMET_TIP_R + (rnd() - 0.5f) * 0.02f
+            tailX[i] = dx * tipR + (rnd() - 0.5f) * 0.02f
+            tailY[i] = dy * tipR + (rnd() - 0.5f) * 0.02f
             // острие у самого кольца: разлёт частиц короче, чтобы хвост не вылезал за обод
             tailVx[i] = dx * 0.06f * (0.6f + rnd()) + (rnd() - 0.5f) * 0.08f
             tailVy[i] = dy * 0.06f * (0.6f + rnd()) + (rnd() - 0.5f) * 0.08f
