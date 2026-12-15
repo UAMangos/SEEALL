@@ -80,6 +80,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.location.LocationListenerCompat
@@ -199,6 +201,44 @@ fun GpsSonarScreen(onBack: () -> Unit) {
     }
 }
 
+/** Крупная красная плашка о подмене GNSS (РЭБ «Lima»): шрифт 17–18 sp Bold, плотная заливка, толстая рамка. */
+@Composable
+private fun SpoofAlertPlate(lima: Boolean) {
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xF2420A0E), shape)
+            .border(2.5.dp, GPS_ALERT, shape)
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = if (lima) "⚠ Координаты умышленно подменены" else "⚠ Координаты GPS подменены",
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+        if (lima) {
+            Text(
+                text = "Похоже на РЭБ «Lima»",
+                color = Color(0xFFFF8A80),
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+        }
+        Text(
+            text = "Ложные спутниковые данные отброшены: показаны сетевые координаты или последняя достоверная точка.",
+            color = Color.White.copy(alpha = 0.8f),
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
 /** Последняя известная сетевая точка: опора для проверки скачка сырого GPS. */
 @SuppressLint("MissingPermission")
 private fun lastNetworkFix(lm: LocationManager): Location? = try {
@@ -290,7 +330,8 @@ private fun GpsContent() {
 
     // Параллельная подписка на сырой спутниковый провайдер LocationManager.GPS_PROVIDER: он первым показывает подмену
     // РЭБ «Lima», даже когда Fused/Network отдают настоящие координаты. Координаты карточки он не меняет — только плашка.
-    DisposableEffect(Unit) {
+    // Ключ providerOn: если геолокацию выключили и включили, подписка на сырой GPS_PROVIDER создаётся заново.
+    DisposableEffect(providerOn) {
         val rawListener = object : LocationListenerCompat {
             override fun onLocationChanged(loc: Location) {
                 val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
@@ -308,6 +349,8 @@ private fun GpsContent() {
         try {
             if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) {
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, rawListener, Looper.getMainLooper())
+                // свежая последняя спутниковая точка проверяется сразу, не дожидаясь следующего обновления
+                lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { rawListener.onLocationChanged(it) }
             }
         } catch (_: Exception) {
         }
@@ -625,20 +668,12 @@ private fun GpsContent() {
                 Column(
                     Modifier
                         .align(Alignment.TopCenter)
+                        .fillMaxWidth()
                         .padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (spoofLevel != 0) {
-                        NeonCard(GPS_ALERT) {
-                            SectionTitle(
-                                if (spoofLevel == GpsSpoofGuard.LIMA) "⚠ Координаты умышленно подменены" else "⚠ Координаты GPS подменены",
-                                GPS_ALERT
-                            )
-                            if (spoofLevel == GpsSpoofGuard.LIMA) {
-                                Text(text = "Похоже на РЭБ «Lima»", color = GPS_ALERT, fontSize = 14.sp)
-                            }
-                            HintText("Ложные спутниковые данные отброшены: показаны сетевые координаты или последняя достоверная точка.")
-                        }
+                        SpoofAlertPlate(lima = spoofLevel == GpsSpoofGuard.LIMA)
                     }
                     if (!providerOn) {
                         NeonCard(NeonAmber) {
@@ -4285,7 +4320,3 @@ private fun DrawScope.drawGpsMarkers(
         }
     }
 }
-
-
-
-
