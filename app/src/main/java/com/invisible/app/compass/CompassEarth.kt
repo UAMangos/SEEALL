@@ -31,6 +31,9 @@ private const val REST_LAT = 18f
 /** Насколько сильно наклон телефона поворачивает глобус (радианы на единицу parX/parY). */
 private const val PARALLAX_K = 0.30f
 
+/** Сколько столбцов с каждой стороны шва ±180° перерисовывается при загрузке текстуры. */
+private const val SEAM_PX = 4
+
 /**
  * AGSL: орфографическая проекция шара. Всё считается в системе координат Земли:
  * uBx/uBy/uBz — векторы Земли для экранных осей x (вправо), y (вниз) и «на зрителя»,
@@ -89,7 +92,7 @@ half4 main(float2 fc) {
     float3 e = q.x * uBx.xyz + q.y * uBy.xyz + z * uBz.xyz;
     float lat = asin(clamp(e.z, -1.0, 1.0));
     float lon = atan(e.y, e.x);
-    // долгота: восток вправо, левый край карты = -180°; шов на ±180° закрыт режимом REPEAT по X, по Y — CLAMP
+    // долгота: восток вправо, левый край карты = -180°; по X — REPEAT (края текстуры сшиты в healSeam), по Y — CLAMP
     float2 uv = float2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
 
     float2 tp = float2(uv.x * uTex.x, uv.y * uTex.y);
@@ -224,6 +227,8 @@ class EarthGlobe {
             externalView = false
             return
         }
+        // NaN и бесконечность пропускаем: остаётся предыдущий вид
+        if (!latDeg.isFinite() || !lonDeg.isFinite()) return
         externalView = true
         viewLat = latDeg.coerceIn(-89.9f, 89.9f)
         viewLon = wrapLon(lonDeg)
@@ -355,9 +360,9 @@ class EarthGlobe {
     }
 
     private fun wrapLon(x: Float): Float {
-        var v = x
-        while (v > 180f) v -= 360f
-        while (v < -180f) v += 360f
+        var v = x % 360f
+        if (v > 180f) v -= 360f
+        if (v < -180f) v += 360f
         return v
     }
 
@@ -468,8 +473,8 @@ class EarthGlobe {
         val pkg = ctx.packageName
         val day = decode(res, res.getIdentifier("earth_day", "drawable", pkg))
         val night = if (day != null) decode(res, res.getIdentifier("earth_night", "drawable", pkg)) else null
-        val dayBmp = day ?: proceduralDay()
-        val nightBmp = night ?: nightFromDay(dayBmp)
+        val dayBmp = healSeam(day ?: proceduralDay())
+        val nightBmp = healSeam(night ?: nightFromDay(dayBmp))
         return Pair(dayBmp, nightBmp)
     }
 
@@ -479,8 +484,47 @@ class EarthGlobe {
             val o = BitmapFactory.Options()
             o.inScaled = false
             o.inPreferredConfig = Bitmap.Config.ARGB_8888
+            o.inMutable = true
             BitmapFactory.decodeResource(res, id, o)
         }.getOrNull()
+    }
+
+    /**
+     * Убирает шов ±180°: по SEAM_PX столбцов у левого и правого краёв заменяются плавным переходом
+     * между соседними «здоровыми» столбцами. Тёмная или полупрозрачная кромка картинки пропадает.
+     */
+    private fun healSeam(src: Bitmap): Bitmap {
+        val bmp = if (src.isMutable) src else src.copy(Bitmap.Config.ARGB_8888, true) ?: return src
+        val w = bmp.width
+        val h = bmp.height
+        val n = SEAM_PX
+        if (w < 4 * n) return bmp
+        val s = n + 1
+        val east = IntArray(s * h) // столбцы w-n-1 .. w-1
+        val west = IntArray(s * h) // столбцы 0 .. n
+        bmp.getPixels(east, 0, s, w - s, 0, s, h)
+        bmp.getPixels(west, 0, s, 0, 0, s, h)
+        for (y in 0 until h) {
+            val row = y * s
+            val from = east[row]
+            val to = west[row + n]
+            for (i in 0 until 2 * n) {
+                val c = lerpRgb(from, to, (i + 1f) / (2 * n + 1))
+                if (i < n) east[row + 1 + i] = c else west[row + i - n] = c
+            }
+        }
+        bmp.setPixels(east, 0, s, w - s, 0, s, h)
+        bmp.setPixels(west, 0, s, 0, 0, s, h)
+        return bmp
+    }
+
+    private fun lerpRgb(a: Int, b: Int, t: Float): Int {
+        fun ch(shift: Int): Int {
+            val x = (a shr shift) and 255
+            val y = (b shr shift) and 255
+            return (x + (y - x) * t + 0.5f).toInt()
+        }
+        return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
     }
 
     private fun hash3(x: Int, y: Int, z: Int): Float {
@@ -578,4 +622,3 @@ class EarthGlobe {
         return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
     }
 }
-
