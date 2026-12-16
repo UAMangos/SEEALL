@@ -155,7 +155,7 @@ private const val CHAOS_MS = 25000L
 private const val PANEL_MS = 5000L
 
 /** После скрытия карточки приближение (карта и флаг) остаётся ещё 60 секунд, затем камера плавно возвращается в космос. */
-private const val ZOOM_HOLD_MS = 15_000L
+private const val ZOOM_HOLD_MS = 10_000L
 
 /** Сценарий экрана: стартовая кнопка → сигнал 7 с → поворот и зум к флагу → окно 5 с → удержание приближения 60 с → кнопка повтора → шоу 25 с → ... */
 private enum class GpsPhase { START, LINKING, REVEAL, PANEL, REPEAT, FAILED }
@@ -572,10 +572,10 @@ private fun GpsContent() {
         // Карточка «Координаты» висит 5 с после подлёта и плавно уходит; приближение (карта и флаг) держится ещё 60 с,
         // затем камера возвращается в космос и идёт концовка сценария. Тапов по Земле нет: досрочный выход только верхней кнопкой «Назад».
         val quick = scenario == 2
-        val j1 = launch { lockT.animateTo(1f, tween(if (quick) 600 else 1800, easing = FastOutSlowInEasing)) }
+        val j1 = launch { lockT.animateTo(1f, tween(if (quick) 1400 else 2600, easing = FastOutSlowInEasing)) }
         val j2 = launch {
-            delay(if (quick) 0L else 1500L)
-            zoomT.animateTo(1f, tween(if (quick) 2500 else 2600, easing = FastOutSlowInEasing))
+            delay(if (quick) 200L else 1400L)
+            zoomT.animateTo(1f, tween(if (quick) 3800 else 4200, easing = FastOutSlowInEasing))
         }
         if (quick) {
             // «повторить сигнал на землю»: карточка выезжает во время приближения
@@ -600,8 +600,8 @@ private fun GpsContent() {
         // (зонды возвращаются в люк, станция улетает); нижняя кнопка появляется, когда концовка доиграла
         val ending = scenario == 2
         endingHold = false
-        val j3 = launch { zoomT.animateTo(0f, tween(1600, easing = FastOutSlowInEasing)) }
-        val j4 = launch { lockT.animateTo(0f, tween(1900, easing = FastOutSlowInEasing)) }
+        val j3 = launch { zoomT.animateTo(0f, tween(3000, easing = FastOutSlowInEasing)) }
+        val j4 = launch { lockT.animateTo(0f, tween(3300, easing = FastOutSlowInEasing)) }
         if (ending) delay(GPS_ENDING_MS)
         phase = GpsPhase.REPEAT
         scenario = 1
@@ -3881,7 +3881,7 @@ private class GpsEarth(val c: Offset, val r: Float, val rot: Float, val tilt: Fl
 }
 
 /** Смещение «Солнца» от центра вида по долготе, пока Земля свободно вращается: освещённая сторона остаётся справа. */
-private const val GPS_SUN_OFFSET_DEG = 35f
+private const val GPS_SUN_OFFSET_DEG = 74f
 
 /** Земля на общем плане крупнее на 69%; зум к точке пользователя в 3 раза сильнее; GPS_CITY_R — радиус на экваторе для тайлов z ≈ 15.6 (дома, дороги, берега; обзор микрорайона 1–2 км). */
 private const val GPS_EARTH_SCALE = 1.40f
