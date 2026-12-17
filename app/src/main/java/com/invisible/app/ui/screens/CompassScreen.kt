@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -962,7 +963,9 @@ private fun DrawScope.drawReadout(g: Gfx, e: CompassEngine, deg: Float, cx: Floa
     // при зуме азимут стоит у самого верха Canvas, вплотную к верхней панели («Назад / Compass»)
     val digitsZoom = digitsHalf * dScale - EXPAND_DIGITS_LIFT_DP * u
     val digitsY = mix(digitsNormal, digitsZoom, ex)
-    scale(dScale, Offset(cx, digitsY)) { drawGlyphRow(g, n, cx, digitsY, Color.White.al(0.95f * a)) }
+    if (fade > 0.01f) {
+        scale(dScale, Offset(cx, digitsY)) { drawGlyphRow(g, n, cx, digitsY, Color.White.al(0.95f * a * fade)) }
+    }
     // нижняя граница уже нарисованного, чтобы строки ниже не налезали
     var lowest = digitsY + digitsHalf * dScale
     val title = g.spoofTitle
@@ -972,26 +975,39 @@ private fun DrawScope.drawReadout(g: Gfx, e: CompassEngine, deg: Float, cx: Floa
         val tH = title.size.height.toFloat()
         val sH = src?.size?.height?.toFloat()
         val plateH = g.plateHeight(tH, sH)
-        val plateW = maxOf(title.size.width, src?.size?.width ?: 0) + 32f * u
-        // на узких экранах плашка целиком сжимается, чтобы не вылезти за края
-        val fit = ((size.width - 12f * u) / plateW).coerceAtMost(1f)
+        val plateW = maxOf(title.size.width, src?.size?.width ?: 0) + 28f * u
+        // при развёрнутой Земле делаем плашку компактнее и объёмнее
+        val sizeMul = mix(1f, 0.84f, ex)
+        val fit = (((size.width - 16f * u) / plateW).coerceAtMost(1f)) * sizeMul
         val shownH = plateH * fit
         val normalCy = maxOf(ringBottom + room * 0.60f, digitsNormal + digitsHalf + 2f * u + shownH / 2f)
-        // при зуме плашка стоит сразу под Землёй, но не ниже края Canvas
-        val zoomCy = minOf(ringBottom + 14f * u + shownH / 2f, h - shownH / 2f - 4f * u)
+        // при зуме опускаем плашку ниже к нижнему краю экрана, оставляя воздух под Землёй
+        val zoomCy = minOf(ringBottom + room * 0.56f, h - shownH / 2f - 18f * u)
         val plateCy = mix(normalCy, zoomCy, ex)
         val left = cx - plateW / 2f
         val top = plateCy - plateH / 2f
         val corner = CornerRadius(14f * u, 14f * u)
         scale(fit, Offset(cx, plateCy)) {
-            // тёмная подложка, красная заливка, свечение и толстая яркая рамка: плашка видна с первого взгляда
-            drawRoundRect(Color(0xFF2A0508).al(0.95f * a), Offset(left, top), Size(plateW, plateH), corner)
-            drawRoundRect(red.al(0.30f * a), Offset(left, top), Size(plateW, plateH), corner)
+            // 3D-объём: мягкая нижняя тень, вертикальный градиент корпуса, верхний стеклянный блик и рамка
+            drawRoundRect(Color.Black.al(0.55f * a), Offset(left, top + 3.5f * u), Size(plateW, plateH), corner)
             drawRoundRect(
-                red.al(0.30f * a), Offset(left - 2f * u, top - 2f * u),
+                Brush.verticalGradient(
+                    listOf(Color(0xFF4D0B12).al(0.96f * a), Color(0xFF220407).al(0.96f * a)),
+                    startY = top, endY = top + plateH
+                ),
+                Offset(left, top), Size(plateW, plateH), corner
+            )
+            drawRoundRect(
+                red.al(0.28f * a), Offset(left - 2f * u, top - 2f * u),
                 Size(plateW + 4f * u, plateH + 4f * u), corner, style = g.plateGlow
             )
-            drawRoundRect(red.al(a), Offset(left, top), Size(plateW, plateH), corner, style = g.plateStroke)
+            drawRoundRect(
+                Color.White.al(0.16f * a),
+                Offset(left + 2f * u, top + 1.2f * u),
+                Size(plateW - 4f * u, plateH * 0.42f),
+                CornerRadius(12f * u, 12f * u)
+            )
+            drawRoundRect(red.al(0.92f * a), Offset(left, top), Size(plateW, plateH), corner, style = g.plateStroke)
             drawCentered(title, cx, top + 12f * u + tH / 2f, Color.White.al(a))
             if (src != null) {
                 drawCentered(src, cx, top + 12f * u + tH + 3f * u + (sH ?: 0f) / 2f, Color(0xFFFF8A80).al(a))
