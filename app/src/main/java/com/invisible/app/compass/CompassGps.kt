@@ -9,6 +9,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
 import android.telephony.TelephonyManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -113,8 +114,9 @@ class CompassGps(context: Context) : LocationListener {
         val fromGps = l.provider == LocationManager.GPS_PROVIDER
         val verdict = check(l, fromGps)
         if (verdict != 0) {
-            // Не поднимаем тревогу РЭБ по старому кэшу getLastKnownLocation при запуске
-            if (live && now - l.time < 30_000L) {
+            // Check freshness via monotonic elapsedRealtimeNanos (GPS timestamp is often spoofed during EW)
+            val ageMs = (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000L
+            if (live && ageMs <= 30_000L) {
                 spoof = verdict
                 lastSpoofMs = now
                 course = null
