@@ -28,6 +28,7 @@ class CompassGps(context: Context) : LocationListener {
     private val phone = app.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
     private val prefs = app.getSharedPreferences("compass_gps", Context.MODE_PRIVATE)
     private var savedMs = 0L
+    private var lastSpoofMs = 0L
 
     /** 0 — подмены нет, 1 — GPS подменён, 2 — почерк РЭБ «Lima». */
     var spoof by mutableStateOf(0)
@@ -107,16 +108,26 @@ class CompassGps(context: Context) : LocationListener {
     }
 
     private fun apply(l: Location, live: Boolean) {
+        val now = System.currentTimeMillis()
         val old = location
         val fromGps = l.provider == LocationManager.GPS_PROVIDER
         val verdict = check(l, fromGps)
         if (verdict != 0) {
-            // ложную точку, курс и скорость не используем
-            spoof = verdict
-            course = null
+            // Не поднимаем тревогу РЭБ по старому кэшу getLastKnownLocation при запуске
+            if (live && now - l.time < 30_000L) {
+                spoof = verdict
+                lastSpoofMs = now
+                course = null
+            }
             return
         }
-        if (fromGps && live) spoof = 0
+        if (fromGps && live) {
+            spoof = 0
+            lastSpoofMs = 0L
+        } else if (spoof != 0 && now - lastSpoofMs > 20_000L) {
+            spoof = 0
+            lastSpoofMs = 0L
+        }
         if (!fromGps) network = l
         // сетевая точка не должна перебивать свежий спутниковый фикс
         if (!fromGps && spoof == 0 && l.time - lastGpsMs < 15_000L) return

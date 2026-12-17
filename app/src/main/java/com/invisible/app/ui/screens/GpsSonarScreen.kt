@@ -243,7 +243,7 @@ private fun SpoofAlertPlate(lima: Boolean) {
 }
 
 /** Сырые спутниковые точки старше этого возраста (30 минут) на подмену не проверяются. */
-private const val RAW_SPOOF_MAX_AGE_MS = 30L * 60_000L
+private const val RAW_SPOOF_MAX_AGE_MS = 30_000L * 60_000L
 
 /** Последняя известная сетевая точка: опора для проверки скачка сырого GPS. */
 @SuppressLint("MissingPermission")
