@@ -658,14 +658,14 @@ private class Gfx(d: Density, private val tm: TextMeasurer) {
 
     fun setSpoof(level: Int) {
         spoofTitle = when (level) {
-            2 -> tm.measure("⚠ Координаты умышленно подменены", spoofTitleStyle)
-            1 -> tm.measure("⚠ Координаты GPS подменены", spoofTitleStyle)
+            2 -> tm.measure("⚠ Похоже на РЭБ «Lima»", spoofTitleStyle)
+            1 -> tm.measure("⚠ Подмена GPS", spoofTitleStyle)
             else -> null
         }
-        spoofSource = if (level == 2) tm.measure("Похоже на РЭБ «Lima»", spoofSrcStyle) else null
+        spoofSource = null
         val title = spoofTitle
         spoofReserve = if (title == null) 0f else {
-            plateHeight(title.size.height.toFloat(), spoofSource?.size?.height?.toFloat()) + 18f * u
+            plateHeight(title.size.height.toFloat(), null) + 18f * u
         }
     }
 
@@ -1138,8 +1138,8 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     if (gk > 0f) {
         g.earth.drawGlobe(this, cx, cy, gr, e.arrowDeg, e.parX, e.parY, a * gk, u)
     }
-    // риски сторон света рисуются поверх Земли: при зуме они стоят на её краю
-    drawCardinalMarks(g, e, cx, cy, r, a)
+    // на 1-м экране (циферблат) рисуем метки сторон света, при зуме Земли убираем торчащие палки по краям
+    if (dialA > 0.004f) drawCardinalMarks(g, e, cx, cy, r, dialA)
 
     // стрелка у внешнего края, между Землёй и кольцом (от 0.80 r до острия COMET_TIP_R): точку на Земле не закрывает
     e.tipR = COMET_TIP_R

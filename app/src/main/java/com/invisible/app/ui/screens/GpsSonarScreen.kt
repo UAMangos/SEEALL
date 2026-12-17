@@ -400,26 +400,30 @@ private fun GpsContent() {
                 val rawVerdict = if (rawGps) spoofGuard.checkRaw(loc, lastNetworkFix(lm)) else GpsSpoofGuard.OK
                 val verdict = if (rawVerdict != GpsSpoofGuard.OK) rawVerdict else spoofGuard.check(loc)
                 if (verdict != GpsSpoofGuard.OK) {
-                    // подмена: ложные координаты, высоту, скорость и курс не используем ни для основной точки, ни для экрана «Погода»;
-                    // остаются сетевые координаты (NETWORK_PROVIDER) или последняя достоверная точка
+                    // Подмена зафиксирована: поднимаем плашку РЭБ, но реально пришедшие подменные координаты
+                    // (например, Лима) показываем на карте и в карточке; в GpsFixStore («Погода») их не пишем.
                     spoofLevel = verdict
                     spoofSeenMs[0] = android.os.SystemClock.elapsedRealtime()
+                    if (rawGps || location == null) {
+                        location = loc
+                    }
                 } else {
                     val fromNet = loc.provider == LocationManager.NETWORK_PROVIDER
-                    // подмену снимает только свежая достоверная точка сырого GPS_PROVIDER: Fused/Network настоящие и при подмене спутников
+                    val wasSpoof = spoofLevel != 0
+                    // подмену снимает только свежая достоверная точка сырого GPS_PROVIDER
                     if (rawGps && ageMs <= 10_000L) spoofLevel = 0
-                    // общая точка для экрана «Погода»: только достаточно точные позиции (не грубая сеть)
+                    // общая точка для экрана «Погода»: только чистые позиции
                     if (loc.accuracy <= 150f) com.invisible.app.data.system.GpsFixStore.publish(loc)
-                    val cur = location
-                    val curAge = if (cur == null) Long.MAX_VALUE
-                    else (android.os.SystemClock.elapsedRealtimeNanos() - cur.elapsedRealtimeNanos) / 1_000_000L
-                    // при подмене устаревшую точку заменяет реальная сетевая, какой бы грубой она ни была
-                    val netReplacesStale = spoofLevel != 0 && fromNet && curAge > 20_000L
-                    // точнее — заменяем; хуже — только если прежняя позиция уже устарела (человек мог переместиться)
-                    if (cur == null || loc.accuracy <= cur.accuracy + 5f ||
-                        (curAge > 20_000L && loc.accuracy <= maxOf(cur.accuracy * 3f, 60f)) || netReplacesStale
-                    ) {
-                        location = loc
+                    // Пока активна подмена GPS, чистые сетевые точки не перебивают подменную спутниковую позицию на карте
+                    if (spoofLevel == 0 || !fromNet || location == null) {
+                        val cur = location
+                        val curAge = if (cur == null) Long.MAX_VALUE
+                        else (android.os.SystemClock.elapsedRealtimeNanos() - cur.elapsedRealtimeNanos) / 1_000_000L
+                        if (cur == null || (wasSpoof && spoofLevel == 0) || loc.accuracy <= cur.accuracy + 5f ||
+                            (curAge > 20_000L && loc.accuracy <= maxOf(cur.accuracy * 3f, 60f))
+                        ) {
+                            location = loc
+                        }
                     }
                 }
             }
@@ -725,7 +729,7 @@ private fun GpsContent() {
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.weight(1f)) { SectionTitle("Координаты", NeonGreen) }
+                            Box(Modifier.weight(1f)) { SectionTitle(if (spoofLevel != 0) "Координаты (подмена)" else "Координаты", if (spoofLevel != 0) GPS_ALERT else NeonGreen) }
                             if (flag != null) {
                                 Spacer(Modifier.width(10.dp))
                                 Text(
@@ -745,7 +749,7 @@ private fun GpsContent() {
                         InfoRow("Точность", "±${l.accuracy.toInt()} м")
                         InfoRow("Сигнал", gpsSignalText(l.accuracy), gpsLampColor(l.accuracy, false, false))
                         InfoRow("Высота", if (l.hasAltitude()) "${l.altitude.toInt()} м" else "недоступно")
-                        if (spoofLevel != 0) InfoRow("Источник", "сеть / последняя достоверная точка", GPS_ALERT)
+                        if (spoofLevel != 0) InfoRow("Источник", if (location?.provider == LocationManager.GPS_PROVIDER) "спутник (подмена РЭБ)" else "сеть / последняя достоверная точка", GPS_ALERT)
                         InfoRow(
                             "Адрес",
                             address ?: if (addressDone) "не определён (нужен интернет)" else "определяю…"
