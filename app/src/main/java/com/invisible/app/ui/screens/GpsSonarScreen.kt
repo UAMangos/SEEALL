@@ -3881,7 +3881,7 @@ private class GpsEarth(val c: Offset, val r: Float, val rot: Float, val tilt: Fl
 }
 
 /** Смещение «Солнца» от центра вида по долготе, пока Земля свободно вращается: освещённая сторона остаётся справа. */
-private const val GPS_SUN_OFFSET_DEG = 74f
+private const val GPS_SUN_OFFSET_DEG = 36f
 
 /** Земля на общем плане крупнее на 69%; зум к точке пользователя в 3 раза сильнее; GPS_CITY_R — радиус на экваторе для тайлов z ≈ 15.6 (дома, дороги, берега; обзор микрорайона 1–2 км). */
 private const val GPS_EARTH_SCALE = 1.40f
@@ -3955,9 +3955,12 @@ private fun DrawScope.drawGpsEarth(
     // с материками), а по мере захвата плавно переходит в настоящую подсолнечную точку из CompassAstro.
     val viewLon = -e.rot
     val sub = CompassAstro.subsolar(System.currentTimeMillis())
+    val kLock = lockK.coerceIn(0f, 1f)
     val freeLon = viewLon + GPS_SUN_OFFSET_DEG
-    val sunLon = freeLon + (fm360(sub.lonDeg - freeLon + 180f) - 180f) * lockK.coerceIn(0f, 1f)
-    globe.setSun(sub.latDeg, sunLon)
+    val sunLon = freeLon + (fm360(sub.lonDeg - freeLon + 180f) - 180f) * kLock
+    val freeLat = 22f
+    val sunLat = freeLat + (sub.latDeg - freeLat) * kLock
+    globe.setSun(sunLat, sunLon)
     globe.setExternalView(e.tilt, viewLon)
     // atmosphere glow and limb fade out within the first ~1% of zoom, so the bright rim never sweeps over the screen sides
     globe.atmosphere = 1f - gpsSmooth(zoomT / 0.012f)

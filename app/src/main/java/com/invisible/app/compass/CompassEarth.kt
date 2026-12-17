@@ -103,6 +103,39 @@ float4 halo(float2 q, float r) {
     return float4(c * a, a);
 }
 
+float hash31(float3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+float noise3(float3 p) {
+    float3 i = floor(p);
+    float3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = hash31(i);
+    float n100 = hash31(i + float3(1.0, 0.0, 0.0));
+    float n010 = hash31(i + float3(0.0, 1.0, 0.0));
+    float n110 = hash31(i + float3(1.0, 1.0, 0.0));
+    float n001 = hash31(i + float3(0.0, 0.0, 1.0));
+    float n101 = hash31(i + float3(1.0, 0.0, 1.0));
+    float n011 = hash31(i + float3(0.0, 1.0, 1.0));
+    float n111 = hash31(i + float3(1.0, 1.0, 1.0));
+    float x00 = mix(n000, n100, f.x);
+    float x10 = mix(n010, n110, f.x);
+    float x01 = mix(n001, n101, f.x);
+    float x11 = mix(n011, n111, f.x);
+    return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
+}
+float cloudFbm3(float3 p) {
+    float v = 0.0;
+    float a = 0.54;
+    for (int i = 0; i < 3; i++) {
+        v += a * noise3(p);
+        p = p * 2.12 + float3(1.7, -1.3, 0.9);
+        a *= 0.48;
+    }
+    return v;
+}
 half4 main(float2 fc) {
     float R = uGeo.z;
     float2 q = (fc - uGeo.xy) / R;
@@ -125,6 +158,14 @@ half4 main(float2 fc) {
     float2 tp = texPos(uv, uTex.x, uTex.y);
     float3 dayC = float3(dayTex.eval(tp).rgb);
     float3 nightC = float3(nightTex.eval(texPos(uv, uTex.z, uTex.w)).rgb);
+
+    // 3D spherical clouds, fade out when zoomed in
+    float3 cp = e * 3.1 + float3(uGeo.w * 0.004, -uGeo.w * 0.002, 0.5);
+    float warp = cloudFbm3(cp * 1.35);
+    float cl = smoothstep(0.49, 0.78, cloudFbm3(cp + float3(warp * 0.55, -warp * 0.45, warp * 0.30)));
+    float clMask = cl * uAtm;
+    dayC = dayC * (1.0 - clMask * 0.16);
+    dayC = mix(dayC, float3(0.95, 0.97, 1.0), clMask * 0.68);
 
     float3 sunD = uSun.xyz;
     // ndl = sin(высоты Солнца в этой точке). Граница восхода и заката — центр Солнца на -0.833° (sin = -0.0145),
@@ -184,18 +225,18 @@ half4 main(float2 fc) {
     col += float3(1.0, 0.94, 0.82) * sp * oceanM * smoothstep(0.0, 0.25, ndl);
 
     // сферическое затемнение к краю диска (limb darkening): центр ярче, кромка глубже
-    float limb = 0.30 + 0.70 * pow(z, 0.55);
+    float limb = 0.52 + 0.48 * pow(z, 0.42);
     col *= limb;
 
     // Fresnel-свечение атмосферы по кромке: голубое на дневной стороне, тёплое закатное на терминаторе
-    float fres = pow(1.0 - z, 2.8);
+    float fres = pow(1.0 - z, 3.6);
     float sunSide = smoothstep(-0.25, 0.45, ndl);
     float tw2 = (ndl - sr) / 0.17;
     float twk = exp(-tw2 * tw2);
     float3 atm = mix(float3(0.06, 0.14, 0.40), float3(0.32, 0.64, 1.0), sunSide);
     // orange terminator arc removed
     float breathe = 0.95 + 0.05 * sin(uGeo.w * 1.3);
-    col += atm * fres * (0.25 + 0.75 * max(sunSide, twk)) * 1.05 * breathe * uAtm;
+    col += atm * fres * (0.18 + 0.82 * max(sunSide, twk)) * 0.62 * breathe * uAtm;
 
     col = clamp(col, 0.0, 1.0);
     float sa = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r);
