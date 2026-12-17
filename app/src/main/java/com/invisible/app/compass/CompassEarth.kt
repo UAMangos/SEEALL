@@ -92,14 +92,10 @@ float hgt(float2 tp) {
 // свечение атмосферы вокруг шара: голубое на дневной стороне, глубокий синий на ночной (без оранжевого на терминаторе)
 float4 halo(float2 q, float r) {
     float h = max(r - 1.0, 0.0);
-    float2 d = q / max(r, 0.0001);
-    float3 el = d.x * uBx.xyz + d.y * uBy.xyz;
-    float s = dot(el, uSun.xyz);
-    float lit = smoothstep(-0.35, 0.45, s);
     float g = exp(-h * 60.0) * 0.50 + exp(-h * 14.0) * 0.12;
     float fade = 1.0 - smoothstep(0.08, 0.15, h);
-    float a = g * (0.22 + 0.78 * lit) * fade;
-    float3 c = mix(float3(0.10, 0.22, 0.60), float3(0.38, 0.68, 1.0), lit);
+    float a = g * 0.85 * fade;
+    float3 c = float3(0.36, 0.66, 1.0);
     return float4(c * a, a);
 }
 
@@ -187,56 +183,25 @@ half4 main(float2 fc) {
     float bumpK = landM * smoothstep(0.15, 0.40, tl);
     float3 nb = normalize(e - 2.6 * bumpK * (hx * tE - hy * tN));
     float ndlB = dot(nb, sunD);
-    // рельеф заметнее при низком Солнце (длинные тени) и почти пропадает на ночной стороне
-    float relief = (ndlB - ndl) * bumpK * smoothstep(-0.05, 0.25, ndl);
+    // Always-day v2 (Google Earth orbital lighting, no dark night band)
+    float relief = (ndlB - ndl) * bumpK;
+    float shade = clamp(0.88 + 0.14 * (ndl * 0.5 + 0.5) + relief * 1.35, 0.72, 1.15);
+    float3 col = dayC * shade;
 
-    // день и ночь: очень широкий мягкий переход (сумерки от -15° до +11.5°, smootherstep), без тёмной дуги на терминаторе
-    float dayK = soft(-0.26, 0.20, ndl);
-    // освещённость: у границы дня тёмная, к полудню яркая; при низком Солнце (Европа зимой) суша остаётся хорошо видна
-    float shade = max(0.46 + 0.72 * sqrt(clamp(ndl, 0.0, 1.0)) + relief * 1.9, 0.14);
-    float3 dayCol = dayC * shade;
-    // у терминатора дневные цвета уходят в холодный сине-серый (а не в тёмно-коричневый): чем ниже Солнце, тем сильнее
-    float cool = 1.0 - smoothstep(0.0, 0.45, ndl);
-    dayCol = mix(dayCol, float3(lum(dayCol)) * float3(0.70, 0.88, 1.18), cool * 0.70);
-    float tt = (ndl - sr) / 0.075;
-    float tw = exp(-tt * tt);
-    // тёплый оттенок заката: лёгкий оранжевый, а не коричневый (раньше он вычитал синий и зелёный и давал бурую полосу)
-    // sunset tint removed
-    // сумеречная подсветка: мягкий пик на стыке дня и ночи, закрывает «провал» яркости
-    float du = (ndl + 0.05) / 0.20;
-    float dusk = exp(-du * du);
+    // Subtle ocean specular highlight facing viewer
+    float eh = max(dot(e, uBz.xyz), 0.0);
+    float sp = pow(eh, 18.0) * 0.08 + pow(eh, 4.0) * 0.04;
+    col += float3(0.95, 0.98, 1.0) * sp * oceanM;
 
-    // ночная сторона: слабый силуэт материков; огни городов гаснут к границе дня и не видны там, где Солнце над горизонтом
-    float3 nightCol = dayC * float3(0.026, 0.042, 0.085);
-    nightCol += float3(0.030, 0.055, 0.140) * tw * (1.0 - dayK);
-    // сине-фиолетовый свет сумерек поверх карты: яркость падает от дня к ночи без тёмного провала
-    nightCol += dayC * float3(0.080, 0.110, 0.200) * dusk;
-    // огни городов проявляются уже в сумерках и перекрывают зону перехода
-    float lightsK = 1.0 - smoothstep(-0.20, 0.02, ndl);
-
-    float3 col = mix(nightCol, dayCol, dayK) + nightC * 2.3 * lightsK;
-
-    // блик Солнца на океане: широкое мягкое сияние без яркого ядра (пик примерно в 3.7 раза слабее прежнего)
-    float3 hv = sunD + uBz.xyz;
-    float hlen = length(hv);
-    float3 hh = hlen > 0.001 ? hv / hlen : uBz.xyz;
-    float eh = max(dot(e, hh), 0.0);
-    float sp = pow(eh, 30.0) * 0.165 + pow(eh, 10.0) * 0.088 + pow(eh, 3.5) * 0.055;
-    col += float3(1.0, 0.94, 0.82) * sp * oceanM * smoothstep(0.0, 0.25, ndl);
-
-    // сферическое затемнение к краю диска (limb darkening): центр ярче, кромка глубже
-    float limb = 0.52 + 0.48 * pow(z, 0.42);
+    // Gentle limb darkening for 3D sphere volume
+    float limb = 0.68 + 0.32 * pow(z, 0.42);
     col *= limb;
 
-    // Fresnel-свечение атмосферы по кромке: голубое на дневной стороне, тёплое закатное на терминаторе
+    // Uniform blue atmospheric Fresnel glow around the limb
     float fres = pow(1.0 - z, 3.6);
-    float sunSide = smoothstep(-0.25, 0.45, ndl);
-    float tw2 = (ndl - sr) / 0.17;
-    float twk = exp(-tw2 * tw2);
-    float3 atm = mix(float3(0.06, 0.14, 0.40), float3(0.32, 0.64, 1.0), sunSide);
-    // orange terminator arc removed
+    float3 atm = float3(0.32, 0.64, 1.0);
     float breathe = 0.95 + 0.05 * sin(uGeo.w * 1.3);
-    col += atm * fres * (0.18 + 0.82 * max(sunSide, twk)) * 0.62 * breathe * uAtm;
+    col += atm * fres * 0.58 * breathe * uAtm;
 
     col = clamp(col, 0.0, 1.0);
     float sa = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r);

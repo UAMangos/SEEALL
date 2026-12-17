@@ -1032,56 +1032,6 @@ private fun DrawScope.drawSkyRing(g: Gfx, e: CompassEngine, cx: Float, cy: Float
     drawCircle(col.al(0.55f * k * a), r, Offset(cx, cy), style = g.ring)
 }
 
-/**
- * Солнце и Луна только на 2-м экране (развёрнутая Земля): чистые значки без подписей на орбите вокруг Земли.
- * Направление значка — азимут тела относительно курса телефона, то есть в той же системе, что и сам глобус
- * (верх экрана = курс), поэтому Солнце стоит со стороны, откуда на планету идёт свет, а короткий луч от него
- * показывает направление света к Земле. Азимуты считаются для проверенной точки (см. updateSky в CompassScreen).
- * [gr] — радиус развёрнутой Земли; орбита не выходит за края Canvas (Земля почти во всю ширину экрана).
- */
-private fun DrawScope.drawSkyBodies(g: Gfx, e: CompassEngine, cx: Float, cy: Float, gr: Float, a: Float) {
-    val s = g.sky ?: return
-    val u = g.u
-    val edge = 14f * u
-    val ro = minOf(gr + 20f * u, size.width * 0.5f - 18f * u).coerceAtLeast(gr * 0.5f)
-    fun at(anDeg: Float, d: Float): Offset {
-        val an = anDeg * DEG2RAD
-        return Offset(cx + d * sin(an), (cy - d * cos(an)).coerceAtLeast(edge))
-    }
-
-    val sunAn = angleDiff(s.sunAz, e.arrowDeg)
-    var moonAn = angleDiff(s.moonAz, e.arrowDeg)
-    // чтобы значки не налезали друг на друга, Луна сдвигается по орбите от Солнца
-    val minGap = Math.toDegrees(2.0 * asin(minOf(1.0, (30f * u) / (2f * ro).toDouble()))).toFloat()
-    val gap = angleDiff(moonAn, sunAn)
-    if (abs(gap) < minGap) moonAn = sunAn + (if (gap >= 0f) minGap else -minGap)
-
-    val sun = at(sunAn, ro)
-    val sk = if (s.sunAlt > -0.833f) a else 0.4f * a
-    drawLine(Accent.al(0.5f * sk), sun, at(sunAn, ro - 40f * u), 1.2f * u)
-    drawCircle(Accent.al(0.25f * sk), 14f * u, sun)
-    drawCircle(Color(0xFFFFC83D).al(sk), 8f * u, sun)
-    drawCircle(SunCore.al(sk), 4.5f * u, sun)
-
-    val moon = at(moonAn, ro)
-    val mk = if (s.moonAlt > 0f) a else 0.4f * a
-    val mr = 8f * u
-    drawLine(Color.White.al(0.4f * mk), moon, at(moonAn, ro - 30f * u), 1.2f * u)
-    drawCircle(Color(0xFF2A3350).al(mk), mr, moon)
-    val side = (if (s.moonPhase < 0.5f) 1f else -1f) * (if (s.south) -1f else 1f)
-    val term = cos(s.moonPhase * TWO_PI_F)
-    g.path.reset()
-    for (i in 0..32) {
-        val outer = i <= 16
-        val t = (if (outer) -90f + i * 11.25f else 90f - (i - 16) * 11.25f) * DEG2RAD
-        val x = moon.x + side * mr * cos(t) * (if (outer) 1f else term)
-        val y = moon.y + mr * sin(t)
-        if (i == 0) g.path.moveTo(x, y) else g.path.lineTo(x, y)
-    }
-    g.path.close()
-    drawPath(g.path, Color(0xFFE8EEFF).al(mk))
-    drawCircle(Color.White.al(0.5f * mk), mr, moon, style = g.thin)
-}
 
 /** Четыре чипа по углам вокруг кольца: высота, скорость, курс движения, наклон. */
 private fun DrawScope.drawChips(g: Gfx, e: CompassEngine, cy: Float, r: Float, a: Float) {
@@ -1244,8 +1194,6 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     // чипы гаснут при зуме; значки Солнца и Луны (без подписей) есть только на 2-м экране (expandedEarth): появляются,
     // когда Земля почти развёрнута, и сразу гаснут при возврате; на 1-м экране их нет вовсе
     val extras = a * (1f - ex)
-    val skyK = a * ((ex - 0.6f) / 0.4f).coerceIn(0f, 1f)
-    if (skyK > 0.01f) drawSkyBodies(g, e, cx, cy, r * mix(GLOBE_R, GLOBE_R_EXP, ex), skyK)
     if (extras > 0.01f) drawChips(g, e, cy, r, extras)
 
     // блик «стекла» и дужка на ободе кольца в развёрнутом режиме не нужны
