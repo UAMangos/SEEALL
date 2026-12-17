@@ -3889,11 +3889,11 @@ private const val GPS_SUN_OFFSET_DEG = 36f
 
 /** Земля на общем плане крупнее на 69%; зум к точке пользователя в 3 раза сильнее; GPS_CITY_R — радиус на экваторе для тайлов z ≈ 15.6 (дома, дороги, берега; обзор микрорайона 1–2 км). */
 private const val GPS_EARTH_SCALE = 1.40f
-private const val GPS_ZOOM_BOOST = 3f
-private const val GPS_CITY_R = 2023000f
+private const val GPS_ZOOM_BOOST = 8f
+private const val GPS_CITY_R = 5600000f
 
-/** Верхняя граница кратности приближения камеры: дома и дороги, тайлы z = 15..16. */
-private const val GPS_MAX_ZOOM_K = 24000f
+/** Верхняя граница кратности приближения камеры: отдельные здания и дворы, тайлы z = 17..17.5. */
+private const val GPS_MAX_ZOOM_K = 68000f
 
 // ---------------------------------------------------------------- Земля
 
