@@ -16,6 +16,7 @@ import com.invisible.app.ui.screens.CompassScreen
 import com.invisible.app.ui.screens.DeviceScreen
 import com.invisible.app.ui.screens.GpsSonarScreen
 import com.invisible.app.ui.screens.HomeScreen
+import com.invisible.app.ui.screens.IRadioScreen
 import com.invisible.app.ui.screens.MailScreen
 import com.invisible.app.ui.screens.SettingsScreen
 import com.invisible.app.ui.screens.WeatherScreen
@@ -54,6 +55,7 @@ fun AppNavGraph() {
         composable("cellular") { CellularScreen(onBack = { navController.popBackStack() }) }
         composable("weather") { WeatherScreen(onBack = { navController.popBackStack() }) }
         composable("compass") { CompassScreen(onBack = { navController.popBackStack() }) }
+        composable("iradio") { IRadioScreen(onBack = { navController.popBackStack() }) }
         composable("settings") { SettingsScreen(onBack = { navController.popBackStack() }) }
         composable("mail") {
             MailScreen(

@@ -189,8 +189,7 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
                         NeonTile("Compass", "азимут · север", COMPASS_KIND, phaseState, 0.30f, side) { onNavigate("compass") }
-                        // место под 8-ю плитку (Black BOX): пока пусто, того же размера, что плитка
-                        Spacer(Modifier.size(side, side + TILE_EXTRA_H))
+                        NeonTile("IRadio", "эфир · станции", IRADIO_KIND, phaseState, 0.70f, side) { onNavigate("iradio") }
                     }
                 }
             }
@@ -326,6 +325,9 @@ private val TILE_EXTRA_H = 7.dp
 /** Индекс значка плитки Compass в drawTileIcon. */
 private const val COMPASS_KIND = 6
 
+/** Индекс значка плитки IRadio (интернет-радио) в drawTileIcon. */
+private const val IRADIO_KIND = 7
+
 @Composable
 private fun NeonTile(
     title: String,
@@ -391,7 +393,14 @@ private fun NeonTile(
             ) {
                 if (!pressed) {
                     pressed = true
-                    AudioEngine.tile(if (kind == COMPASS_KIND) 3 else kind)
+                    // у Compass свой аккорд (3), у IRadio — тёплый Fmaj7 (5); AudioEngine.tile сам ограничивает диапазон
+                    AudioEngine.tile(
+                        when (kind) {
+                            COMPASS_KIND -> 3
+                            IRADIO_KIND -> 5
+                            else -> kind
+                        }
+                    )
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     scope.launch { ripple.animateTo(1f, tween(520)) }
                     scope.launch {
@@ -772,6 +781,58 @@ private fun DrawScope.drawTileIcon(kind: Int, color: Color, c: Offset, s: Float,
             drawLine(color, tip, rgt, sw * 0.8f, cap = cap)
             drawLine(color, tail, lft, sw * 0.8f, cap = cap)
             drawLine(color, tail, rgt, sw * 0.8f, cap = cap)
+        }
+        IRADIO_KIND -> { // IRadio: передатчик с симметричными дугами радиоволн
+            val apex = Offset(c.x, c.y - s * 0.60f)
+            val footY = c.y + s * 0.78f
+            // антенна-ромб на вершине мачты
+            val head = Path().apply {
+                moveTo(apex.x, apex.y)
+                lineTo(c.x + s * 0.17f, apex.y + s * 0.24f)
+                lineTo(c.x, apex.y + s * 0.46f)
+                lineTo(c.x - s * 0.17f, apex.y + s * 0.24f)
+                close()
+            }
+            drawPath(head, color, style = Stroke(sw * 0.95f, cap = cap, join = StrokeJoin.Round))
+            // мачта с двумя перекладинами и опорой
+            drawLine(color, Offset(c.x, apex.y + s * 0.44f), Offset(c.x, footY), sw, cap = cap)
+            drawLine(
+                color,
+                Offset(c.x - s * 0.24f, footY - s * 0.06f),
+                Offset(c.x + s * 0.24f, footY - s * 0.06f),
+                sw,
+                cap = cap
+            )
+            drawLine(
+                color,
+                Offset(c.x - s * 0.14f, apex.y + s * 0.74f),
+                Offset(c.x + s * 0.14f, apex.y + s * 0.74f),
+                sw * 0.85f,
+                cap = cap
+            )
+            // симметричные дуги радиоволн слева и справа от вершины
+            for (i in 1..2) {
+                val r = s * 0.08f + s * 0.30f * i
+                val arcStroke = Stroke(sw * 0.85f, cap = cap)
+                drawArc(
+                    color = color,
+                    startAngle = 132f,
+                    sweepAngle = 96f,
+                    useCenter = false,
+                    topLeft = Offset(apex.x - r, apex.y - r),
+                    size = Size(r * 2f, r * 2f),
+                    style = arcStroke
+                )
+                drawArc(
+                    color = color,
+                    startAngle = -48f,
+                    sweepAngle = 96f,
+                    useCenter = false,
+                    topLeft = Offset(apex.x - r, apex.y - r),
+                    size = Size(r * 2f, r * 2f),
+                    style = arcStroke
+                )
+            }
         }
         else -> { // вышка
             val top = Offset(c.x, c.y - s * 0.55f)
