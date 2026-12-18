@@ -10,7 +10,7 @@ import kotlin.math.sin
 private const val RATE = 44_100
 private const val LENGTH = RATE / 2 // полсекунды
 
-/** Три сигнала Compass, синтезируются в коде: вход, захват севера, подмена GPS. */
+/** Три сигнала Compass, синтезируются в коде: вход, захват севера (глубокий пульс), подмена GPS. */
 class CompassSound {
 
     enum class Cue { ENTER, NORTH, SPOOF }
@@ -50,10 +50,12 @@ class CompassSound {
                     phase2 += 2 * PI * f * 1.5 / RATE
                     (sin(phase) + 0.4 * sin(phase2)) * sin(PI * x) * 0.20
                 }
-                // хрустальный звон
-                Cue.NORTH ->
-                    (sin(2 * PI * 1318.5 * t) + 0.5 * sin(2 * PI * 1975.5 * t)) *
-                        exp(-7.0 * t) * (t / 0.005).coerceAtMost(1.0) * (1.0 - x) * 0.22
+                // глубокий тактильный пульс без высоких частот
+                Cue.NORTH -> {
+                    val env = exp(-22.0 * t) * (t / 0.003).coerceAtMost(1.0)
+                    val f = 195.0 - 55.0 * x
+                    sin(2 * PI * f * t) * env * 0.48
+                }
                 // два нисходящих тревожных сигнала
                 Cue.SPOOF -> {
                     val half = (x * 2.0) % 1.0
