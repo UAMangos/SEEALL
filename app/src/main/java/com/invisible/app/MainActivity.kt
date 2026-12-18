@@ -63,6 +63,23 @@ object IdleClock {
     }
 
     fun idleMs(): Long = SystemClock.elapsedRealtime() - lastTouchMs
+
+    /**
+     * Защита от гашения экрана: пока [holdScreenUntilMs] не наступил, таймер бездействия (120 с)
+     * не снимает FLAG_KEEP_SCREEN_ON. Ставит IRadio на время полноэкранной заставки (5 минут).
+     */
+    @Volatile
+    var holdScreenUntilMs: Long = 0L
+
+    fun holdScreenFor(ms: Long) {
+        holdScreenUntilMs = SystemClock.elapsedRealtime() + ms
+    }
+
+    fun releaseHold() {
+        holdScreenUntilMs = 0L
+    }
+
+    fun holdRemainingMs(): Long = (holdScreenUntilMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
 }
 
 /**
@@ -71,14 +88,23 @@ object IdleClock {
  * Цикл бездействия:
  *  1) минута без касаний на главном экране -> заставка с ритмичной музыкой (шар пульсирует в такт);
  *  2) ещё минута -> приложение снимает «не гасить экран», музыка стихает, и телефон сам гасит
- *     и блокирует экран по обычным настройкам системы.
+ *     и блокирует экран по обычным настройкам системы. Исключение: пока играет полноэкранная заставка
+ *     IRadio (5 минут), [IdleClock.holdScreenUntilMs] откладывает гашение до конца защиты.
  */
 class MainActivity : ComponentActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
-    private val releaseScreen = Runnable {
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        AudioEngine.silenceMusic()
+    private val releaseScreen = object : Runnable {
+        override fun run() {
+            // идёт защищённая 5-минутная заставка IRadio: откладываем гашение до конца защиты
+            val hold = IdleClock.holdRemainingMs()
+            if (hold > 0L) {
+                handler.postDelayed(this, hold + 50L)
+                return
+            }
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            AudioEngine.silenceMusic()
+        }
     }
 
     /** Держит экран включённым и заново отсчитывает время бездействия. */
@@ -123,6 +149,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        IdleClock.releaseHold()
         handler.removeCallbacks(releaseScreen)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }

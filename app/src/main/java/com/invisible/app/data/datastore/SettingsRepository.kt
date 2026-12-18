@@ -11,6 +11,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Станция интернет-радио, добавленная пользователем (IRadio). */
+data class SavedRadioStation(val name: String, val url: String, val hue: Float)
 
 private val Context.invisibleDataStore: DataStore<Preferences> by preferencesDataStore(name = "invisible_prefs")
 
@@ -72,6 +77,41 @@ object SettingsRepository {
 
     suspend fun setPulseEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.invisibleDataStore.edit { prefs -> prefs[PULSE_ENABLED] = enabled }
+    }
+
+    private val RADIO_CUSTOM_STATIONS = stringPreferencesKey("radio_custom_stations")
+
+    /** Свои станции IRadio, добавленные по ссылке (хранятся одним JSON-массивом). */
+    fun radioCustomStations(context: Context): Flow<List<SavedRadioStation>> =
+        context.applicationContext.invisibleDataStore.data
+            .map { prefs -> parseRadioStations(prefs[RADIO_CUSTOM_STATIONS]) }
+            .catch { emit(emptyList()) }
+
+    suspend fun saveRadioCustomStations(context: Context, stations: List<SavedRadioStation>) {
+        val arr = JSONArray()
+        for (st in stations) {
+            arr.put(JSONObject().put("n", st.name).put("u", st.url).put("h", st.hue.toDouble()))
+        }
+        context.applicationContext.invisibleDataStore.edit { prefs ->
+            if (stations.isEmpty()) prefs.remove(RADIO_CUSTOM_STATIONS) else prefs[RADIO_CUSTOM_STATIONS] = arr.toString()
+        }
+    }
+
+    private fun parseRadioStations(raw: String?): List<SavedRadioStation> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<SavedRadioStation>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val url = o.optString("u")
+                if (url.isBlank()) continue
+                out.add(SavedRadioStation(o.optString("n", "Мой поток"), url, o.optDouble("h", 200.0).toFloat()))
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     suspend fun getOpenCellIdKey(context: Context): String? =

@@ -49,6 +49,10 @@ object MusicPulse {
     /** Сколько после последнего звука заставка ещё считается «живой», затем возвращается ровное дыхание. */
     private const val MIC_SILENCE_NS = 2_000_000_000L
 
+    /** Если свежих FFT-кадров нет дольше этого времени (поток встал на буферизацию), пульс плавно гаснет. */
+    private const val STALE_START_NS = 350_000_000L
+    private const val STALE_FADE_NS = 450_000_000L
+
     /** Текущий общий пульс 0..1. Обновляется каждый кадр через [tick]. */
     val pulse = mutableFloatStateOf(0f)
 
@@ -100,6 +104,18 @@ object MusicPulse {
     private var visualizer: Visualizer? = null
     private var attachedSessionId = -1
 
+    /** Аудиосессия внешнего плеера (IRadio), на которую анализатор подключён явно; -1 = нет. */
+    @Volatile private var externalSession = -1
+
+    /** Время последнего принятого FFT-кадра (System.nanoTime), 0 = кадров ещё не было. */
+    @Volatile private var lastFrameNs = 0L
+
+    /** Возраст последнего FFT-кадра в мс; [Long.MAX_VALUE], если кадров не было. */
+    fun frameAgeMs(): Long {
+        val t = lastFrameNs
+        return if (t == 0L) Long.MAX_VALUE else (System.nanoTime() - t) / 1_000_000L
+    }
+
     // Предвыделенные буферы для Spectral Flux и 8 полос (Zero-GC).
     private val prevMag = FloatArray(513)
     private val bandBoundsHz = floatArrayOf(40f, 95f, 200f, 420f, 880f, 1850f, 3800f, 7600f, 14500f)
@@ -147,6 +163,7 @@ object MusicPulse {
             if (isLive || micActive) release()
             return
         }
+        if (externalSession > 0) return
         if (micEnabled.value) {
             if (isLive && micActive && micThread?.isAlive == true) return
             if (isLive || micActive) release()
@@ -162,6 +179,12 @@ object MusicPulse {
         if (isLive && attachedSessionId == session) return
         if (isLive) release()
 
+        if (startVisualizer(session)) attachedSessionId = session
+    }
+
+    /** Создаёт [Visualizer] на конкретной сессии (никогда не на глобальном миксе 0). */
+    private fun startVisualizer(session: Int): Boolean {
+        if (session <= 0) return false
         try {
             val vz = Visualizer(session)
             vz.enabled = false
@@ -179,16 +202,45 @@ object MusicPulse {
                 false,
                 true
             )
+            prevMag.fill(0f)
+            lastFrameNs = 0L
             vz.enabled = true
             visualizer = vz
-            attachedSessionId = session
             isLive = true
+            return true
         } catch (_: Throwable) {
             // нет доступа или звуковой эффект недоступен: остаётся ровное «дыхание»
             visualizer = null
             attachedSessionId = -1
             isLive = false
+            return false
         }
+    }
+
+    /**
+     * Явно подключает анализатор к аудиосессии внешнего плеера (интернет-радио). Без Visualizer(0).
+     * Возвращает true, если FFT пошёл. Периодический [tryAttach] это подключение не сбрасывает.
+     */
+    @Synchronized
+    fun attachExternal(context: Context, sessionId: Int): Boolean {
+        if (sessionId <= 0 || !hasPermission(context)) {
+            if (externalSession > 0) release()
+            return false
+        }
+        if (externalSession == sessionId && isLive && visualizer != null) return true
+        release()
+        val ok = startVisualizer(sessionId)
+        if (ok) {
+            externalSession = sessionId
+            attachedSessionId = sessionId
+        }
+        return ok
+    }
+
+    /** Отключает явное подключение (радио остановлено или экран закрыт). */
+    @Synchronized
+    fun detachExternal() {
+        if (externalSession > 0) release()
     }
 
     /** Запускает чтение микрофона: фреймы по 1024 отсчёта с шагом 512 -> FFT -> тот же анализ, что у Visualizer. */
@@ -345,6 +397,7 @@ object MusicPulse {
         val n = fft.size
         val fs = samplingRateMilliHz / 1000f
         if (n < 16 || fs <= 0f) return
+        lastFrameNs = System.nanoTime()
         val half = min(n / 2, prevMag.size - 1)
         val maxBin = half - 1
 
@@ -432,8 +485,16 @@ object MusicPulse {
         val live = isLive && (!micActive || (lastSignalNs != 0L && now - lastSignalNs < MIC_SILENCE_NS))
 
         if (live) {
+            // Нет свежих кадров дольше 350 мс (буферизация): уровень плавно уходит в ноль за ~450 мс.
+            val ageNs = if (lastFrameNs == 0L) Long.MAX_VALUE else now - lastFrameNs
+            val stale = when {
+                ageNs <= STALE_START_NS -> 0f
+                ageNs >= STALE_START_NS + STALE_FADE_NS -> 1f
+                else -> (ageNs - STALE_START_NS).toFloat() / STALE_FADE_NS.toFloat()
+            }
+            val fresh = 1f - stale * stale * (3f - 2f * stale)
             val sinceOnset = ((now - onsetNs) / 1e9f).coerceAtLeast(0f)
-            val target = max(onsetStrength * exp(-sinceOnset * 4.8f), 0.38f * level).coerceIn(0f, 1f)
+            val target = (max(onsetStrength * exp(-sinceOnset * 4.8f), 0.38f * level) * fresh).coerceIn(0f, 1f)
             val tau = if (target > envelope) 0.040f else 0.180f
             envelope += (target - envelope) * (1f - exp(-dt / tau))
             pulse.floatValue = envelope.coerceIn(0f, 1f)
@@ -442,7 +503,7 @@ object MusicPulse {
             val kAtt = 1f - exp(-dt / 0.085f)
             val kRel = 1f - exp(-dt / 0.520f)
             for (b in 0 until BAND_COUNT) {
-                val tgt = bandTarget[b]
+                val tgt = bandTarget[b] * fresh
                 val cur = bands[b]
                 bands[b] = (cur + (tgt - cur) * (if (tgt > cur) kAtt else kRel)).coerceIn(0f, 1f)
             }
@@ -497,6 +558,8 @@ object MusicPulse {
         runCatching { visualizer?.release() }
         visualizer = null
         attachedSessionId = -1
+        externalSession = -1
+        lastFrameNs = 0L
         isLive = false
         prevMag.fill(0f)
         bandTarget.fill(0f)

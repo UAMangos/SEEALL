@@ -1,13 +1,21 @@
 package com.invisible.app.ui.screens
 
 import android.Manifest
-import android.content.pm.PackageManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.graphics.RuntimeShader
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaPlayer
-import android.media.audiofx.Visualizer
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,6 +29,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -82,6 +93,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -91,6 +103,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.invisible.app.IdleClock
+import com.invisible.app.audio.MusicPulse
+import com.invisible.app.data.datastore.SavedRadioStation
+import com.invisible.app.data.datastore.SettingsRepository
 import com.invisible.app.ui.components.NeonBackground
 import com.invisible.app.ui.components.findActivity
 import com.invisible.app.ui.theme.BodyStyle
@@ -100,7 +117,13 @@ import com.invisible.app.ui.theme.NeonCyan
 import com.invisible.app.ui.theme.NeonGreen
 import com.invisible.app.ui.theme.NeonMagenta
 import com.invisible.app.ui.theme.NeonRed
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -120,6 +143,15 @@ private const val MODE_HOLO = 2
 
 private const val TWO_PI = 6.2831855f
 private const val KEEP_ON_5_MIN_MS = 300_000L
+
+/** Растворение между режимами Quantum / Ferro 3D / Holo 3D. */
+private const val MODE_FADE_S = 0.38f
+
+/** Жизнь ударной волны (как life у waveProgress на SplashScreen). */
+private const val WAVE_LIFE_S = 0.95f
+
+/** Свежий FFT-кадр не старше этого возраста: «живой» бит (дальше MusicPulse гасит уровень). */
+private const val LIVE_FRAME_MAX_MS = 350L
 
 private val STATION_CARD_WIDTH = 128.dp
 private val STATION_CARD_HEIGHT = 66.dp
@@ -190,81 +222,176 @@ private fun hueNorm(h: Float): Float {
 //  Плеер
 // =====================================================================================
 
+/** Тяжёлое освобождение MediaPlayer уходит с UI-потока: смена станции не подмораживает 120 Гц. */
+private val releaseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
 /**
  * Потоковый плеер поверх MediaPlayer: один активный поток, асинхронная подготовка
- * ([MediaPlayer.prepareAsync]) и полное освобождение при смене станции и уходе с экрана.
- * [activeSessionId] — аудиосессия живого MediaPlayer для привязки [Visualizer].
+ * ([MediaPlayer.prepareAsync]), аудиофокус ([AudioFocusRequest]), автопереподключение при обрыве
+ * (до [MAX_RETRIES] попыток) и освобождение `stop/reset/release` в [Dispatchers.IO].
+ * [activeSessionId] — аудиосессия живого MediaPlayer для [MusicPulse.attachExternal].
  */
-private class RadioPlayer {
+private class RadioPlayer(context: Context) {
+    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val main = Handler(Looper.getMainLooper())
+    private val attrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .build()
+
     private var player: MediaPlayer? = null
     private var released = false
+    private var currentUrl: String? = null
+    private var wantPlaying = false
+    private var retries = 0
+    private var focusRequest: AudioFocusRequest? = null
+    private var pausedByFocus = false
+    private var ducked = false
 
     var activeSessionId: Int = 0
         private set
 
     var onBuffering: () -> Unit = {}
+    var onReconnecting: (Int) -> Unit = {}
     var onStarted: () -> Unit = {}
     var onStopped: () -> Unit = {}
     var onError: (String) -> Unit = {}
 
+    private val reconnect = Runnable {
+        val url = currentUrl
+        if (url != null && wantPlaying && !released) open(url, isRetry = true)
+    }
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> if (!released) stop()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                val mp = player
+                if (mp != null && !released) {
+                    pausedByFocus = runCatching { mp.pause() }.isSuccess
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                ducked = true
+                runCatching { player?.setVolume(0.25f, 0.25f) }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (pausedByFocus) {
+                    pausedByFocus = false
+                    runCatching { player?.start() }
+                }
+                if (ducked) {
+                    ducked = false
+                    runCatching { player?.setVolume(1f, 1f) }
+                }
+            }
+        }
+    }
+
     fun play(url: String) {
         if (released) return
+        main.removeCallbacks(reconnect)
+        currentUrl = url
+        wantPlaying = true
+        retries = 0
+        open(url, isRetry = false)
+    }
+
+    fun stop() {
+        main.removeCallbacks(reconnect)
+        wantPlaying = false
+        pausedByFocus = false
         releaseCurrent()
+        abandonFocus()
+        onStopped()
+    }
+
+    fun release() {
+        released = true
+        main.removeCallbacks(reconnect)
+        wantPlaying = false
+        releaseCurrent()
+        abandonFocus()
+        onBuffering = {}
+        onReconnecting = {}
+        onStarted = {}
+        onStopped = {}
+        onError = {}
+    }
+
+    private fun open(url: String, isRetry: Boolean) {
+        if (released) return
+        releaseCurrent()
+        if (!requestFocus()) {
+            fail("Аудио занято другим приложением")
+            return
+        }
         val mp = MediaPlayer()
         player = mp
         try {
-            mp.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
+            mp.setAudioAttributes(attrs)
             mp.setDataSource(url)
             mp.setOnPreparedListener { ready ->
                 if (!released && player === ready) {
                     activeSessionId = runCatching { ready.audioSessionId }.getOrDefault(0)
                     val ok = runCatching { ready.start() }.isSuccess
                     if (ok) {
+                        retries = 0
                         onStarted()
                     } else {
-                        releaseCurrent()
-                        onError("Поток не запустился")
+                        dropped("Поток не запустился")
                     }
                 }
             }
             mp.setOnCompletionListener { done ->
-                if (player === done) {
-                    releaseCurrent()
-                    onStopped()
-                }
+                if (player === done) dropped("Поток завершён")
             }
             mp.setOnErrorListener { failed, what, extra ->
-                if (player === failed) {
-                    releaseCurrent()
-                    onError("Ошибка потока ($what/$extra)")
-                }
+                if (player === failed) dropped("Ошибка потока ($what/$extra)")
                 true
             }
-            onBuffering()
+            if (!isRetry) onBuffering()
             mp.prepareAsync()
         } catch (_: Exception) {
-            releaseCurrent()
-            onError("Не удалось открыть поток")
+            fail("Не удалось открыть поток")
         }
     }
 
-    fun stop() {
+    /** Обрыв потока: до [MAX_RETRIES] попыток переподключиться, затем показываем ошибку. */
+    private fun dropped(msg: String) {
         releaseCurrent()
-        onStopped()
+        if (wantPlaying && !released && retries < MAX_RETRIES) {
+            retries++
+            onReconnecting(retries)
+            main.postDelayed(reconnect, 900L * retries)
+        } else {
+            fail(msg)
+        }
     }
 
-    fun release() {
-        released = true
+    private fun fail(msg: String) {
+        wantPlaying = false
         releaseCurrent()
-        onBuffering = {}
-        onStarted = {}
-        onStopped = {}
-        onError = {}
+        abandonFocus()
+        onError(msg)
+    }
+
+    private fun requestFocus(): Boolean {
+        val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setAcceptsDelayedFocusGain(false)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(focusListener, main)
+            .build()
+            .also { focusRequest = it }
+        return audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonFocus() {
+        val req = focusRequest ?: return
+        runCatching { audioManager.abandonAudioFocusRequest(req) }
+        focusRequest = null
+        ducked = false
     }
 
     private fun releaseCurrent() {
@@ -272,136 +399,19 @@ private class RadioPlayer {
         player = null
         activeSessionId = 0
         if (mp != null) {
-            runCatching { if (mp.isPlaying) mp.stop() }
-            runCatching { mp.reset() }
-            runCatching { mp.release() }
-        }
-    }
-}
-
-// =====================================================================================
-//  Реальный аудио-такт: Visualizer на аудиосессии активного MediaPlayer
-// =====================================================================================
-
-/**
- * Слушает FFT собственного потока MediaPlayer и отдаёт в UI-поток
- * сырую «низкочастотную» энергию 0..1. Требует разрешения RECORD_AUDIO.
- * Если разрешения нет или Visualizer недоступен, [live] = false,
- * и вызывающий код включает мягкий органический резервный ритм.
- */
-private class RadioPulseTap {
-    private var visualizer: Visualizer? = null
-    private val prevMag = FloatArray(513)
-    private var energyPeak = 3f
-    private var fluxPeak = 2f
-
-    @Volatile
-    var raw: Float = 0f
-        private set
-
-    @Volatile
-    var live: Boolean = false
-        private set
-
-    fun attach(context: android.content.Context, sessionId: Int) {
-        detach()
-        val hasRecordPermission = androidx.core.content.ContextCompat.checkSelfPermission(
-            context, Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (!hasRecordPermission) {
-            live = false
-            raw = 0f
-            return
-        }
-
-        val candidates = if (sessionId > 0) intArrayOf(sessionId, 0) else intArrayOf(0)
-        for (sid in candidates) {
-            try {
-                val vz = Visualizer(sid)
-                vz.enabled = false
-                val range = Visualizer.getCaptureSizeRange()
-                vz.captureSize = 1024.coerceIn(range[0], range[1])
-                vz.setDataCaptureListener(
-                    object : Visualizer.OnDataCaptureListener {
-                        override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) = Unit
-                        override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
-                            if (live && fft != null) onFft(fft, samplingRate)
-                        }
-                    },
-                    Visualizer.getMaxCaptureRate(),
-                    false,
-                    true
-                )
-                prevMag.fill(0f)
-                energyPeak = 1.2f
-                fluxPeak = 0.9f
-                raw = 0f
-                vz.enabled = true
-                visualizer = vz
-                live = true
-                return
-            } catch (_: Throwable) {
-                // try next candidate (e.g. global output mix 0)
+            runCatching { mp.setOnPreparedListener(null) }
+            runCatching { mp.setOnCompletionListener(null) }
+            runCatching { mp.setOnErrorListener(null) }
+            releaseScope.launch {
+                runCatching { mp.stop() }
+                runCatching { mp.reset() }
+                runCatching { mp.release() }
             }
         }
-        visualizer = null
-        live = false
-        raw = 0f
     }
 
-    fun detach() {
-        live = false
-        raw = 0f
-        val v = visualizer
-        visualizer = null
-        if (v != null) {
-            runCatching { v.enabled = false }
-            runCatching { v.release() }
-        }
-    }
-
-    private fun onFft(fft: ByteArray, samplingRateMilliHz: Int) {
-        val n = fft.size
-        val fs = samplingRateMilliHz / 1000f
-        if (n < 16 || fs <= 0f) return
-        val maxBin = minOf(n / 2 - 1, prevMag.size - 1)
-        val bassEnd = minOf(maxBin, maxOf(2, (220f * n / fs).toInt()))
-        val midEnd = minOf(maxBin, maxOf(bassEnd + 1, (700f * n / fs).toInt()))
-
-        var bassMag = 0f
-        var bassFlux = 0f
-        var midMag = 0f
-        var midFlux = 0f
-        for (k in 1..maxBin) {
-            val re = fft[2 * k].toFloat()
-            val im = fft[2 * k + 1].toFloat()
-            val mag = sqrt(re * re + im * im)
-            val diff = mag - prevMag[k]
-            val pos = if (diff > 0f) diff else 0f
-            prevMag[k] = mag
-            if (k <= bassEnd) {
-                bassMag += mag
-                bassFlux += pos
-            } else if (k <= midEnd) {
-                midMag += mag
-                midFlux += pos
-            }
-        }
-        val bassN = bassEnd.coerceAtLeast(1)
-        val midN = (midEnd - bassEnd).coerceAtLeast(1)
-        val bassAvg = bassMag / bassN
-        val midAvg = midMag / midN
-        val bassFl = bassFlux / bassN
-        val midFl = midFlux / midN
-
-        val energy = (bassAvg * 1.65f + midAvg * 0.55f)
-        val flux = bassFl * 1.15f + midFl * 0.55f
-        energyPeak = maxOf(3.0f, maxOf(energy, energyPeak * 0.9985f))
-        fluxPeak = maxOf(2.0f, maxOf(flux, fluxPeak * 0.997f))
-        val en = ((energy - 0.6f) / maxOf(energyPeak - 0.6f, 2.4f)).coerceIn(0f, 1f)
-        val fl = ((flux - 0.25f) / maxOf(fluxPeak - 0.25f, 1.6f)).coerceIn(0f, 1f)
-        raw = (en * 0.60f + fl * 0.55f).coerceIn(0f, 1f)
+    companion object {
+        const val MAX_RETRIES = 3
     }
 }
 
@@ -409,13 +419,14 @@ private class RadioPulseTap {
 //  Бархатные синтез-звуки (AudioTrack MODE_STATIC, без высоких частот)
 // =====================================================================================
 
-private enum class IRadioCue { TAP, TOGGLE, FLIP_IN, FLIP_OUT }
+private enum class IRadioCue { TAP, TOGGLE, FLIP_IN, FLIP_OUT, TUNE }
 
 /**
  * Мягкие тактильные звуки интернет-радио, синтезируются в коде:
  *  - TAP: тёплый глубокий «тук» 210→155 Гц (переключатель винтажного Hi-Fi);
  *  - TOGGLE: мягкий двухнотный отклик 261.6 Гц + 392.0 Гц (Play/Stop);
- *  - FLIP_IN / FLIP_OUT: низкочастотный пространственный свип 140↔260 Гц.
+ *  - FLIP_IN / FLIP_OUT: низкочастотный пространственный свип 140↔260 Гц;
+ *  - TUNE: «настройка волны» — приглушённый эфирный шум + плавный свип ~180 мс.
  */
 private class IRadioSound {
     private val tracks = HashMap<IRadioCue, AudioTrack>()
@@ -446,9 +457,12 @@ private class IRadioSound {
             IRadioCue.TAP -> (rate * 0.17f).toInt()
             IRadioCue.TOGGLE -> (rate * 0.56f).toInt()
             IRadioCue.FLIP_IN, IRadioCue.FLIP_OUT -> (rate * 0.62f).toInt()
+            IRadioCue.TUNE -> (rate * 0.34f).toInt()
         }
         val data = ShortArray(length)
         var phase = 0.0
+        var seed = 12345
+        var noiseLp = 0.0
         for (i in 0 until length) {
             val t = i / rate.toDouble()
             val x = i / length.toDouble()
@@ -481,6 +495,20 @@ private class IRadioSound {
                     val soft = env * env * (3.0 - 2.0 * env)
                     val body = sin(phase) + 0.28 * sin(1.5 * phase + 0.4) + 0.10 * sin(2.0 * phase)
                     body * soft * 0.30
+                }
+                IRadioCue.TUNE -> {
+                    // эфирный шум (фильтр ~1 кГц, тёплый, без шипения) + плавный свип 300→820 Гц за ~180 мс
+                    seed = seed * 1664525 + 1013904223
+                    val n = ((seed ushr 8) and 0xFFFF) / 32768.0 - 1.0
+                    noiseLp += 0.14 * (n - noiseLp)
+                    val nEnv = (1.0 - exp(-t / 0.012)) * exp(-t * 8.5)
+                    val wob = 0.65 + 0.35 * sin(TWO_PI * 7.0 * t)
+                    val sx = (t / 0.18).coerceIn(0.0, 1.0)
+                    val sweep = sx * sx * (3.0 - 2.0 * sx)
+                    val f = 300.0 + 520.0 * sweep
+                    phase += TWO_PI * f / rate
+                    val sEnv = if (t < 0.18) sin(PI * t / 0.18).let { it * it } else 0.0
+                    noiseLp * nEnv * wob * 0.62 + (sin(phase) + 0.18 * sin(2.0 * phase)) * sEnv * 0.11
                 }
             }
             data[i] = (v * fadeOut).coerceIn(-1.0, 1.0).times(Short.MAX_VALUE.toDouble()).toInt().toShort()
@@ -522,13 +550,46 @@ private fun fallbackRhythm(t: Float, active: Boolean): Float {
 //  Экран
 // =====================================================================================
 
+/**
+ * Жесты по сфере: одиночный тап ([onTap]) и горизонтальный свайп ([onSwipe]: +1 = следующая станция,
+ * -1 = предыдущая). Тап и свайп не мешают друг другу: после порога сдвига тап отменяется.
+ */
+@Composable
+private fun Modifier.sphereGestures(onTap: () -> Unit, onSwipe: (Int) -> Unit): Modifier {
+    val tapState = rememberUpdatedState(onTap)
+    val swipeState = rememberUpdatedState(onSwipe)
+    val threshold = with(LocalDensity.current) { 56.dp.toPx() }
+    return this
+        .pointerInput(Unit) {
+            detectTapGestures(onTap = { tapState.value.invoke() })
+        }
+        .pointerInput(threshold) {
+            var dx = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { dx = 0f },
+                onDragEnd = {
+                    if (abs(dx) > threshold) swipeState.value.invoke(if (dx < 0f) 1 else -1)
+                    dx = 0f
+                },
+                onDragCancel = { dx = 0f },
+                onHorizontalDrag = { change, amount ->
+                    change.consume()
+                    dx += amount
+                }
+            )
+        }
+}
+
 @Composable
 fun IRadioScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val stations = remember { mutableStateListOf<RadioStation>().apply { addAll(DEFAULT_STATIONS) } }
     var selectedIndex by remember { mutableIntStateOf(0) }
     var playingIndex by remember { mutableIntStateOf(-1) }
     var playing by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
+    var reconnectN by remember { mutableIntStateOf(0) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var mode by remember { mutableIntStateOf(MODE_QUANTUM) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -536,15 +597,33 @@ fun IRadioScreen(onBack: () -> Unit) {
     var audioSession by remember { mutableIntStateOf(0) }
 
     val sound = remember { IRadioSound() }
-    val player = remember { RadioPlayer() }
-    val pulseTap = remember { RadioPulseTap() }
+    val player = remember { RadioPlayer(context) }
+
+    // Сохранённые пользователем станции подгружаются один раз при открытии экрана.
+    LaunchedEffect(Unit) {
+        val saved = runCatching { SettingsRepository.radioCustomStations(context).first() }
+            .getOrDefault(emptyList())
+        for (s in saved) {
+            if (stations.none { it.url == s.url }) {
+                stations.add(RadioStation(s.name, "WEB", "свой поток", s.url, s.hue, true))
+            }
+        }
+    }
 
     DisposableEffect(player, sound) {
         player.onBuffering = { buffering = true }
+        player.onReconnecting = { n ->
+            reconnectN = n
+            buffering = true
+            playing = false
+            audioSession = 0
+            sound.play(IRadioCue.TUNE)
+        }
         player.onStarted = {
             buffering = false
             playing = true
             errorText = null
+            reconnectN = 0
             audioSession = player.activeSessionId
         }
         player.onStopped = {
@@ -552,57 +631,78 @@ fun IRadioScreen(onBack: () -> Unit) {
             playing = false
             playingIndex = -1
             audioSession = 0
+            reconnectN = 0
         }
         player.onError = { msg ->
             buffering = false
             playing = false
             playingIndex = -1
             audioSession = 0
+            reconnectN = 0
             errorText = msg
         }
         onDispose {
             player.release()
             sound.release()
-            pulseTap.detach()
+            MusicPulse.detachExternal()
+            IdleClock.releaseHold()
         }
     }
 
-    val context = LocalContext.current
+    // Разрешение RECORD_AUDIO: без него Visualizer недоступен и бит не «живой».
     var permTick by remember { mutableIntStateOf(0) }
     var askedRecordOnce by remember { mutableStateOf(false) }
-    val audioPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    var deniedCount by remember { mutableIntStateOf(0) }
+    val micGranted = remember(permTick) { MusicPulse.hasPermission(context) }
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) permTick++
+        if (granted) permTick++ else deniedCount++
     }
-    LaunchedEffect(playing, context) {
-        if (playing && !askedRecordOnce) {
-            val ok = androidx.core.content.ContextCompat.checkSelfPermission(
-                context, Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!ok) {
-                askedRecordOnce = true
-                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    val requestMic: () -> Unit = {
+        if (deniedCount >= 2) {
+            // система уже не покажет диалог: открываем настройки приложения
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
             }
-        }
-    }
-    DisposableEffect(audioSession, playing, permTick, context) {
-        if (playing) {
-            pulseTap.attach(context, audioSession)
         } else {
-            pulseTap.detach()
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
-        onDispose { pulseTap.detach() }
+        Unit
+    }
+    LaunchedEffect(playing, micGranted) {
+        if (playing && !micGranted && !askedRecordOnce) {
+            askedRecordOnce = true
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
-    // Единый кадровый такт: time для AGSL-сцен и глубоко сглаженный мягкий пульс.
+    // Анализатор MusicPulse подключается к аудиосессии живого MediaPlayer радио (не к Visualizer(0)).
+    DisposableEffect(audioSession, playing, permTick, context) {
+        if (playing && audioSession > 0) {
+            MusicPulse.attachExternal(context, audioSession)
+        } else {
+            MusicPulse.detachExternal()
+        }
+        onDispose { }
+    }
+
+    // Единый кадровый такт: время для AGSL-сцен, пульс (энергия басов/средних), всплеск удара и ударные волны.
     val time = remember { mutableFloatStateOf(0f) }
     val pulse = remember { mutableFloatStateOf(0.24f) }
+    val beatFlash = remember { mutableFloatStateOf(0f) }
+    val beatLive = remember { mutableStateOf(false) }
+    val waves = remember { floatArrayOf(-1f, 0f, -1f, 0f) } // прогресс/сила двух ударных волн (uW)
     val playingNow = rememberUpdatedState(playing)
     LaunchedEffect(Unit) {
         var last = 0L
-        var lp1 = 0.24f
-        var lp2 = 0.24f
+        var lp = 0.24f
+        var seenSeq = MusicPulse.beatSeq
+        var flashPeak = 0f
+        var flash = 0f
         while (true) {
             withFrameNanos { now ->
                 if (last != 0L) {
@@ -610,20 +710,72 @@ fun IRadioScreen(onBack: () -> Unit) {
                     val t = time.floatValue + dt
                     time.floatValue = t
                     val active = playingNow.value
-                    val target = if (pulseTap.live && active && pulseTap.raw > 0.015f) {
-                        (0.18f + 0.95f * pulseTap.raw).coerceIn(0f, 1f)
+                    MusicPulse.tick()
+
+                    // Свежие FFT-кадры: если поток встал и кадров нет > 350 мс, MusicPulse уже гасит уровень.
+                    val live = active && MusicPulse.isLive && MusicPulse.frameAgeMs() < LIVE_FRAME_MAX_MS
+                    if (beatLive.value != live) beatLive.value = live
+
+                    var hit = false
+                    var hitStrength = 0f
+                    val target: Float
+                    if (active && MusicPulse.isLive) {
+                        val seq = MusicPulse.beatSeq
+                        val d = seq - seenSeq
+                        if (d in 1..8) {
+                            hit = true
+                            hitStrength = MusicPulse.beatStrength
+                        }
+                        seenSeq = seq
+                        val e = (MusicPulse.bass.floatValue * 0.62f + MusicPulse.mid.floatValue * 0.38f).coerceIn(0f, 1f)
+                        target = (0.14f + 0.86f * e * (1.2f - 0.2f * e)).coerceIn(0f, 1f)
                     } else if (active) {
+                        // нет доступа к анализатору: мягкое органическое «дыхание», без ложных ударов
                         val beat = ((sin(t * 2.35f) * 0.5f + 0.5f) * (sin(t * 1.15f + 0.7f) * 0.5f + 0.5f))
                         val sub = (sin(t * 4.70f) * 0.5f + 0.5f) * 0.35f
-                        (0.26f + 0.68f * (beat * 0.75f + sub)).coerceIn(0f, 1f)
+                        target = (0.26f + 0.68f * (beat * 0.75f + sub)).coerceIn(0f, 1f)
                     } else {
-                        fallbackRhythm(t, false)
+                        target = fallbackRhythm(t, false)
                     }
-                    // Два каскадных экспоненциальных фильтра: бережный вдох, долгий бархатный выдох.
-                    val tau = if (target > lp1) 0.42f else 1.25f
-                    lp1 += (target - lp1) * (1f - exp(-dt / tau))
-                    lp2 += (lp1 - lp2) * (1f - exp(-dt / 0.24f))
-                    pulse.floatValue = lp2.coerceIn(0f, 1f)
+                    // Живой бит: быстрая атака ~40 мс, спад ~220 мс. Без звука: прежнее медленное «дыхание».
+                    val tau = if (active && MusicPulse.isLive) {
+                        if (target > lp) 0.040f else 0.220f
+                    } else {
+                        if (target > lp) 0.42f else 1.25f
+                    }
+                    lp += (target - lp) * (1f - exp(-dt / tau))
+                    pulse.floatValue = lp.coerceIn(0f, 1f)
+
+                    // Всплеск удара beatFlash (uT.w): быстро вспыхивает, мягко гаснет за ~160 мс.
+                    if (hit) flashPeak = max(flashPeak, 0.55f + 0.45f * hitStrength)
+                    flashPeak *= exp(-dt / 0.16f)
+                    flash += (flashPeak - flash) * (1f - exp(-dt / 0.025f))
+                    beatFlash.floatValue = flash.coerceIn(0f, 1f)
+
+                    // Ударные волны (механика waveProgress из SplashScreen): две независимые ячейки.
+                    if (waves[0] >= 0f) {
+                        waves[0] += dt / WAVE_LIFE_S
+                        if (waves[0] >= 1f) waves[0] = -1f
+                    }
+                    if (waves[2] >= 0f) {
+                        waves[2] += dt / WAVE_LIFE_S
+                        if (waves[2] >= 1f) waves[2] = -1f
+                    }
+                    if (hit) {
+                        val amp = 0.55f + 0.45f * hitStrength
+                        val slot = when {
+                            waves[0] < 0f -> 0
+                            waves[2] < 0f -> 2
+                            waves[0] >= waves[2] -> 0
+                            else -> 2
+                        }
+                        waves[slot] = 0f
+                        waves[slot + 1] = amp
+                    }
+                    if (!active) {
+                        waves[0] = -1f
+                        waves[2] = -1f
+                    }
                 }
                 last = now
             }
@@ -643,7 +795,9 @@ fun IRadioScreen(onBack: () -> Unit) {
         buffering = true
         playing = false
         audioSession = 0
+        reconnectN = 0
         errorText = null
+        sound.play(IRadioCue.TUNE) // мягкая «настройка волны» при смене станции
         player.play(station.url)
     }
 
@@ -653,6 +807,7 @@ fun IRadioScreen(onBack: () -> Unit) {
         buffering = false
         playing = false
         audioSession = 0
+        reconnectN = 0
     }
 
     fun togglePlayback() {
@@ -664,7 +819,7 @@ fun IRadioScreen(onBack: () -> Unit) {
         val next = ((selectedIndex + delta) % stations.size + stations.size) % stations.size
         selectedIndex = next
         errorText = null
-        if (playing || buffering || playingIndex >= 0) startStream(next)
+        if (playing || buffering || playingIndex >= 0) startStream(next) else sound.play(IRadioCue.TUNE)
     }
 
     fun tapStation(index: Int) {
@@ -675,22 +830,41 @@ fun IRadioScreen(onBack: () -> Unit) {
         startStream(index)
     }
 
+    // Наушники выдернуты / Bluetooth отключён: радио останавливается, а не орёт из динамика.
+    val noisyHandler = rememberUpdatedState<() -> Unit> {
+        if (playing || buffering || playingIndex >= 0) stopStream()
+    }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) noisyHandler.value.invoke()
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
     // 5 минут удержания экрана в полноэкранном режиме при играющем радио.
+    // IdleClock.holdScreenFor() не даёт таймеру бездействия MainActivity (120 с) снять FLAG_KEEP_SCREEN_ON раньше.
     val view = LocalView.current
     val window = remember(view) { view.context.findActivity()?.window }
     LaunchedEffect(isFullscreen, playing) {
         val w = window ?: return@LaunchedEffect
         if (isFullscreen && playing) {
+            IdleClock.holdScreenFor(KEEP_ON_5_MIN_MS)
             w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             try {
                 delay(KEEP_ON_5_MIN_MS)
             } finally {
-                w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                // флаг дальше ведёт MainActivity: после конца защиты его снимет её таймер бездействия
+                IdleClock.releaseHold()
             }
         }
-    }
-    DisposableEffect(window) {
-        onDispose { runCatching { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) } }
     }
 
     // 3D-переворот всего экрана в полноэкранный визуализатор и обратно.
@@ -757,12 +931,19 @@ fun IRadioScreen(onBack: () -> Unit) {
                     mode = mode,
                     hueState = hueState,
                     pulseState = pulse,
+                    flashState = beatFlash,
+                    waves = waves,
                     time = time,
                     station = currentStation,
                     playing = playing,
                     buffering = buffering,
+                    bufferNote = if (reconnectN > 0) "Переподключение $reconnectN/${RadioPlayer.MAX_RETRIES}…" else "Буферизация…",
                     errorText = errorText,
-                    onTap = enterFullscreen
+                    beatLive = beatLive,
+                    micGranted = micGranted,
+                    onRequestMic = requestMic,
+                    onTap = enterFullscreen,
+                    onSwipe = { stepStation(it) }
                 )
                 Spacer(Modifier.height(8.dp))
                 StationCarousel(
@@ -771,10 +952,7 @@ fun IRadioScreen(onBack: () -> Unit) {
                     playingIndex = playingIndex,
                     playing = playing,
                     buffering = buffering,
-                    onSelect = { index ->
-                        sound.play(IRadioCue.TAP)
-                        tapStation(index)
-                    }
+                    onSelect = { index -> tapStation(index) }
                 )
                 Spacer(Modifier.height(6.dp))
                 ControlDock(
@@ -782,24 +960,17 @@ fun IRadioScreen(onBack: () -> Unit) {
                     pulseState = pulse,
                     playing = playing,
                     buffering = buffering,
-                    onPrev = {
-                        sound.play(IRadioCue.TAP)
-                        stepStation(-1)
-                    },
+                    onPrev = { stepStation(-1) },
                     onToggle = {
                         sound.play(IRadioCue.TOGGLE)
                         togglePlayback()
                     },
-                    onNext = {
-                        sound.play(IRadioCue.TAP)
-                        stepStation(1)
-                    }
+                    onNext = { stepStation(1) }
                 )
             }
         }
 
         if (showFullscreen) {
-            val noRipple = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -809,13 +980,15 @@ fun IRadioScreen(onBack: () -> Unit) {
                         cameraDistance = cameraPx
                         alpha = ((f - 0.5f) * 2f).coerceIn(0f, 1f)
                     }
-                    .clickable(interactionSource = noRipple, indication = null) { exitFullscreen() }
+                    .sphereGestures(onTap = { exitFullscreen() }, onSwipe = { stepStation(it) })
             ) {
                 IRadioScene(
                     modifier = Modifier.fillMaxSize(),
                     mode = mode,
                     hueState = hueState,
                     pulseState = pulse,
+                    flashState = beatFlash,
+                    waves = waves,
                     time = time,
                     fullscreen = true
                 )
@@ -837,10 +1010,12 @@ fun IRadioScreen(onBack: () -> Unit) {
                     custom = true
                 )
                 stations.add(station)
+                // сохраняем все добавленные пользователем станции в DataStore
+                val toSave = stations.filter { it.custom }.map { SavedRadioStation(it.name, it.url, it.hue) }
+                scope.launch { runCatching { SettingsRepository.saveRadioCustomStations(context, toSave) } }
                 showAddDialog = false
                 selectedIndex = idx
                 errorText = null
-                sound.play(IRadioCue.TAP)
                 startStream(idx)
             }
         )
@@ -852,52 +1027,110 @@ fun IRadioScreen(onBack: () -> Unit) {
 // =====================================================================================
 
 /**
- * Держит три [RuntimeShader] (по одному на режим) и их [ShaderBrush].
- * Шейдеры создаются лениво; при любой ошибке компиляции/отрисовки режим помечается
- * failed и рисуется запасная процедурная сцена. В кадре — только setFloatUniform.
+ * Общий кэш трёх [RuntimeShader] (по одному на режим) и их [ShaderBrush]. Один на всё приложение:
+ * [IRadioShaderWarmup] на SplashScreen заранее компилирует шейдеры, экран радио использует те же объекты.
+ * При любой ошибке компиляции/отрисовки режим помечается failed и рисуется запасная сцена.
+ * В кадре — только setFloatUniform (без аллокаций).
  */
-private class IRadioShaderEngine {
+internal object IRadioShaderCache {
     private val shaders = arrayOfNulls<RuntimeShader>(3)
     private val brushes = arrayOfNulls<ShaderBrush>(3)
     private val failed = BooleanArray(3)
+    private val sources = arrayOf(QUANTUM_AGSL, FERRO_AGSL, HOLO_AGSL)
 
+    /** Компиляция SkSL всех трёх режимов (безопасно вызывать с фонового потока). */
+    @Synchronized
+    fun prebuild() {
+        for (i in 0 until 3) ensure(i)
+    }
+
+    @Synchronized
+    private fun ensure(idx: Int): ShaderBrush? {
+        if (failed[idx]) return null
+        brushes[idx]?.let { return it }
+        return try {
+            val sh = RuntimeShader(sources[idx])
+            val br = ShaderBrush(sh)
+            shaders[idx] = sh
+            brushes[idx] = br
+            br
+        } catch (_: Throwable) {
+            failed[idx] = true
+            null
+        }
+    }
+
+    /**
+     * Рисует режим [mode]. [flash] -> uT.w (всплеск удара), [pulse] -> uT.y (энергия басов/средних),
+     * [waves] -> uW (прогресс и сила двух ударных волн). [alpha] нужен для растворения между режимами.
+     */
     fun draw(
         scope: DrawScope,
         mode: Int,
         t: Float,
         pulse: Float,
+        flash: Float,
+        waves: FloatArray,
         cA: Color,
         cB: Color,
-        fullscreen: Float
+        fullscreen: Float,
+        alpha: Float
     ): Boolean {
         val idx = mode.coerceIn(0, 2)
-        if (failed[idx]) return false
         val w = scope.size.width
         val h = scope.size.height
         if (w <= 0f || h <= 0f) return true
+        val brush = ensure(idx) ?: return false
+        val sh = shaders[idx] ?: return false
         try {
-            var sh = shaders[idx]
-            if (sh == null) {
-                sh = RuntimeShader(IRADIO_SHADERS[idx])
-                shaders[idx] = sh
-                brushes[idx] = ShaderBrush(sh)
-            }
             sh.setFloatUniform("uRes", w, h)
-            sh.setFloatUniform("uT", t, pulse.coerceIn(0f, 1f), fullscreen, 0f)
+            sh.setFloatUniform("uT", t, pulse.coerceIn(0f, 1f), fullscreen, flash.coerceIn(0f, 1f))
+            sh.setFloatUniform("uW", waves[0], waves[1], waves[2], waves[3])
             sh.setFloatUniform("uC0", cA.red, cA.green, cA.blue)
             sh.setFloatUniform("uC1", cB.red, cB.green, cB.blue)
-            val brush = brushes[idx] ?: return false
-            with(scope) { drawRect(brush = brush) }
+            with(scope) { drawRect(brush = brush, alpha = alpha) }
             return true
         } catch (_: Throwable) {
             failed[idx] = true
             return false
         }
     }
+}
 
-    companion object {
-        private val IRADIO_SHADERS = arrayOf(QUANTUM_AGSL, FERRO_AGSL, HOLO_AGSL)
+private val WARMUP_WAVES = floatArrayOf(-1f, 0f, -1f, 0f)
+
+/**
+ * Невидимый прогрев (16 dp, alpha 0.02) на SplashScreen: SkSL компилируется на фоновом потоке, затем
+ * по одному кадру на режим рисуется на GPU, чтобы программы были готовы к первому входу в IRadio.
+ */
+@Composable
+internal fun IRadioShaderWarmup() {
+    val step = remember { mutableIntStateOf(-1) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.Default) { IRadioShaderCache.prebuild() }
+        for (i in 0 until 3) {
+            step.intValue = i
+            withFrameNanos { }
+            withFrameNanos { }
+        }
+        step.intValue = 3
     }
+    Box(
+        Modifier
+            .size(16.dp)
+            .graphicsLayer { alpha = 0.02f }
+            .drawWithCache {
+                onDrawBehind {
+                    val s = step.intValue
+                    if (s in 0..2) {
+                        IRadioShaderCache.draw(
+                            this, s, 0f, 0.3f, 0f, WARMUP_WAVES,
+                            Color(0xFF22CCFF), Color(0xFFCC44FF), 0f, 1f
+                        )
+                    }
+                }
+            }
+    )
 }
 
 /**
@@ -962,11 +1195,45 @@ private fun DrawScope.drawFallbackScene(t: Float, pulse: Float, cA: Color, cB: C
 
 // ------------------------------------------------------------------ Mode 1: Quantum (AGSL)
 
+private const val IRADIO_AGSL_COMMON = """
+uniform float4 uW;   // x/z = прогресс двух ударных волн 0..1 (-1 = нет), y/w = их сила
+
+// Единый главный источник света для всех сцен: normalize(vec3(-0.42, 0.58, 0.70))
+float3 irLight() {
+    return normalize(float3(-0.42, 0.58, 0.70));
+}
+
+// Лёгкий единый дизеринг (interleaved gradient noise), -0.5..0.5
+float irDither(float2 fc) {
+    return fract(52.9829189 * fract(dot(fc, float2(0.06711056, 0.00583715)))) - 0.5;
+}
+
+float3 irRing(float r, float R, float reach, float pr, float am, float3 cA, float3 cB) {
+    if (pr < 0.0) {
+        return float3(0.0);
+    }
+    float e = 1.0 - (1.0 - pr) * (1.0 - pr);
+    float rad = R * (1.02 + reach * e);
+    float wd = R * (0.030 + 0.075 * pr);
+    float d = (r - rad) / wd;
+    float fall = (1.0 - pr) * (1.0 - pr) * am;
+    float ring = exp(-d * d) * fall;
+    float halo = exp(-d * d * 0.12) * fall * 0.12;
+    return mix(cA, cB, pr) * (ring * 0.95 + halo) + float3(1.0, 0.96, 0.92) * ring * 0.30;
+}
+
+// Мягкая неоновая ударная волна от сферы (две независимые ячейки uW)
+float3 irShock(float r, float R, float reach, float3 cA, float3 cB) {
+    return irRing(r, R, reach, uW.x, uW.y, cA, cB) + irRing(r, R, reach, uW.z, uW.w, cA, cB);
+}
+"""
+
 private const val QUANTUM_AGSL = """
 uniform float2 uRes;
-uniform float4 uT;   // x = time, y = pulse 0..1, z = fullscreen 0..1
+uniform float4 uT;   // x = time, y = энергия баса/середины 0..1, z = fullscreen 0..1, w = beatFlash (всплеск удара)
 uniform float3 uC0;  // primary station color
 uniform float3 uC1;  // secondary station color
+${IRADIO_AGSL_COMMON}
 
 float hash21(float2 p) {
     p = fract(p * float2(127.1, 311.7));
@@ -1039,10 +1306,11 @@ half4 main(float2 fc) {
     float t = uT.x;
     float pulse = uT.y;
     float fs = uT.z;
+    float bf = uT.w;
     float px = 1.0 / mn;
     float3 cA = uC0;
     float3 cB = uC1;
-    float R = 0.28 * (1.0 + 0.034 * pulse + 0.008 * sin(t * 0.8)) * (1.0 + 0.06 * fs);
+    float R = 0.28 * (1.0 + 0.034 * pulse + 0.014 * bf + 0.008 * sin(t * 0.8)) * (1.0 + 0.06 * fs);
     float r = length(p);
 
     // ---------- backdrop: deep void, aurora wash, drifting bokeh dust ----------
@@ -1070,7 +1338,7 @@ half4 main(float2 fc) {
     // outer aura
     float outside = max(r - R, 0.0);
     float aura = exp(-outside * 11.0) * 0.50 + exp(-outside * 3.6) * 0.15;
-    col += mix(cA, cB, 0.4 + 0.25 * sin(t * 0.37)) * aura * (0.55 + 0.45 * pulse);
+    col += mix(cA, cB, 0.4 + 0.25 * sin(t * 0.37)) * aura * (0.55 + 0.45 * pulse + 0.65 * bf);
 
     // ---------- back arcs of three tilted rings ----------
     float2 pw = float2(p.x, -p.y);
@@ -1084,7 +1352,7 @@ half4 main(float2 fc) {
     frontR += fr;
 
     // ---------- glass plasma sphere: normals, refraction, volumetric energy flows ----------
-    float3 L = normalize(float3(-0.42, 0.58, 0.70));
+    float3 L = irLight();
     float3 L2 = normalize(float3(0.62, 0.16, -0.30));
     float3 L3 = normalize(float3(0.54, -0.46, 0.42));
     float3 orbCol = float3(0.0);
@@ -1129,7 +1397,7 @@ half4 main(float2 fc) {
         // glass body + energy seen through its thickness
         float3 body = mix(float3(0.014, 0.026, 0.058), cA * 0.34 + cB * 0.10, 0.28 + 0.34 * (1.0 - ndv));
         float thick = pow(z, 0.62);
-        float3 inner = (acc * (0.34 + 0.95 * thick) * (0.70 + 0.45 * pulse) + coreCol * (0.50 + 0.60 * thick)) * (0.38 + 0.62 * thick);
+        float3 inner = (acc * (0.34 + 0.95 * thick) * (0.70 + 0.45 * pulse + 0.60 * bf) + coreCol * (0.50 + 0.60 * thick + 0.50 * bf)) * (0.38 + 0.62 * thick);
 
         // lighting: Fresnel rim, point-light specular, colored rim / bounce
         float ndl = max(dot(N, L), 0.0);
@@ -1140,7 +1408,7 @@ half4 main(float2 fc) {
         float spec3 = pow(max(dot(N, H3), 0.0), 34.0) * 0.42;
         float rimL = pow(max(dot(N, L2), 0.0), 2.6) * 0.55;
         float3 rimC = mix(cA, cB, 0.35 + 0.35 * sin(t * 0.33 + N.y * 2.2 + N.x * 1.4));
-        float rim = fres * (1.10 + 0.50 * pulse) + pow(1.0 - ndv, 6.5) * 0.70;
+        float rim = fres * (1.10 + 0.50 * pulse + 0.90 * bf) + pow(1.0 - ndv, 6.5) * 0.70;
 
         orbCol = body + inner * (0.60 + 0.55 * (1.0 - ndv * 0.5));
         orbCol += (cA * 0.42 + float3(0.06, 0.08, 0.12)) * ndl * 0.24;
@@ -1154,6 +1422,9 @@ half4 main(float2 fc) {
     // ---------- front arcs of the rings (in front of the sphere) ----------
     col += frontR;
 
+    // ударная волна от сферы
+    col += irShock(r, R, 1.10, cA, cB) * (0.80 + 0.40 * pulse);
+
     // subtle anamorphic flare + tone map + vignette
     float flare = exp(-abs(p.y) * 95.0) * exp(-abs(p.x) * 7.5) * 0.30
                 + exp(-abs(p.x) * 110.0) * exp(-abs(p.y) * 12.0) * 0.16;
@@ -1162,6 +1433,7 @@ half4 main(float2 fc) {
     col = col / (1.0 + 0.20 * col);
     float vig = 1.0 - 0.40 * smoothstep(0.30, 0.98, length(sc * float2(1.0, 0.92)));
     col *= vig;
+    col += irDither(fc) * (1.5 / 255.0);
     return half4(float4(col, 1.0));
 }
 """
@@ -1170,10 +1442,10 @@ half4 main(float2 fc) {
 
 private const val FERRO_AGSL = """
 uniform float2 uRes;
-uniform float4 uT;   // x = time, y = pulse 0..1, z = fullscreen 0..1
+uniform float4 uT;   // x = time, y = энергия баса/середины 0..1, z = fullscreen 0..1, w = beatFlash (всплеск удара)
 uniform float3 uC0;
 uniform float3 uC1;
-
+${IRADIO_AGSL_COMMON}
 float hash21(float2 p) {
     p = fract(p * float2(127.1, 311.7));
     p += dot(p, p + 34.5);
@@ -1218,7 +1490,8 @@ half4 main(float2 fc) {
     float2 p = (fc - 0.5 * uRes) / mn;
     p.y += 0.020;
     float t = uT.x;
-    float pulse = uT.y;
+    float bf = uT.w;
+    float pulse = clamp(uT.y + 0.35 * bf, 0.0, 1.0);
     float fs = uT.z;
     float3 cA = uC0;
     float3 cB = uC1;
@@ -1292,7 +1565,7 @@ half4 main(float2 fc) {
           + float3(-1.0, 1.0, -1.0) * ferroMap(pos + float3(-1.0, 1.0, -1.0) * e, t, pulse)
           + float3(1.0, 1.0, 1.0) * ferroMap(pos + float3(1.0, 1.0, 1.0) * e, t, pulse));
         float3 V = -rd;
-        float3 L1 = normalize(float3(-0.48, 0.66, 0.58));
+        float3 L1 = irLight();
         float3 L2 = normalize(float3(0.72, 0.24, 0.30));
         float3 L3 = normalize(float3(0.20, -0.55, 0.52));
         float ndv = max(dot(N, V), 0.0);
@@ -1324,7 +1597,7 @@ half4 main(float2 fc) {
             fr1 * (0.55 + 0.95 * cA.r),
             fr2 * (0.45 + 0.85 * cA.g + 0.40 * cB.g),
             fr3 * (0.55 + 0.95 * cB.b));
-        float3 rimGlow = chroma * rimSide * (1.35 + 0.55 * pulse);
+        float3 rimGlow = chroma * rimSide * (1.35 + 0.55 * pulse + 0.90 * bf);
         float3 rimLine = mix(cA, cB, 0.5 + 0.5 * sin(pos.y * 3.0 + pos.x * 2.0 + t * 0.4)) * pow(fresh, 7.0) * 1.25;
 
         // tinted environment reflection
@@ -1338,10 +1611,12 @@ half4 main(float2 fc) {
         float vm = 0.5 + 0.5 * sin(pos.y * 5.5 - pos.z * 4.5 + t * 1.1 + sin(pos.x * 3.5 - t * 0.5) * 1.3);
         float vein = pow(vn, 7.0) * (0.35 + 0.65 * pow(vm, 3.0));
         float3 veinCol = mix(cA, cB, 0.5 + 0.5 * sin(pos.z * 3.0 + t * 0.4));
-        body += veinCol * vein * (0.20 + 0.50 * pulse) * (0.25 + 0.75 * ndv);
+        body += veinCol * vein * (0.20 + 0.50 * pulse + 0.70 * bf) * (0.25 + 0.75 * ndv);
 
         col = body + float3(1.0, 0.97, 0.93) * spec + cB * spec2 + cA * spec3 + rimGlow + rimLine;
     }
+
+    col += irShock(rp, Re, 1.10, cA, cB) * (0.80 + 0.40 * pulse);
 
     float flare = exp(-abs(p.y) * 100.0) * exp(-abs(p.x) * 8.0) * 0.20;
     col += mix(cA, cB, 0.5) * flare * (0.45 + 0.55 * pulse);
@@ -1349,6 +1624,7 @@ half4 main(float2 fc) {
     col = col / (1.0 + 0.20 * col);
     float vig = 1.0 - 0.40 * smoothstep(0.30, 0.98, length(sc * float2(1.0, 0.92)));
     col *= vig;
+    col += irDither(fc) * (1.5 / 255.0);
     return half4(float4(col, 1.0));
 }
 """
@@ -1357,10 +1633,10 @@ half4 main(float2 fc) {
 
 private const val HOLO_AGSL = """
 uniform float2 uRes;
-uniform float4 uT;   // x = time, y = pulse 0..1, z = fullscreen 0..1
+uniform float4 uT;   // x = time, y = энергия баса/середины 0..1, z = fullscreen 0..1, w = beatFlash (всплеск удара)
 uniform float3 uC0;
 uniform float3 uC1;
-
+${IRADIO_AGSL_COMMON}
 float hash21(float2 p) {
     p = fract(p * float2(127.1, 311.7));
     p += dot(p, p + 34.5);
@@ -1448,6 +1724,7 @@ half4 main(float2 fc) {
     p.y += 0.030;
     float t = uT.x;
     float pulse = uT.y;
+    float bf = uT.w;
     float3 cA = uC0;
     float3 cB = uC1;
     float px = 1.0 / mn;
@@ -1540,7 +1817,7 @@ half4 main(float2 fc) {
     }
 
     // halo around the resonator before compositing the solid orb
-    col += mix(cA, cB, 0.45) * (exp(-r * 14.0) * 0.50 + exp(-r * 5.0) * 0.13) * (0.60 + 0.45 * pulse);
+    col += mix(cA, cB, 0.45) * (exp(-r * 14.0) * 0.50 + exp(-r * 5.0) * 0.13) * (0.60 + 0.45 * pulse + 0.70 * bf);
 
     // ---------- central holo resonator orb ----------
     float rOrb = r / Ro;
@@ -1558,10 +1835,11 @@ half4 main(float2 fc) {
         float core = exp(-rr * rr * 3.2);
         float3 plasma = mix(cA, cB, clamp(0.45 + 0.45 * sin(ang * 2.0 + rr * 5.0 - t * 0.7), 0.0, 1.0));
         orbCol = float3(0.02, 0.035, 0.075) * (0.4 + 0.6 * zz);
-        orbCol += plasma * (core * 0.85 + fil * (0.35 + 0.55 * zz)) * (0.70 + 0.55 * pulse);
+        orbCol += plasma * (core * 0.85 + fil * (0.35 + 0.55 * zz)) * (0.70 + 0.55 * pulse + 0.90 * bf);
         orbCol += float3(1.0, 0.96, 0.92) * smoothstep(0.86, 0.995, core) * 0.35;
-        orbCol += mix(cA, cB, 0.4 + 0.4 * sin(ang * 2.0 + t * 0.8)) * fres * (1.55 + 0.75 * pulse);
-        float2 hp = float2(p.x, p.y) / Ro - float2(-0.36, -0.42);
+        orbCol += mix(cA, cB, 0.4 + 0.4 * sin(ang * 2.0 + t * 0.8)) * fres * (1.55 + 0.75 * pulse + 1.10 * bf);
+        float3 Hk = normalize(irLight() + float3(0.0, 0.0, 1.0));
+        float2 hp = float2(p.x, p.y) / Ro - float2(Hk.x, -Hk.y) * 1.15;
         orbCol += float3(1.0, 0.97, 0.93) * exp(-dot(hp, hp) * 26.0) * 1.15;
         orbMask = clamp((Ro - r) / (px * 1.6) + 0.5, 0.0, 1.0);
     }
@@ -1575,6 +1853,8 @@ half4 main(float2 fc) {
     rings += gyroRing(rd, C, 0.78, 0.72 + 0.10 * sin(t * 0.19 + 1.0), t * 0.23 + 2.2, -t * 0.40, t, 0.0052, 3.7, cA, mix(cB, float3(1.0, 0.95, 0.90), 0.30), orbR);
     col += rings;
 
+    col += irShock(r, Ro, 3.0, cA, cB) * (0.80 + 0.40 * pulse);
+
     float flare = exp(-abs(p.y) * 105.0) * exp(-abs(p.x) * 9.0) * 0.42
                 + exp(-abs(p.x) * 120.0) * exp(-abs(p.y) * 11.0) * 0.22;
     col += mix(cA, float3(1.0, 0.96, 0.90), 0.40) * flare * (0.50 + 0.55 * pulse);
@@ -1582,6 +1862,7 @@ half4 main(float2 fc) {
     col = col / (1.0 + 0.22 * col);
     float vig = 1.0 - 0.42 * smoothstep(0.30, 0.98, length(sc * float2(1.0, 0.92)));
     col *= vig;
+    col += irDither(fc) * (1.5 / 255.0);
     return half4(float4(col, 1.0));
 }
 """
@@ -1590,26 +1871,53 @@ half4 main(float2 fc) {
 //  3D-сцена: AGSL RuntimeShader (или запасной рисунок, если GPU-шейдер недоступен)
 // =====================================================================================
 
+/** Состояние растворения между режимами (меняется только в потоке рисования). */
+private class ModeBlend {
+    var cur = -1
+    var prev = -1
+    var start = 0f
+}
+
 @Composable
 private fun IRadioScene(
     mode: Int,
     hueState: State<Float>,
     pulseState: State<Float>,
+    flashState: State<Float>,
+    waves: FloatArray,
     time: State<Float>,
     fullscreen: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val engine = remember { IRadioShaderEngine() }
+    val blend = remember { ModeBlend() }
     Canvas(
         modifier = modifier.drawWithCache {
             onDrawBehind {
                 val hue = hueNorm(hueState.value)
                 val t = time.value
                 val pulse = pulseState.value
+                val flash = flashState.value
                 val cA = Color.hsv(hue, 0.82f, 1f)
                 val cB = Color.hsv((hue + 52f) % 360f, 0.78f, 1f)
-                val drawn = engine.draw(this, mode, t, pulse, cA, cB, if (fullscreen) 1f else 0f)
-                if (!drawn) drawFallbackScene(t, pulse, cA, cB)
+                val fs = if (fullscreen) 1f else 0f
+                if (blend.cur != mode) {
+                    blend.prev = blend.cur
+                    blend.cur = mode
+                    blend.start = t
+                }
+                val drawn = IRadioShaderCache.draw(this, mode, t, pulse, flash, waves, cA, cB, fs, 1f)
+                if (!drawn) {
+                    drawFallbackScene(t, pulse, cA, cB)
+                } else if (blend.prev >= 0) {
+                    // растворение ~380 мс: прежний режим поверх нового с падающей непрозрачностью
+                    val k = ((t - blend.start) / MODE_FADE_S).coerceIn(0f, 1f)
+                    if (k < 1f) {
+                        val a = 1f - k * k * (3f - 2f * k)
+                        IRadioShaderCache.draw(this, blend.prev, t, pulse, flash, waves, cA, cB, fs, a)
+                    } else {
+                        blend.prev = -1
+                    }
+                }
             }
         }
     ) { }
@@ -1699,15 +2007,21 @@ private fun VisualizerPanel(
     mode: Int,
     hueState: State<Float>,
     pulseState: State<Float>,
+    flashState: State<Float>,
+    waves: FloatArray,
     time: State<Float>,
     station: RadioStation,
     playing: Boolean,
     buffering: Boolean,
+    bufferNote: String,
     errorText: String?,
-    onTap: () -> Unit
+    beatLive: State<Boolean>,
+    micGranted: Boolean,
+    onRequestMic: () -> Unit,
+    onTap: () -> Unit,
+    onSwipe: (Int) -> Unit
 ) {
     val shape = RoundedCornerShape(26.dp)
-    val source = remember { MutableInteractionSource() }
     val borderBrush = remember {
         Brush.linearGradient(
             listOf(
@@ -1722,13 +2036,15 @@ private fun VisualizerPanel(
             .clip(shape)
             .background(Color(0xFF050812))
             .border(1.4.dp, borderBrush, shape)
-            .clickable(interactionSource = source, indication = null, onClick = onTap)
+            .sphereGestures(onTap = onTap, onSwipe = onSwipe)
     ) {
         IRadioScene(
             modifier = Modifier.fillMaxSize(),
             mode = mode,
             hueState = hueState,
             pulseState = pulseState,
+            flashState = flashState,
+            waves = waves,
             time = time,
             fullscreen = false
         )
@@ -1744,7 +2060,14 @@ private fun VisualizerPanel(
                     )
                 )
         )
-        VisualizerBadge(mode = mode, hueState = hueState)
+        VisualizerBadge(
+            mode = mode,
+            hueState = hueState,
+            playing = playing,
+            beatLive = beatLive.value,
+            micGranted = micGranted,
+            onRequestMic = onRequestMic
+        )
         NowPlayingOverlay(
             modifier = Modifier.align(Alignment.BottomStart),
             station = station,
@@ -1752,45 +2075,61 @@ private fun VisualizerPanel(
             pulseState = pulseState,
             playing = playing,
             buffering = buffering,
-            errorText = errorText
+            errorText = errorText,
+            bufferNote = bufferNote
         )
     }
 }
 
 @Composable
-private fun BoxScope.VisualizerBadge(mode: Int, hueState: State<Float>) {
+private fun BoxScope.VisualizerBadge(
+    mode: Int,
+    hueState: State<Float>,
+    playing: Boolean,
+    beatLive: Boolean,
+    micGranted: Boolean,
+    onRequestMic: () -> Unit
+) {
     val hue = hueNorm(hueState.value)
     val chip = Color.hsv(hue, 0.82f, 1f)
-    Row(
+    Column(
         modifier = Modifier
             .align(Alignment.TopStart)
             .padding(13.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(
-            Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(chip)
-                .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape)
-        )
-        Spacer(Modifier.width(7.dp))
-        Text(
-            text = when (mode) {
-                MODE_FERRO -> "FERRO FLUID · GPU 3D"
-                MODE_HOLO -> "HOLO GYRO · PERSPECTIVE"
-                else -> "QUANTUM LENS · GPU 3D"
-            },
-            style = TextStyle(
-                color = Color.White.copy(alpha = 0.78f),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.2.sp
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(chip)
+                    .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape)
             )
-        )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = when (mode) {
+                    MODE_FERRO -> "FERRO FLUID · GPU 3D"
+                    MODE_HOLO -> "HOLO GYRO · PERSPECTIVE"
+                    else -> "QUANTUM LENS · GPU 3D"
+                },
+                style = TextStyle(
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp
+                )
+            )
+        }
+        // LIVE BEAT: реальный захват звука; NO MIC: нет RECORD_AUDIO, нажатие запрашивает право
+        if (!micGranted) {
+            BeatChip(text = "NO MIC · TAP", color = NeonAmber, onClick = onRequestMic)
+        } else if (playing && beatLive) {
+            BeatChip(text = "LIVE BEAT", color = NeonGreen, onClick = null)
+        }
     }
     Text(
-        text = "TAP · 3D",
+        text = "TAP · 3D  ·  SWIPE",
         modifier = Modifier
             .align(Alignment.TopEnd)
             .padding(13.dp),
@@ -1804,6 +2143,36 @@ private fun BoxScope.VisualizerBadge(mode: Int, hueState: State<Float>) {
 }
 
 @Composable
+private fun BeatChip(text: String, color: Color, onClick: (() -> Unit)?) {
+    val shape = RoundedCornerShape(8.dp)
+    val base = Modifier
+        .clip(shape)
+        .background(color.copy(alpha = 0.14f))
+        .border(1.dp, color.copy(alpha = 0.70f), shape)
+    val withClick = if (onClick != null) {
+        base.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onClick
+        )
+    } else base
+    Box(
+        modifier = withClick.padding(horizontal = 7.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = TextStyle(
+                color = color,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.9.sp
+            )
+        )
+    }
+}
+
+@Composable
 private fun NowPlayingOverlay(
     modifier: Modifier,
     station: RadioStation,
@@ -1811,7 +2180,8 @@ private fun NowPlayingOverlay(
     pulseState: State<Float>,
     playing: Boolean,
     buffering: Boolean,
-    errorText: String?
+    errorText: String?,
+    bufferNote: String
 ) {
     val hue = hueNorm(hueState.value)
     val accent = Color.hsv(hue, 0.82f, 1f)
@@ -1868,7 +2238,7 @@ private fun NowPlayingOverlay(
                 Text(
                     text = "  ·  " + when {
                         errorText != null -> errorText
-                        buffering -> "Буферизация…"
+                        buffering -> bufferNote
                         live -> station.genre
                         else -> "нажмите Play"
                     },

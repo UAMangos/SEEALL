@@ -472,6 +472,8 @@ fun SplashScreen(idle: Boolean = false, onFinished: () -> Unit) {
             // стартовая загрузка: неоновый 3D-вихрь вместо плазменного шара (шар остаётся для заставки ожидания)
             NeonVortexSplashLayer({ time }, Modifier.fillMaxSize())
             SplashLoadBar { time }
+            // прогрев AGSL-шейдеров IRadio (компиляция и первый кадр на GPU), пока идёт загрузка
+            IRadioShaderWarmup()
         } else if (ball != null && !ball.failed) {
             // Android 13+: шар рисует AGSL-шейдер (яркая плазма, непрозрачное стекло, мягкий пульс 3,6 с)
             PlasmaBallLayer(ball, { time }, idle, SKIP_AFTER_S, touch)
