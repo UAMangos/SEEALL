@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -25,6 +26,7 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.random.Random
 
 private const val PI_F = 3.1415927f
 
@@ -34,6 +36,16 @@ private const val REST_LAT = 18f
 
 /** Насколько сильно наклон телефона поворачивает глобус (радианы на единицу parX/parY). */
 private const val PARALLAX_K = 0.30f
+
+/** Ручное управление развёрнутым глобусом: максимум зума, зум двойного тапа, предел широты (полюса), затухание инерции, с. */
+private const val GLOBE_MAX_ZOOM = 4.5f
+private const val GLOBE_DBL_ZOOM = 2.6f
+private const val GLOBE_MAX_LAT = 85f
+private const val GLOBE_INERTIA_TAU = 0.55f
+private const val GLOBE_R2D = 57.29578f
+
+/** Число звёзд на небесной сфере (видна примерно половина). */
+private const val STAR_COUNT = 700
 
 /** Сколько крайних столбцов с каждой стороны шва ±180° заменяется градиентом между «здоровыми» соседями. */
 private const val SEAM_PX = 4
@@ -242,6 +254,48 @@ class EarthGlobe {
     /** Atmosphere strength 0..1 (halo around the disc and the bright rim); the GPS screen fades it out while zooming. */
     var atmosphere = 1f
 
+    // ---- ручное управление развёрнутым глобусом ----
+
+    /** true: развёрнутый глобус слушает жесты; false: ручные поворот и зум плавно возвращаются к виду по курсу телефона. */
+    var manualEnabled = false
+    private var offLat = 0f
+    private var offLon = 0f
+    private var velLat = 0f
+    private var velLon = 0f
+    private var dragging = false
+    private var lastDragNs = 0L
+    private var lastRad = 0f
+    private var lastHeading = 0f
+    private var zoomGoal = 1f
+
+    /** Текущий масштаб глобуса 1..4.5x (щипок и двойной тап). */
+    var userZoom = 1f
+        private set
+
+    // ---- процедурное звёздное небо ----
+    private val starDir = FloatArray(STAR_COUNT * 3)
+    private val starBri = FloatArray(STAR_COUNT)
+    private val starTint = IntArray(STAR_COUNT)
+    private val starPhase = FloatArray(STAR_COUNT)
+    private val starColors = arrayOf(Color(0xFFFFFFFF), Color(0xFFB4CCFF), Color(0xFFFFE6B8), Color(0xFFFFB9A0))
+
+    init {
+        val rnd = Random(20260)
+        for (i in 0 until STAR_COUNT) {
+            val z = rnd.nextFloat() * 2f - 1f
+            val a = rnd.nextFloat() * 2f * PI_F
+            val s = kotlin.math.sqrt(1f - z * z)
+            starDir[i * 3] = s * cos(a)
+            starDir[i * 3 + 1] = s * sin(a)
+            starDir[i * 3 + 2] = z
+            val r = rnd.nextFloat()
+            starBri[i] = 0.25f + 0.75f * r * r * r
+            val t = rnd.nextFloat()
+            starTint[i] = if (t < 0.55f) 0 else if (t < 0.78f) 1 else if (t < 0.92f) 2 else 3
+            starPhase[i] = rnd.nextFloat() * 2f * PI_F
+        }
+    }
+
     // ---- Солнце в системе Земли ----
     private var sunX = 1f
     private var sunY = 0f
@@ -339,7 +393,7 @@ class EarthGlobe {
     /** Шар с атмосферой. [rad] — радиус шара, px; [headingDeg] — курс, чтобы север глобуса смотрел на север. */
     fun drawGlobe(
         ds: DrawScope, cx: Float, cy: Float, rad: Float,
-        headingDeg: Float, parX: Float, parY: Float, alpha: Float, u: Float
+        headingDeg: Float, parX: Float, parY: Float, alpha: Float, u: Float, starAlpha: Float = 0f
     ) {
         if (rad < 3f) return
         val now = System.nanoTime()
@@ -348,8 +402,23 @@ class EarthGlobe {
         time += dt
         if (time > 100_000f) time -= 100_000f
         stepView()
+        stepManual(dt)
+        lastHeading = headingDeg
         stepBasis(headingDeg, parX, parY)
         pinFade += ((if (hasTarget) 1f else 0f) - pinFade) * (1f - exp(-dt / 0.5f))
+
+        // ручной зум увеличивает шар вокруг его центра; со звёздами или зумом всё рисуется строго внутри Canvas
+        val rz = rad * userZoom
+        lastRad = rz
+        if (starAlpha > 0.01f || userZoom > 1.001f) {
+            ds.clipRect(0f, 0f, ds.size.width, ds.size.height) { renderGlobe(ds, cx, cy, rz, alpha, u, starAlpha) }
+        } else {
+            renderGlobe(ds, cx, cy, rz, alpha, u, 0f)
+        }
+    }
+
+    private fun renderGlobe(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float, u: Float, starAlpha: Float) {
+        if (starAlpha > 0.01f) drawStars(ds, cx, cy, starAlpha, u)
 
         val sh = shader
         val br = brush
@@ -372,6 +441,14 @@ class EarthGlobe {
 
     /** Моя точка: пульсирует на глобусе, виден только когда она обращена к зрителю. Рисовать после стрелки. */
     fun drawPin(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float, u: Float) {
+        if (userZoom > 1.001f) {
+            ds.clipRect(0f, 0f, ds.size.width, ds.size.height) { pinBody(ds, cx, cy, rad * userZoom, alpha, u) }
+        } else {
+            pinBody(ds, cx, cy, rad, alpha, u)
+        }
+    }
+
+    private fun pinBody(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float, u: Float) {
         if (rad < 3f || pinFade < 0.01f) return
         val nx = pinEx * basis[0] + pinEy * basis[1] + pinEz * basis[2]
         val ny = pinEx * basis[3] + pinEy * basis[4] + pinEz * basis[5]
@@ -392,6 +469,120 @@ class EarthGlobe {
         ds.drawCircle(Color.White.copy(alpha = 0.95f * vis), 1.9f * u, p)
     }
 
+    /** Начало жеста: прежняя инерция гасится. */
+    fun beginDrag() {
+        dragging = true
+        velLat = 0f
+        velLon = 0f
+        lastDragNs = 0L
+    }
+
+    /** Конец жеста: если палец двигался прямо перед отпусканием, глобус доезжает по инерции. */
+    fun endDrag() {
+        dragging = false
+        val stale = lastDragNs == 0L || System.nanoTime() - lastDragNs > 90_000_000L
+        if (stale) {
+            velLat = 0f
+            velLon = 0f
+        }
+    }
+
+    /** Сдвиг пальцем на (dxPx, dyPx): поверхность идёт за пальцем, экранный сдвиг переводится в север/восток с учётом курса. */
+    fun dragBy(dxPx: Float, dyPx: Float) {
+        if (!manualEnabled || lastRad < 8f) return
+        val k = 1f / lastRad
+        val rho = -lastHeading * DEG2RAD
+        val sr = sin(rho)
+        val cr = cos(rho)
+        val vx = -dxPx * k
+        val vy = -dyPx * k
+        val dN = vx * sr - vy * cr
+        val dE = vx * cr + vy * sr
+        val cLat = (viewLat + offLat).coerceIn(-GLOBE_MAX_LAT, GLOBE_MAX_LAT)
+        val cosLat = cos(cLat * DEG2RAD).coerceAtLeast(0.2f)
+        val dLat = dN * GLOBE_R2D
+        val dLon = dE / cosLat * GLOBE_R2D
+        applyOffset(dLat, dLon)
+        val now = System.nanoTime()
+        if (lastDragNs != 0L) {
+            val dtd = ((now - lastDragNs) / 1_000_000_000f).coerceIn(0.004f, 0.1f)
+            velLat = mixF(velLat, dLat / dtd, 0.5f).coerceIn(-400f, 400f)
+            velLon = mixF(velLon, dLon / dtd, 0.5f).coerceIn(-400f, 400f)
+        }
+        lastDragNs = now
+    }
+
+    /** Щипок: [factor] > 1 приближает. Масштаб ограничен 1..4.5x. */
+    fun zoomBy(factor: Float) {
+        if (!manualEnabled || !factor.isFinite() || factor <= 0f) return
+        userZoom = (userZoom * factor).coerceIn(1f, GLOBE_MAX_ZOOM)
+        zoomGoal = userZoom
+    }
+
+    /** Двойной тап: плавно приблизить или, если уже приближено, сбросить масштаб. */
+    fun toggleZoom() {
+        if (!manualEnabled) return
+        zoomGoal = if (zoomGoal > 1.5f) 1f else GLOBE_DBL_ZOOM
+    }
+
+    private fun applyOffset(dLat: Float, dLon: Float) {
+        offLat = (offLat + dLat).coerceIn(-GLOBE_MAX_LAT - viewLat, GLOBE_MAX_LAT - viewLat)
+        offLon = wrapLon(offLon + dLon)
+    }
+
+    private fun stepManual(dt: Float) {
+        if (manualEnabled) {
+            if (!dragging && (velLat != 0f || velLon != 0f)) {
+                applyOffset(velLat * dt, velLon * dt)
+                val d = exp(-dt / GLOBE_INERTIA_TAU)
+                velLat *= d
+                velLon *= d
+                if (abs(velLat) < 0.5f && abs(velLon) < 0.5f) {
+                    velLat = 0f
+                    velLon = 0f
+                }
+            }
+            userZoom += (zoomGoal - userZoom) * (1f - exp(-dt / 0.14f))
+        } else {
+            // глобус свёрнут: ручной поворот и зум плавно возвращаются к ориентации по курсу телефона
+            val k = 1f - exp(-dt / 0.22f)
+            offLat -= offLat * k
+            offLon -= offLon * k
+            if (abs(offLat) < 0.01f) offLat = 0f
+            if (abs(offLon) < 0.01f) offLon = 0f
+            velLat = 0f
+            velLon = 0f
+            dragging = false
+            zoomGoal = 1f
+            userZoom += (1f - userZoom) * k
+            if (abs(userZoom - 1f) < 0.002f) userZoom = 1f
+        }
+    }
+
+    /** Звёзды на бесконечно далёкой сфере: вращаются тем же базисом, что и глобус; видна передняя полусфера, горизонт за краями Canvas. */
+    private fun drawStars(ds: DrawScope, cx: Float, cy: Float, alpha: Float, u: Float) {
+        val w = ds.size.width
+        val h = ds.size.height
+        val s = hypot(maxOf(cx, w - cx), maxOf(cy, h - cy)) * 1.02f
+        for (i in 0 until STAR_COUNT) {
+            val dx = starDir[i * 3]
+            val dy = starDir[i * 3 + 1]
+            val dz = starDir[i * 3 + 2]
+            val sz = dx * basis[6] + dy * basis[7] + dz * basis[8]
+            if (sz <= 0.02f) continue
+            val px = cx + (dx * basis[0] + dy * basis[1] + dz * basis[2]) * s
+            val py = cy + (dx * basis[3] + dy * basis[4] + dz * basis[5]) * s
+            if (px < -4f || px > w + 4f || py < -4f || py > h + 4f) continue
+            val bri = starBri[i]
+            val tw = 0.82f + 0.18f * sin(time * (0.8f + 1.7f * bri) + starPhase[i])
+            val b = (bri * tw * alpha).coerceIn(0f, 1f)
+            val col = starColors[starTint[i]]
+            val r = (0.5f + 1.3f * bri) * u
+            if (bri > 0.7f) ds.drawCircle(col.copy(alpha = 0.16f * b), r * 3.2f, Offset(px, py))
+            ds.drawCircle(col.copy(alpha = b), r, Offset(px, py))
+        }
+    }
+
     private fun ensureStrokes(u: Float) {
         if (strokeU == u) return
         strokeU = u
@@ -406,7 +597,7 @@ class EarthGlobe {
             viewLat += (tLat - viewLat) * k
             viewLon = wrapLon(viewLon + angleDiff(tLon, viewLon) * k)
         } else {
-            viewLon = wrapLon(viewLon + SPIN_DPS * dt)
+            if (!manualEnabled) viewLon = wrapLon(viewLon + SPIN_DPS * dt)
             viewLat += (REST_LAT - viewLat) * (1f - exp(-dt / 0.8f))
         }
     }
@@ -424,8 +615,8 @@ class EarthGlobe {
      * Наклон телефона слегка поворачивает шар (параллакс).
      */
     private fun stepBasis(headingDeg: Float, parX: Float, parY: Float) {
-        val la = viewLat * DEG2RAD
-        val lo = viewLon * DEG2RAD
+        val la = (viewLat + offLat).coerceIn(-GLOBE_MAX_LAT, GLOBE_MAX_LAT) * DEG2RAD
+        val lo = (viewLon + offLon) * DEG2RAD
         val sLa = sin(la)
         val cLa = cos(la)
         val sLo = sin(lo)

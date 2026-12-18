@@ -18,7 +18,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -201,6 +208,8 @@ fun CompassScreen(
         expandAnim.animateTo(if (expandedEarth) 1f else 0f, tween(520, easing = FastOutSlowInEasing))
     }
     BackHandler(enabled = expandedEarth) { expandedEarth = false }
+    // жесты глобуса работают только в развёрнутом режиме; при сворачивании ручной поворот и зум плавно возвращаются к курсу
+    LaunchedEffect(expandedEarth, gfx) { gfx.earth.manualEnabled = expandedEarth }
 
     LaunchedEffect(Unit) {
         val saved = CompassMode.fromId(SettingsRepository.compassMode(context).first())
@@ -342,7 +351,11 @@ fun CompassScreen(
                     color = Cyan,
                     onClick = {
                         AudioEngine.click()
-                        onBack()
+                        if (expandedEarth) {
+                            expandedEarth = false
+                        } else {
+                            onBack()
+                        }
                     }
                 )
                 Text(
@@ -369,11 +382,22 @@ fun CompassScreen(
                     }
                     .fillMaxSize()
                     // тап по области 3D-Земли переключает зум; в других режимах и во время кроссфейда не работает
-                    .pointerInput(selected) {
-                        if (selected != CompassMode.ARROW) return@pointerInput
+                    .pointerInput(selected, expandedEarth) {
+                        // развёрнутый глобус: вращение пальцем с инерцией, щипок, двойной тап; одиночный тап его не сворачивает
+                        if (selected != CompassMode.ARROW || !expandedEarth) return@pointerInput
+                        detectGlobeGestures(
+                            onStart = { gfx.earth.beginDrag() },
+                            onDrag = { d -> gfx.earth.dragBy(d.x, d.y) },
+                            onZoom = { z -> gfx.earth.zoomBy(z) },
+                            onEnd = { gfx.earth.endDrag() },
+                            onDoubleTap = { gfx.earth.toggleZoom() }
+                        )
+                    }
+                    .pointerInput(selected, expandedEarth) {
+                        if (selected != CompassMode.ARROW || expandedEarth) return@pointerInput
                         detectTapGestures { p ->
                             if (blend.value >= 1f && hitEarth(gfx, size.width.toFloat(), size.height.toFloat(), p.x, p.y)) {
-                                expandedEarth = !expandedEarth
+                                expandedEarth = true
                             }
                         }
                     }
@@ -574,6 +598,65 @@ private fun hitEarth(g: Gfx, w: Float, h: Float, x: Float, y: Float): Boolean {
     val dy = y - dialCenterY(g, w, h)
     val lim = gr * 1.08f
     return dx * dx + dy * dy <= lim * lim
+}
+
+/**
+ * Жесты развёрнутого глобуса: перетаскивание одним пальцем, щипок двумя, двойной тап.
+ * Одиночный тап ничего не делает: из глобуса выходят только кнопкой «Назад» или системным жестом.
+ */
+private suspend fun PointerInputScope.detectGlobeGestures(
+    onStart: () -> Unit,
+    onDrag: (Offset) -> Unit,
+    onZoom: (Float) -> Unit,
+    onEnd: () -> Unit,
+    onDoubleTap: () -> Unit
+) {
+    val slop = viewConfiguration.touchSlop
+    val tapTimeout = viewConfiguration.longPressTimeoutMillis
+    val dblTimeout = viewConfiguration.doubleTapTimeoutMillis
+    val dblDist = 48f * density
+    var lastTapUp = 0L
+    var lastTapPos = Offset.Zero
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        onStart()
+        var zoomAcc = 1f
+        var panAcc = Offset.Zero
+        var pastSlop = false
+        var multi = false
+        var lastUp = down.uptimeMillis
+        do {
+            val event = awaitPointerEvent()
+            lastUp = event.changes.maxOf { it.uptimeMillis }
+            if (event.changes.size > 1) multi = true
+            val canceled = event.changes.any { it.isConsumed }
+            if (!canceled) {
+                val zoomChange = event.calculateZoom()
+                val panChange = event.calculatePan()
+                if (!pastSlop) {
+                    zoomAcc *= zoomChange
+                    panAcc += panChange
+                    val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                    if (abs(1f - zoomAcc) * centroidSize > slop || panAcc.getDistance() > slop) pastSlop = true
+                }
+                if (pastSlop) {
+                    if (panChange != Offset.Zero) onDrag(panChange)
+                    if (zoomChange != 1f) onZoom(zoomChange)
+                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                }
+            }
+        } while (!canceled && event.changes.any { it.pressed })
+        onEnd()
+        if (!pastSlop && !multi && lastUp - down.uptimeMillis <= tapTimeout) {
+            if (down.uptimeMillis - lastTapUp <= dblTimeout && (down.position - lastTapPos).getDistance() <= dblDist) {
+                lastTapUp = 0L
+                onDoubleTap()
+            } else {
+                lastTapUp = lastUp
+                lastTapPos = down.position
+            }
+        }
+    }
 }
 
 /** Число сегментов шлейфа стрелки. */
@@ -1152,7 +1235,7 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     val gk = ((e.intro01 - 0.15f) / 0.6f).coerceIn(0f, 1f)
     val gr = r * mix(GLOBE_R, GLOBE_R_EXP, ex) * easeOutBack(gk)
     if (gk > 0f) {
-        g.earth.drawGlobe(this, cx, cy, gr, e.arrowDeg, e.parX, e.parY, a * gk, u)
+        g.earth.drawGlobe(this, cx, cy, gr, e.arrowDeg, e.parX, e.parY, a * gk, u, ex * a * gk)
     }
     // на 1-м экране (циферблат) рисуем метки сторон света, при зуме Земли убираем торчащие палки по краям
     if (dialA > 0.004f) drawCardinalMarks(g, e, cx, cy, r, dialA)
