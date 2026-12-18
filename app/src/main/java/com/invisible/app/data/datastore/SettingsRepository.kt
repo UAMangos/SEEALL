@@ -44,6 +44,20 @@ object SettingsRepository {
         }
     }
 
+    private val COMPASS_NORTH_TONE = stringPreferencesKey("compass_north_tone")
+
+    /** Тембр сигнала захвата Севера (N): по умолчанию "pulse". */
+    fun compassNorthTone(context: Context): Flow<String> =
+        context.applicationContext.invisibleDataStore.data
+            .map { prefs -> prefs[COMPASS_NORTH_TONE] ?: "pulse" }
+            .catch { emit("pulse") }
+
+    suspend fun setCompassNorthTone(context: Context, toneId: String) {
+        context.applicationContext.invisibleDataStore.edit { prefs ->
+            prefs[COMPASS_NORTH_TONE] = toneId
+        }
+    }
+
     /** Включена ли заставка [id]. Пока пользователь ничего не менял, действует значение по умолчанию. */
     fun isScreensaverEnabled(context: Context, id: String): Flow<Boolean> {
         val key = booleanPreferencesKey("saver_$id")
