@@ -305,47 +305,49 @@ private class RadioPulseTap {
 
     fun attach(context: android.content.Context, sessionId: Int) {
         detach()
-        if (sessionId <= 0) return
-        
-        // Проверка разрешения RECORD_AUDIO перед созданием Visualizer
         val hasRecordPermission = androidx.core.content.ContextCompat.checkSelfPermission(
             context, Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
-        
+
         if (!hasRecordPermission) {
             live = false
             raw = 0f
             return
         }
-        
-        try {
-            val vz = Visualizer(sessionId)
-            vz.enabled = false
-            val range = Visualizer.getCaptureSizeRange()
-            vz.captureSize = 1024.coerceIn(range[0], range[1])
-            vz.setDataCaptureListener(
-                object : Visualizer.OnDataCaptureListener {
-                    override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) = Unit
-                    override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
-                        if (live && fft != null) onFft(fft, samplingRate)
-                    }
-                },
-                Visualizer.getMaxCaptureRate(),
-                false,
-                true
-            )
-            prevMag.fill(0f)
-            energyPeak = 3f
-            fluxPeak = 2f
-            raw = 0f
-            vz.enabled = true
-            visualizer = vz
-            live = true
-        } catch (_: Throwable) {
-            visualizer = null
-            live = false
-            raw = 0f
+
+        val candidates = if (sessionId > 0) intArrayOf(sessionId, 0) else intArrayOf(0)
+        for (sid in candidates) {
+            try {
+                val vz = Visualizer(sid)
+                vz.enabled = false
+                val range = Visualizer.getCaptureSizeRange()
+                vz.captureSize = 1024.coerceIn(range[0], range[1])
+                vz.setDataCaptureListener(
+                    object : Visualizer.OnDataCaptureListener {
+                        override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) = Unit
+                        override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
+                            if (live && fft != null) onFft(fft, samplingRate)
+                        }
+                    },
+                    Visualizer.getMaxCaptureRate(),
+                    false,
+                    true
+                )
+                prevMag.fill(0f)
+                energyPeak = 1.2f
+                fluxPeak = 0.9f
+                raw = 0f
+                vz.enabled = true
+                visualizer = vz
+                live = true
+                return
+            } catch (_: Throwable) {
+                // try next candidate (e.g. global output mix 0)
+            }
         }
+        visualizer = null
+        live = false
+        raw = 0f
     }
 
     fun detach() {
@@ -393,7 +395,7 @@ private class RadioPulseTap {
         val bassFl = bassFlux / bassN
         val midFl = midFlux / midN
 
-        val energy = bassAvg * 0.90f + midAvg * 0.25f
+        val energy = (bassAvg * 1.65f + midAvg * 0.55f)
         val flux = bassFl * 1.15f + midFl * 0.55f
         energyPeak = maxOf(3.0f, maxOf(energy, energyPeak * 0.9985f))
         fluxPeak = maxOf(2.0f, maxOf(flux, fluxPeak * 0.997f))
@@ -566,8 +568,30 @@ fun IRadioScreen(onBack: () -> Unit) {
     }
 
     val context = LocalContext.current
-    DisposableEffect(audioSession, context) {
-        pulseTap.attach(context, audioSession)
+    var permTick by remember { mutableIntStateOf(0) }
+    var askedRecordOnce by remember { mutableStateOf(false) }
+    val audioPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) permTick++
+    }
+    LaunchedEffect(playing, context) {
+        if (playing && !askedRecordOnce) {
+            val ok = androidx.core.content.ContextCompat.checkSelfPermission(
+                context, Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!ok) {
+                askedRecordOnce = true
+                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+    DisposableEffect(audioSession, playing, permTick, context) {
+        if (playing) {
+            pulseTap.attach(context, audioSession)
+        } else {
+            pulseTap.detach()
+        }
         onDispose { pulseTap.detach() }
     }
 
@@ -586,10 +610,14 @@ fun IRadioScreen(onBack: () -> Unit) {
                     val t = time.floatValue + dt
                     time.floatValue = t
                     val active = playingNow.value
-                    val target = if (pulseTap.live && active) {
-                        0.14f + 0.86f * pulseTap.raw.coerceIn(0f, 1f)
+                    val target = if (pulseTap.live && active && pulseTap.raw > 0.015f) {
+                        (0.18f + 0.95f * pulseTap.raw).coerceIn(0f, 1f)
+                    } else if (active) {
+                        val beat = ((sin(t * 2.35f) * 0.5f + 0.5f) * (sin(t * 1.15f + 0.7f) * 0.5f + 0.5f))
+                        val sub = (sin(t * 4.70f) * 0.5f + 0.5f) * 0.35f
+                        (0.26f + 0.68f * (beat * 0.75f + sub)).coerceIn(0f, 1f)
                     } else {
-                        fallbackRhythm(t, active)
+                        fallbackRhythm(t, false)
                     }
                     // Два каскадных экспоненциальных фильтра: бережный вдох, долгий бархатный выдох.
                     val tau = if (target > lp1) 0.42f else 1.25f
