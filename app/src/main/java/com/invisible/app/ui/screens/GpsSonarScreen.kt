@@ -335,12 +335,14 @@ private fun GpsContent() {
         }
     }
 
-    // Проверка сырой спутниковой точки LocationManager.GPS_PROVIDER на подмену (РЭБ «Lima»).
-    // Жёсткой отсечки по свежести (90 с) нет: проверяются точки до 30 минут, включая getLastKnownLocation,
-    // чтобы плашка гарантированно загоралась при спуфинге. Координаты карточки эта проверка не трогает.
+    // Фиксируем момент открытия экрана: любые старые кэшированные точки (до открытия) игнорируются
+    val screenStartNanos = remember { android.os.SystemClock.elapsedRealtimeNanos() }
+
+    // Проверка только свежей живой спутниковой точки LocationManager.GPS_PROVIDER на подмену (без getLastKnownLocation)
     fun inspectRawPoint(loc: Location) {
+        if (loc.elapsedRealtimeNanos < screenStartNanos) return
         val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
-        if (ageMs > RAW_SPOOF_MAX_AGE_MS) return
+        if (ageMs > 15_000L) return
         val verdict = spoofGuard.checkRaw(loc, lastNetworkFix(lm))
         if (verdict != GpsSpoofGuard.OK) {
             spoofLevel = verdict
@@ -351,9 +353,7 @@ private fun GpsContent() {
         }
     }
 
-    // Параллельная подписка на сырой спутниковый провайдер LocationManager.GPS_PROVIDER: он первым показывает подмену
-    // РЭБ «Lima», даже когда Fused/Network отдают настоящие координаты. Координаты карточки он не меняет — только плашка.
-    // Ключ providerOn: если геолокацию выключили и включили, подписка на сырой GPS_PROVIDER создаётся заново.
+    // Подписка только на живые обновления сырого GPS_PROVIDER без чтения старого кэша
     DisposableEffect(providerOn) {
         val rawListener = object : LocationListenerCompat {
             override fun onLocationChanged(loc: Location) = inspectRawPoint(loc)
@@ -361,8 +361,6 @@ private fun GpsContent() {
         try {
             if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) {
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, rawListener, Looper.getMainLooper())
-                // последняя спутниковая точка (до 30 минут) проверяется сразу, не дожидаясь следующего обновления
-                lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { inspectRawPoint(it) }
             }
         } catch (_: Exception) {
         }
@@ -374,34 +372,29 @@ private fun GpsContent() {
         }
     }
 
-    // плашка подмены гаснет сама, если подменных спутниковых точек не было 20 секунд (например, спутников нет);
-    // пока подменная точка лежит в getLastKnownLocation (до 30 минут), её перепроверка каждые 2 с держит плашку
+    // Плашка подмены гаснет сама, если новых подменных спутниковых точек не поступало 15 секунд
     LaunchedEffect(Unit) {
         while (true) {
             delay(2000)
-            try {
-                if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) {
-                    lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { inspectRawPoint(it) }
-                }
-            } catch (_: Exception) {
-            }
-            if (spoofLevel != 0 && android.os.SystemClock.elapsedRealtime() - spoofSeenMs[0] > 20_000L) spoofLevel = 0
+            if (spoofLevel != 0 && android.os.SystemClock.elapsedRealtime() - spoofSeenMs[0] > 15_000L) spoofLevel = 0
         }
     }
 
-    // Подписка на обновления координат — только после нажатия кнопки
+    // Подписка на живые обновления координат — строго без истории и старого кэша
     DisposableEffect(attempt) {
         if (attempt == 0) return@DisposableEffect onDispose { }
+        val attemptStartNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        location = null
+        spoofLevel = 0
         val accept: (Location) -> Unit = { loc ->
             val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
-            // устаревшая «последняя известная» позиция (минуты и часы назад) не показывается как ваши координаты
-            if (ageMs <= 90_000L) {
+            // принимаем только свежие точки, полученные после запуска текущего поиска
+            if (loc.elapsedRealtimeNanos >= attemptStartNanos && ageMs <= 15_000L) {
                 val rawGps = loc.provider == LocationManager.GPS_PROVIDER
                 val rawVerdict = if (rawGps) spoofGuard.checkRaw(loc, lastNetworkFix(lm)) else GpsSpoofGuard.OK
                 val verdict = if (rawVerdict != GpsSpoofGuard.OK) rawVerdict else spoofGuard.check(loc)
                 if (verdict != GpsSpoofGuard.OK) {
-                    // Подмена зафиксирована: поднимаем плашку РЭБ, но реально пришедшие подменные координаты
-                    // (например, Лима) показываем на карте и в карточке; в GpsFixStore («Погода») их не пишем.
+                    // Подмена зафиксирована: поднимаем плашку РЭБ и показываем текущую точку подмены на карте
                     spoofLevel = verdict
                     spoofSeenMs[0] = android.os.SystemClock.elapsedRealtime()
                     if (rawGps || location == null) {
@@ -446,7 +439,6 @@ private fun GpsContent() {
                 .setMinUpdateIntervalMillis(500L)
                 .build()
             fused?.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
-            fused?.lastLocation?.addOnSuccessListener { l -> if (l != null && location == null) accept(l) }
         } catch (_: Throwable) {
         }
         try {
@@ -455,10 +447,6 @@ private fun GpsContent() {
                 if (providers.contains(p)) {
                     lm.requestLocationUpdates(p, 1000L, 0f, listener, Looper.getMainLooper())
                 }
-            }
-            if (location == null) {
-                (lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                    ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER))?.let(accept)
             }
         } catch (_: Exception) {
         }
