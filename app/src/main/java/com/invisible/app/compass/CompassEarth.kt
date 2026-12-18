@@ -38,9 +38,15 @@ private const val REST_LAT = 18f
 private const val PARALLAX_K = 0.30f
 
 /** Ручное управление развёрнутым глобусом: максимум зума, зум двойного тапа, предел широты (полюса), затухание инерции, с. */
-private const val GLOBE_MAX_ZOOM = 12f
+/** Предел зума в Mercator-уровнях: z = log2(2 pi R cos(lat) / 256); тайлы MAX_Z = 18 плюс дозум x1.4 (2^0.5) дают z = 18.5. */
+private const val GLOBE_MAX_Z = 18.5f
+
+/** Временный потолок зума, пока нет спутникового оверлея (этап 2): шейдерная карта выше не имеет смысла. */
+private const val GLOBE_SHADER_ONLY_MAX_ZOOM = 400f
 private const val GLOBE_DBL_ZOOM = 2.6f
-private const val GLOBE_MAX_LAT = 85f
+private const val GLOBE_MAX_LAT = 85.05
+private const val D2R_D = 0.017453292519943295
+private const val R2D_D = 57.29577951308232
 private const val GLOBE_INERTIA_TAU = 0.55f
 private const val GLOBE_R2D = 57.29578f
 
@@ -239,11 +245,11 @@ class EarthGlobe {
     private var broken = false
 
     // ---- ориентация и время ----
-    private var viewLat = REST_LAT
-    private var viewLon = 0f
+    private var viewLat = REST_LAT.toDouble()
+    private var viewLon = 0.0
     private var hasTarget = false
-    private var tLat = 0f
-    private var tLon = 0f
+    private var tLat = 0.0
+    private var tLon = 0.0
     private var pinEx = 0f
     private var pinEy = 0f
     private var pinEz = 1f
@@ -259,13 +265,25 @@ class EarthGlobe {
 
     /** true: развёрнутый глобус слушает жесты; false: ручные поворот и зум плавно возвращаются к виду по курсу телефона. */
     var manualEnabled = false
-    private var offLat = 0f
-    private var offLon = 0f
+    private var offLat = 0.0
+    private var offLon = 0.0
     private var velLat = 0f
     private var velLon = 0f
     private var dragging = false
     private var lastDragNs = 0L
     private var lastRad = 0f
+
+    /** Радиус шара при зуме 1x (px), последний кадр. */
+    private var baseRad = 0f
+
+    /** Центр вида в Double, градусы: широта в пределах Web Mercator, долгота в -180..180 (для оверлея тайлов и пина). */
+    val centerLat: Double get() = (viewLat + offLat).coerceIn(-GLOBE_MAX_LAT, GLOBE_MAX_LAT)
+    val centerLon: Double get() = wrapLonD(viewLon + offLon)
+
+    /** Mercator-уровень текущего радиуса шара на широте центра: z = log2(2 pi R cos(lat) / 256). */
+    val mercatorZ: Float
+        get() = if (lastRad < 1f) 0f else
+            (Math.log(2.0 * Math.PI * lastRad * cos(centerLat * D2R_D).coerceAtLeast(0.1) / 256.0) / Math.log(2.0)).toFloat()
     private var lastHeading = 0f
     private var zoomGoal = 1f
     private var frozenHeading = 0f
@@ -278,7 +296,7 @@ class EarthGlobe {
     /** Эффективный курс глобуса: по нему стоит север глобуса на экране (в ручном режиме это замороженный курс). */
     val effectiveHeading: Float get() = lastHeading
 
-    /** Текущий масштаб глобуса 1..12x (щипок и двойной тап). */
+    /** Текущий масштаб глобуса от 1x до потолка [maxZoom] (щипок и двойной тап). */
     var userZoom = 1f
         private set
 
@@ -340,8 +358,8 @@ class EarthGlobe {
         // NaN и бесконечность пропускаем: остаётся предыдущий вид
         if (!latDeg.isFinite() || !lonDeg.isFinite()) return
         externalView = true
-        viewLat = latDeg.coerceIn(-89.9f, 89.9f)
-        viewLon = wrapLon(lonDeg)
+        viewLat = latDeg.toDouble().coerceIn(-89.9, 89.9)
+        viewLon = wrapLonD(lonDeg.toDouble())
     }
 
     /** Проверенная точка пользователя; null — координат нет, Земля вращается сама. */
@@ -350,10 +368,10 @@ class EarthGlobe {
             hasTarget = false
             return
         }
-        tLat = lat.coerceIn(-89.0, 89.0).toFloat()
-        tLon = lon.toFloat()
-        val la = tLat * DEG2RAD
-        val lo = tLon * DEG2RAD
+        tLat = lat.coerceIn(-89.0, 89.0)
+        tLon = wrapLonD(lon)
+        val la = (tLat * D2R_D).toFloat()
+        val lo = (tLon * D2R_D).toFloat()
         pinEx = cos(la) * cos(lo)
         pinEy = cos(la) * sin(lo)
         pinEz = sin(la)
@@ -421,6 +439,7 @@ class EarthGlobe {
         // ручной зум увеличивает шар вокруг его центра; со звёздами или зумом всё рисуется строго внутри Canvas
         val rz = rad * userZoom
         lastRad = rz
+        baseRad = rad
         if (starAlpha > 0.01f || userZoom > 1.001f) {
             ds.clipRect(0f, 0f, ds.size.width, ds.size.height) { renderGlobe(ds, cx, cy, rz, alpha, u, starAlpha) }
         } else {
@@ -490,6 +509,16 @@ class EarthGlobe {
         zoomGoal = 1f
     }
 
+    /** Потолок зума: Mercator-уровень [GLOBE_MAX_Z] на широте центра вида (R = 256 * 2^z / (2 pi cos lat)), но не выше временного потолка шейдерной карты. */
+    private fun maxZoom(): Float {
+        val br = if (baseRad > 8f) baseRad else 400f
+        val cl = cos(centerLat * D2R_D).coerceAtLeast(0.1)
+        val rMax = 256.0 * Math.pow(2.0, GLOBE_MAX_Z.toDouble()) / (2.0 * Math.PI * cl)
+        return (rMax / br).toFloat().coerceIn(1f, GLOBE_SHADER_ONLY_MAX_ZOOM)
+    }
+
+    private fun lnF(x: Float): Float = kotlin.math.ln(x)
+
     /** Множитель шейдерных облаков: 1 до зума 2.5x, плавно до 0 к зуму 6x. */
     private fun cloudFade(): Float {
         val t = ((userZoom - 2.5f) / 3.5f).coerceIn(0f, 1f)
@@ -526,33 +555,33 @@ class EarthGlobe {
         val vy = -dyPx * k
         val dN = vx * sr - vy * cr
         val dE = vx * cr + vy * sr
-        val cLat = (viewLat + offLat).coerceIn(-GLOBE_MAX_LAT, GLOBE_MAX_LAT)
-        val cosLat = cos(cLat * DEG2RAD).coerceAtLeast(0.2f)
-        val dLat = dN * GLOBE_R2D
-        val dLon = dE / cosLat * GLOBE_R2D
+        val cLat = centerLat
+        val cosLat = cos(cLat * D2R_D).coerceAtLeast(0.2)
+        val dLat = dN.toDouble() * R2D_D
+        val dLon = dE / cosLat * R2D_D
         applyOffset(dLat, dLon)
         val now = System.nanoTime()
         if (lastDragNs != 0L) {
             val dtd = ((now - lastDragNs) / 1_000_000_000f).coerceIn(0.004f, 0.1f)
-            velLat = mixF(velLat, dLat / dtd, 0.5f).coerceIn(-400f, 400f)
-            velLon = mixF(velLon, dLon / dtd, 0.5f).coerceIn(-400f, 400f)
+            velLat = mixF(velLat, (dLat / dtd).toFloat(), 0.5f).coerceIn(-400f, 400f)
+            velLon = mixF(velLon, (dLon / dtd).toFloat(), 0.5f).coerceIn(-400f, 400f)
         }
         lastDragNs = now
     }
 
-    /** Щипок: [factor] > 1 приближает. Масштаб ограничен 1..12x. */
+    /** Щипок: [factor] > 1 приближает. Масштаб ограничен от 1x до потолка [maxZoom]. */
     fun zoomBy(factor: Float) {
         if (!manualEnabled || !factor.isFinite() || factor <= 0f) return
         recentering = false
-        userZoom = (userZoom * factor).coerceIn(1f, GLOBE_MAX_ZOOM)
+        userZoom = (userZoom * factor).coerceIn(1f, maxZoom())
         zoomGoal = userZoom
     }
 
-    /** Двойной тап: плавно приблизить или, если уже приближено, сбросить масштаб. */
+    /** Двойной тап: из общего вида приближает до 2.6x, дальше каждый тап даёт +1 уровень (x2) до потолка. Назад: кнопка «К моей точке» или «Назад». */
     fun toggleZoom() {
         if (!manualEnabled) return
         recentering = false
-        zoomGoal = if (zoomGoal > 1.5f) 1f else GLOBE_DBL_ZOOM
+        zoomGoal = if (zoomGoal < 1.5f) GLOBE_DBL_ZOOM else (zoomGoal * 2f).coerceAtMost(maxZoom())
     }
 
     /** Поворот двумя пальцами: [deg] по часовой стрелке. Гироскоп и курс телефона в развёрнутом режиме глобус не поворачивают. */
@@ -562,9 +591,9 @@ class EarthGlobe {
         frozenHeading = wrapLon(frozenHeading - deg)
     }
 
-    private fun applyOffset(dLat: Float, dLon: Float) {
+    private fun applyOffset(dLat: Double, dLon: Double) {
         offLat = (offLat + dLat).coerceIn(-GLOBE_MAX_LAT - viewLat, GLOBE_MAX_LAT - viewLat)
-        offLon = wrapLon(offLon + dLon)
+        offLon = wrapLonD(offLon + dLon)
     }
 
     private fun stepManual(dt: Float, headingDeg: Float) {
@@ -574,16 +603,20 @@ class EarthGlobe {
         lockK += ((if (manualEnabled) 1f else 0f) - lockK) * (1f - exp(-dt / 0.25f))
         if (manualEnabled) {
             if (!dragging && (velLat != 0f || velLon != 0f)) {
-                applyOffset(velLat * dt, velLon * dt)
+                applyOffset((velLat * dt).toDouble(), (velLon * dt).toDouble())
                 val d = exp(-dt / GLOBE_INERTIA_TAU)
                 velLat *= d
                 velLon *= d
-                if (abs(velLat) < 0.5f && abs(velLon) < 0.5f) {
+                val vEps = 5f / lastRad.coerceAtLeast(8f) * GLOBE_R2D
+                if (abs(velLat) < vEps && abs(velLon) < vEps) {
                     velLat = 0f
                     velLon = 0f
                 }
             }
-            userZoom += (zoomGoal - userZoom) * (1f - exp(-dt / 0.14f))
+            val zCap = maxZoom()
+            if (zoomGoal > zCap) zoomGoal = zCap
+            userZoom = exp(lnF(userZoom) + (lnF(zoomGoal.coerceAtLeast(1f)) - lnF(userZoom)) * (1f - exp(-dt / 0.14f)))
+            if (userZoom > zCap) userZoom = zCap
             if (recentering && !dragging) {
                 val kr = 1f - exp(-dt / 0.28f)
                 offLat -= offLat * kr
@@ -591,9 +624,10 @@ class EarthGlobe {
                 frozenHeading = wrapLon(frozenHeading + angleDiff(0f, frozenHeading) * kr)
                 velLat = 0f
                 velLon = 0f
-                if (abs(offLat) < 0.05f && abs(offLon) < 0.05f && abs(frozenHeading) < 0.1f) {
-                    offLat = 0f
-                    offLon = 0f
+                val epsD = 0.5f / lastRad.coerceAtLeast(8f) * GLOBE_R2D
+                if (abs(offLat) < epsD && abs(offLon) < epsD && abs(frozenHeading) < 0.1f) {
+                    offLat = 0.0
+                    offLon = 0.0
                     frozenHeading = 0f
                     recentering = false
                 }
@@ -603,13 +637,13 @@ class EarthGlobe {
             val k = 1f - exp(-dt / 0.22f)
             offLat -= offLat * k
             offLon -= offLon * k
-            if (abs(offLat) < 0.01f) offLat = 0f
-            if (abs(offLon) < 0.01f) offLon = 0f
+            if (abs(offLat) < 0.1f / lastRad.coerceAtLeast(8f) * GLOBE_R2D) offLat = 0.0
+            if (abs(offLon) < 0.1f / lastRad.coerceAtLeast(8f) * GLOBE_R2D) offLon = 0.0
             velLat = 0f
             velLon = 0f
             dragging = false
             zoomGoal = 1f
-            userZoom += (1f - userZoom) * k
+            userZoom = exp(lnF(userZoom) * (1f - k))
             if (abs(userZoom - 1f) < 0.002f) userZoom = 1f
             recentering = false
         }
@@ -651,11 +685,18 @@ class EarthGlobe {
         if (hasTarget) {
             val k = 1f - exp(-dt / 0.55f)
             viewLat += (tLat - viewLat) * k
-            viewLon = wrapLon(viewLon + angleDiff(tLon, viewLon) * k)
+            viewLon = wrapLonD(viewLon + wrapLonD(tLon - viewLon) * k)
         } else {
-            if (!manualEnabled) viewLon = wrapLon(viewLon + SPIN_DPS * dt)
+            if (!manualEnabled) viewLon = wrapLonD(viewLon + SPIN_DPS * dt)
             viewLat += (REST_LAT - viewLat) * (1f - exp(-dt / 0.8f))
         }
+    }
+
+    private fun wrapLonD(x: Double): Double {
+        var v = x % 360.0
+        if (v > 180.0) v -= 360.0
+        if (v < -180.0) v += 360.0
+        return v
     }
 
     private fun wrapLon(x: Float): Float {
@@ -671,12 +712,12 @@ class EarthGlobe {
      * Наклон телефона слегка поворачивает шар (параллакс).
      */
     private fun stepBasis(headingDeg: Float, parX: Float, parY: Float) {
-        val la = (viewLat + offLat).coerceIn(-GLOBE_MAX_LAT, GLOBE_MAX_LAT) * DEG2RAD
-        val lo = (viewLon + offLon) * DEG2RAD
-        val sLa = sin(la)
-        val cLa = cos(la)
-        val sLo = sin(lo)
-        val cLo = cos(lo)
+        val la = centerLat * D2R_D
+        val lo = (viewLon + offLon) * D2R_D
+        val sLa = sin(la).toFloat()
+        val cLa = cos(la).toFloat()
+        val sLo = sin(lo).toFloat()
+        val cLo = cos(lo).toFloat()
         // P — на зрителя, N — север, E — восток в точке обзора
         val pX = cLa * cLo
         val pY = cLa * sLo
