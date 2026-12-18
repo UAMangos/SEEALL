@@ -114,7 +114,25 @@ private fun fmtUptime(): String {
     }
 }
 
+private var probed = false
+
+private fun probe(path: String): String = try {
+    File(path).readText().trim().take(40)
+} catch (e: Exception) {
+    "${e.javaClass.simpleName}: ${e.message}"
+}
+
 private fun readUfsStats(fallbackTempC: Float?): UfsStats {
+    if (!probed) {
+        probed = true
+        listOf(
+            "/sys/class/thermal/thermal_zone0/type",
+            "/sys/class/thermal/thermal_zone0/temp",
+            "/proc/diskstats",
+            "/sys/block/sda/stat",
+            "/sys/block/sda/device/health_descriptor/life_time_estimation_a"
+        ).forEach { android.util.Log.d("PROBE", "$it -> ${probe(it)}") }
+    }
     var tempC: Float? = null
     var tempLabel = "Температура (АКБ)"
     val storageKeys = listOf("ufs", "flash", "storage", "emmc")
