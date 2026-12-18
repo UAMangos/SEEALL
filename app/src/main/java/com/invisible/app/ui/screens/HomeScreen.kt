@@ -1,5 +1,6 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -153,25 +154,40 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                 val gap = 16.dp
                 // сетка 2×4 со скроллом: сторона считается только от ширины, по высоте плитки не ужимаются
                 val side: Dp = (maxWidth - gap) / 2
+                val scrollState = rememberScrollState()
+                val density = LocalDensity.current
+                val rowStepPx = with(density) { (side + TILE_EXTRA_H + gap).toPx() }
 
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    modifier = Modifier.verticalScroll(scrollState),
                     verticalArrangement = Arrangement.spacedBy(gap),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Row(
+                        modifier = Modifier.drumBend(0, scrollState, rowStepPx),
+                        horizontalArrangement = Arrangement.spacedBy(gap)
+                    ) {
                         NeonTile("Мой телефон", "память · батарея", 0, phaseState, 0.00f, side) { onNavigate("device") }
                         NeonTile("Wi-Fi", "сети · радар", 1, phaseState, 0.20f, side) { onNavigate("wifi") }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Row(
+                        modifier = Modifier.drumBend(1, scrollState, rowStepPx),
+                        horizontalArrangement = Arrangement.spacedBy(gap)
+                    ) {
                         NeonTile("Bluetooth", "устройства рядом", 2, phaseState, 0.40f, side) { onNavigate("bluetooth") }
                         NeonTile("GPS", "координаты · сонар", 3, phaseState, 0.60f, side) { onNavigate("gps") }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Row(
+                        modifier = Modifier.drumBend(2, scrollState, rowStepPx),
+                        horizontalArrangement = Arrangement.spacedBy(gap)
+                    ) {
                         NeonTile("SOTA", "сигнал · дистанция", 4, phaseState, 0.80f, side) { onNavigate("cellular") }
                         NeonTile("Погода", "небо · что надеть", 5, phaseState, 0.90f, side) { onNavigate("weather") }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Row(
+                        modifier = Modifier.drumBend(3, scrollState, rowStepPx),
+                        horizontalArrangement = Arrangement.spacedBy(gap)
+                    ) {
                         NeonTile("Compass", "азимут · север", COMPASS_KIND, phaseState, 0.30f, side) { onNavigate("compass") }
                         // место под 8-ю плитку (Black BOX): пока пусто, того же размера, что плитка
                         Spacer(Modifier.size(side, side + TILE_EXTRA_H))
@@ -283,6 +299,25 @@ private fun CopyrightFooter(phaseState: State<Float>, onClick: () -> Unit) {
             letterSpacing = 0.6.sp
         )
     )
+}
+
+/** Вариант 1: эффект 3D-барабана у верхней границы при прокрутке вверх. */
+private fun Modifier.drumBend(
+    rowIndex: Int,
+    scrollState: androidx.compose.foundation.ScrollState,
+    rowStepPx: Float
+): Modifier = this.graphicsLayer {
+    val rowTop = rowIndex * rowStepPx - scrollState.value
+    if (rowTop < 0f && rowStepPx > 1f) {
+        val t = (-rowTop / (rowStepPx * 0.92f)).coerceIn(0f, 1f)
+        val c = cos(t * (PI.toFloat() * 0.38f))
+        rotationX = t * 68f
+        scaleX = 0.86f + 0.14f * c
+        alpha = (1f - t * t * 0.92f).coerceIn(0f, 1f)
+        translationY = (-rowTop) * 0.18f * t
+        cameraDistance = 12f * density
+        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+    }
 }
 
 /** Добавка к высоте плитки (≈1.1 мм): плитки стройнее, вокруг значка больше воздуха. Размер значка не меняется. */
