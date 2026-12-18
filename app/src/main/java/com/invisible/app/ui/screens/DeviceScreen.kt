@@ -1,5 +1,12 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.foundation.Canvas
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -63,44 +70,25 @@ private fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)
 
 private const val CYCLES_HIDDEN = "Скрыто системой"
 
-private data class UfsStats(
-    val tempC: Float?,
-    val tempLabel: String,
-    val writtenBytes: Long?,
-    val writeOps: Long?,
-    val readBytes: Long?,
-    val readOps: Long?,
-    val wearText: String?,
-    val wearSub: String
+// ---------- спокойная палитра и компактные визуальные компоненты ----------
+
+private val CalmCardBg      = Color(0xFF10151E)
+private val CalmChipBg      = Color(0xFF151C28)
+private val CalmBorder      = Color(0xFF232E40)
+private val CalmBlue        = Color(0xFF7CA7D9)
+private val CalmTeal        = Color(0xFF68BFA8)
+private val CalmAmber       = Color(0xFFD6A868)
+private val CalmCoral       = Color(0xFFD97878)
+private val CalmTextPrimary = Color(0xFFE3E8F0)
+private val CalmTextMuted   = Color(0xFF8B97AB)
+
+private enum class DeviceIconType { PHONE, RAM, STORAGE, BATTERY, NETWORK }
+
+private data class BatteryLiveStats(
+    val currentMa: Int?,
+    val voltageMv: Int?,
+    val powerW: Float?
 )
-
-private val cachedThermalZones: List<Pair<File, String>> by lazy {
-    val thermalDir = File("/sys/class/thermal")
-    val zones = runCatching { thermalDir.listFiles()?.filter { it.name.startsWith("thermal_zone") } }.getOrNull().orEmpty()
-    val priority = listOf("ufs", "flash", "storage", "emmc", "pcb", "skin")
-    zones.mapNotNull { z ->
-        val type = runCatching { File(z, "type").readText().trim().lowercase(Locale.US) }.getOrNull() ?: return@mapNotNull null
-        val rank = priority.indexOfFirst { type.contains(it) }
-        if (rank >= 0) Triple(z, type, rank) else null
-    }.sortedBy { it.third }.map { it.first to it.second }
-}
-
-private fun fmtBytes(bytes: Long?): String {
-    if (bytes == null || bytes < 0L) return "—"
-    val gb = bytes / (1024.0 * 1024.0 * 1024.0)
-    if (gb >= 1.0) return "${fmt1(gb)} ГБ"
-    val mb = bytes / (1024.0 * 1024.0)
-    return "${fmt1(mb)} МБ"
-}
-
-private fun fmtOps(ops: Long?): String {
-    if (ops == null || ops < 0L) return "—"
-    return when {
-        ops >= 1_000_000L -> "${fmt1(ops / 1_000_000.0)}M"
-        ops >= 1_000L -> "${fmt1(ops / 1_000.0)}K"
-        else -> ops.toString()
-    }
-}
 
 private fun fmtUptime(): String {
     val totalSec = SystemClock.elapsedRealtime() / 1000L
@@ -114,183 +102,113 @@ private fun fmtUptime(): String {
     }
 }
 
-private fun readUfsStats(fallbackTempC: Float?): UfsStats {
-    var tempC: Float? = null
-    var tempLabel = "Температура (АКБ)"
-    val storageKeys = listOf("ufs", "flash", "storage", "emmc")
-    for ((z, type) in cachedThermalZones) {
-        val raw = runCatching { File(z, "temp").readText().trim().toDouble() }.getOrNull() ?: continue
-        val c = when {
-            raw > 1000.0 -> (raw / 1000.0).toFloat()
-            raw > 150.0 -> (raw / 10.0).toFloat()
-            else -> raw.toFloat()
-        }
-        if (c in 5f..110f) {
-            tempC = c
-            tempLabel = if (storageKeys.any { type.contains(it) }) "Температура UFS" else "Температура (корпус)"
-            break
-        }
-    }
-    if (tempC == null && fallbackTempC != null) {
-        tempC = fallbackTempC
-        tempLabel = "Температура (АКБ)"
-    }
+private fun readBatteryLiveStats(context: Context): BatteryLiveStats {
+    val bm = runCatching { context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager }.getOrNull()
+    val rawCurrent = runCatching {
+        bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)?.takeIf { it != Int.MIN_VALUE && it != 0 }
+    }.getOrNull()
+    val currentMa = rawCurrent?.let { if (kotlin.math.abs(it) > 20_000) it / 1000 else it }
 
-    var readBytes: Long? = null
-    var writeBytes: Long? = null
-    var readOps: Long? = null
-    var writeOps: Long? = null
-    runCatching {
-        val lines = File("/proc/diskstats").readLines()
-        val target = lines.map { it.trim().split(Regex("\\s+")) }
-            .firstOrNull { it.size >= 14 && it[2] == "sda" }
-            ?: lines.map { it.trim().split(Regex("\\s+")) }
-                .firstOrNull { it.size >= 14 && it[2].startsWith("dm-") && (it[9].toLongOrNull() ?: 0L) > 0L }
-        if (target != null) {
-            readOps = target[3].toLongOrNull()
-            val rSectors = target[5].toLongOrNull()
-            writeOps = target[7].toLongOrNull()
-            val wSectors = target[9].toLongOrNull()
-            if (rSectors != null) readBytes = rSectors * 512L
-            if (wSectors != null) writeBytes = wSectors * 512L
-        }
-    }
+    val intent = runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+    val rawVolt = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }
+    val voltageMv = rawVolt?.let { if (it < 100) it * 1000 else it }
 
-    val wearPaths = listOf(
-        "/sys/block/sda/device/health_descriptor/life_time_estimation_a",
-        "/sys/devices/platform/soc/1d84000.ufshc/health_descriptor/life_time_estimation_a"
-    )
-    var wearText: String? = null
-    var wearSub = "нужен root"
-    for (wp in wearPaths) {
-        val raw = runCatching { File(wp).readText().trim().removePrefix("0x").removePrefix("0X") }.getOrNull() ?: continue
-        val code = raw.toIntOrNull(16)
-        if (code != null && code in 1..11) {
-            wearText = when {
-                code == 1 -> "до 10%"
-                code >= 11 -> "более 100%"
-                else -> "${(code - 1) * 10}–${code * 10}%"
-            }
-            wearSub = "ресурс UFS"
-            break
-        }
-    }
+    val powerW = if (currentMa != null && voltageMv != null) {
+        (kotlin.math.abs(currentMa) * voltageMv) / 1_000_000f
+    } else null
 
-    return UfsStats(tempC, tempLabel, writeBytes, writeOps, readBytes, readOps, wearText, wearSub)
+    return BatteryLiveStats(currentMa, voltageMv, powerW)
 }
 
 @Composable
-private fun BatteryCellGauge(percent: Int, accent: Color, modifier: Modifier = Modifier) {
-    val filled = ((percent.coerceIn(0, 100) + 5) / 10).coerceIn(0, 10)
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .height(20.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color.White.copy(alpha = 0.04f))
-                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            for (i in 0 until 10) {
-                val active = i < filled
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (active) accent else Color.White.copy(alpha = 0.08f))
+private fun SectionIcon(type: DeviceIconType, tint: Color, charging: Boolean = false) {
+    Canvas(Modifier.size(16.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.4.dp.toPx()
+        when (type) {
+            DeviceIconType.PHONE -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.24f, h * 0.08f),
+                    size = Size(w * 0.52f, h * 0.84f),
+                    cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
+                    style = Stroke(width = sw)
                 )
+                drawLine(tint, Offset(w * 0.43f, h * 0.19f), Offset(w * 0.57f, h * 0.19f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawCircle(tint, radius = 1.dp.toPx(), center = Offset(w * 0.50f, h * 0.80f))
             }
-        }
-        Box(
-            Modifier
-                .width(3.dp)
-                .height(10.dp)
-                .clip(RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp))
-                .background(accent.copy(alpha = 0.65f))
-        )
-    }
-}
-
-@Composable
-private fun RamChipStrip(fraction: Float, accent: Color) {
-    val totalChips = 20
-    val activeChips = (fraction.coerceIn(0f, 1f) * totalChips).toInt().coerceIn(0, totalChips)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(13.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.5.dp)
-    ) {
-        for (i in 0 until totalChips) {
-            val active = i < activeChips
-            val chipColor = when {
-                !active -> Color.White.copy(alpha = 0.07f)
-                i >= 16 -> NeonRed
-                i >= 13 -> Color(0xFFFFB74D)
-                else -> accent
-            }
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(chipColor)
-            )
-        }
-    }
-}
-
-@Composable
-private fun UfsThermalBar(tempC: Float?, label: String) {
-    val t = tempC ?: 32f
-    val frac = ((t - 20f) / 45f).coerceIn(0.05f, 0.98f)
-    val badgeColor = when {
-        tempC == null -> Color.White.copy(alpha = 0.6f)
-        tempC >= 48f -> NeonRed
-        tempC >= 40f -> Color(0xFFFFB74D)
-        else -> NeonGreen
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BasicText(
-                label,
-                style = TextStyle(color = Color.White.copy(alpha = 0.65f), fontSize = 10.sp)
-            )
-            BasicText(
-                tempC?.let { "${fmt1(it.toDouble())} °C" } ?: "недоступно",
-                style = TextStyle(color = badgeColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            )
-        }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(5.dp)
-                .clip(RoundedCornerShape(50))
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(NeonCyan, NeonGreen, Color(0xFFFFB74D), NeonRed)
-                    )
+            DeviceIconType.RAM -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.24f, h * 0.24f),
+                    size = Size(w * 0.52f, h * 0.52f),
+                    cornerRadius = CornerRadius(1.8.dp.toPx(), 1.8.dp.toPx()),
+                    style = Stroke(width = sw)
                 )
-        ) {
-            if (tempC != null) {
-                Row(Modifier.fillMaxWidth()) {
-                    Spacer(Modifier.fillMaxWidth(frac))
-                    Box(
-                        Modifier
-                            .size(5.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White)
+                drawRect(tint.copy(alpha = 0.35f), topLeft = Offset(w * 0.36f, h * 0.36f), size = Size(w * 0.28f, h * 0.28f))
+                for (i in 0..2) {
+                    val p = w * (0.34f + i * 0.16f)
+                    drawLine(tint, Offset(p, h * 0.08f), Offset(p, h * 0.22f), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(p, h * 0.78f), Offset(p, h * 0.92f), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(w * 0.08f, p), Offset(w * 0.22f, p), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(w * 0.78f, p), Offset(w * 0.92f, p), strokeWidth = sw, cap = StrokeCap.Round)
+                }
+            }
+            DeviceIconType.STORAGE -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.18f, h * 0.14f),
+                    size = Size(w * 0.64f, h * 0.72f),
+                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                    style = Stroke(width = sw)
+                )
+                drawLine(tint, Offset(w * 0.32f, h * 0.36f), Offset(w * 0.68f, h * 0.36f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawCircle(tint, radius = 1.1.dp.toPx(), center = Offset(w * 0.62f, h * 0.68f))
+            }
+            DeviceIconType.BATTERY -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.10f, h * 0.26f),
+                    size = Size(w * 0.72f, h * 0.48f),
+                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                    style = Stroke(width = sw)
+                )
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.84f, h * 0.39f),
+                    size = Size(w * 0.09f, h * 0.22f),
+                    cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+                )
+                if (charging) {
+                    val bolt = Path().apply {
+                        moveTo(w * 0.49f, h * 0.31f)
+                        lineTo(w * 0.38f, h * 0.51f)
+                        lineTo(w * 0.47f, h * 0.51f)
+                        lineTo(w * 0.43f, h * 0.69f)
+                        lineTo(w * 0.56f, h * 0.48f)
+                        lineTo(w * 0.47f, h * 0.48f)
+                        close()
+                    }
+                    drawPath(bolt, color = tint)
+                } else {
+                    drawRect(tint.copy(alpha = 0.55f), topLeft = Offset(w * 0.20f, h * 0.36f), size = Size(w * 0.46f, h * 0.28f))
+                }
+            }
+            DeviceIconType.NETWORK -> {
+                val cx = w * 0.50f
+                val cy = h * 0.80f
+                drawCircle(tint, radius = 1.4.dp.toPx(), center = Offset(cx, cy))
+                for (i in 1..3) {
+                    val r = w * (0.18f * i)
+                    drawArc(
+                        color = tint,
+                        startAngle = 225f,
+                        sweepAngle = 90f,
+                        useCenter = false,
+                        topLeft = Offset(cx - r, cy - r),
+                        size = Size(r * 2f, r * 2f),
+                        style = Stroke(width = sw, cap = StrokeCap.Round)
                     )
                 }
             }
@@ -298,6 +216,95 @@ private fun UfsThermalBar(tempC: Float?, label: String) {
     }
 }
 
+@Composable
+private fun RamModuleStrip(fraction: Float, accent: Color) {
+    val totalChips = 16
+    val activeChips = (fraction.coerceIn(0f, 1f) * totalChips).toInt().coerceIn(0, totalChips)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(CalmChipBg)
+            .border(1.dp, CalmBorder, RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            for (i in 0 until totalChips) {
+                val active = i < activeChips
+                val chipColor = when {
+                    !active -> Color.White.copy(alpha = 0.06f)
+                    i >= 13 -> CalmCoral
+                    i >= 10 -> CalmAmber
+                    else -> accent
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(chipColor)
+                )
+            }
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(2.5.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            for (i in 0 until 28) {
+                val gap = i == 15
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(if (gap) Color.Transparent else CalmAmber.copy(alpha = 0.45f))
+                )
+            }
+        }
+    }
+}
+@Composable
+private fun BatteryCellGauge(percent: Int, accent: Color, modifier: Modifier = Modifier) {
+    val cells = 10
+    val filled = ((percent.coerceIn(0, 100) + 5) / 10).coerceIn(0, cells)
+    Row(modifier.height(18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(5.dp))
+                .background(CalmChipBg)
+                .border(1.dp, CalmBorder, RoundedCornerShape(5.dp))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+        ) {
+            for (i in 0 until cells) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (i < filled) accent else Color.White.copy(alpha = 0.06f))
+                )
+            }
+        }
+        Spacer(Modifier.width(2.dp))
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(8.dp)
+                .clip(RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp))
+                .background(CalmBorder)
+        )
+    }
+}
 @Composable
 private fun MiniStatChip(
     label: String,
@@ -310,73 +317,51 @@ private fun MiniStatChip(
     Column(
         modifier = modifier
             .clip(shape)
-            .background(accent.copy(alpha = 0.08f))
-            .border(1.dp, accent.copy(alpha = 0.30f), shape)
-            .padding(horizontal = 7.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp)
+            .background(CalmChipBg)
+            .border(1.dp, CalmBorder, shape)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         BasicText(
             label,
             maxLines = 1,
-            style = TextStyle(color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            style = TextStyle(color = accent, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp)
         )
         BasicText(
             value,
-            maxLines = 1,
-            style = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            maxLines = 2,
+            style = TextStyle(color = CalmTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         )
         if (sub != null) {
             BasicText(
                 sub,
                 maxLines = 1,
-                style = TextStyle(color = Color.White.copy(alpha = 0.50f), fontSize = 9.sp)
+                style = TextStyle(color = CalmTextMuted, fontSize = 9.sp)
             )
         }
     }
 }
-
-/**
- * Циклы заряда батареи. Проверяем по порядку:
- *  1) Intent.EXTRA_CYCLE_COUNT из ACTION_BATTERY_CHANGED (Android 14+);
- *  2) BatteryManager.BATTERY_PROPERTY_CYCLE_COUNT (константа берётся через рефлексию —
- *     в публичном SDK её может не быть, тогда шаг тихо пропускается);
- *  3) файлы ядра cycle_count (battery, bms, max170xx_battery).
- * Значения <= 0 считаем «не отдаётся»: многие прошивки пишут 0 или -1 как заглушку.
- * Если все пути закрыты системой — null (экран покажет «Скрыто системой»).
- */
-private fun readCycleCount(context: Context): Int? {
-    // 1) Intent (Android 14+)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        val intent = runCatching {
-            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        }.getOrNull()
-        val c = intent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1) ?: -1
-        if (c > 0) return c
+@Composable
+private fun SectionGroupHeader(title: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        BasicText(
+            title.uppercase(Locale.US),
+            style = TextStyle(color = CalmTextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        )
+        Box(
+            Modifier
+                .weight(1f)
+                .height(1.dp)
+                .background(CalmBorder)
+        )
     }
-
-    // 2) BatteryManager.getIntProperty(BATTERY_PROPERTY_CYCLE_COUNT) через рефлексию
-    val prop = runCatching {
-        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-        val id = BatteryManager::class.java.getField("BATTERY_PROPERTY_CYCLE_COUNT").getInt(null)
-        bm.getIntProperty(id)
-    }.getOrNull()
-    if (prop != null && prop > 0 && prop != Int.MIN_VALUE) return prop
-
-    // 3) файлы ядра
-    val paths = listOf(
-        "/sys/class/power_supply/battery/cycle_count",
-        "/sys/class/power_supply/bms/cycle_count",
-        "/sys/class/power_supply/max170xx_battery/cycle_count"
-    )
-    for (p in paths) {
-        val v = runCatching { File(p).readText().trim().toInt() }.getOrNull()
-        if (v != null && v > 0) return v
-    }
-    return null
 }
-
-// ---------- компактные элементы оформления (меньше отступов и шрифты) ----------
-
 @Composable
 private fun CCard(
     accent: Color,
@@ -387,24 +372,30 @@ private fun CCard(
     Column(
         modifier = modifier
             .clip(shape)
-            .background(accent.copy(alpha = 0.06f))
-            .border(1.dp, accent.copy(alpha = 0.55f), shape)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .background(CalmCardBg)
+            .border(1.dp, CalmBorder, shape)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
         content = content
     )
 }
-
 @Composable
-private fun CTitle(text: String, color: Color = NeonCyan) {
-    BasicText(
-        text,
-        style = TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
-    )
+private fun CTitle(text: String, color: Color = CalmBlue, icon: DeviceIconType? = null, charging: Boolean = false) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (icon != null) {
+            SectionIcon(type = icon, tint = color, charging = charging)
+        }
+        BasicText(
+            text,
+            style = TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+        )
+    }
 }
-
 @Composable
-private fun CRow(label: String, value: String, valueColor: Color = Color.White) {
+private fun CRow(label: String, value: String, valueColor: Color = CalmTextPrimary) {
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -412,7 +403,7 @@ private fun CRow(label: String, value: String, valueColor: Color = Color.White) 
     ) {
         BasicText(
             label,
-            style = TextStyle(color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
+            style = TextStyle(color = CalmTextMuted, fontSize = 12.sp)
         )
         BasicText(
             value,
@@ -420,7 +411,6 @@ private fun CRow(label: String, value: String, valueColor: Color = Color.White) 
         )
     }
 }
-
 @Composable
 private fun CBar(fraction: Float, color: Color) {
     val shape = RoundedCornerShape(50)
@@ -429,7 +419,7 @@ private fun CBar(fraction: Float, color: Color) {
             .fillMaxWidth()
             .height(6.dp)
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.08f))
+            .background(Color.White.copy(alpha = 0.07f))
     ) {
         Box(
             Modifier
@@ -440,44 +430,35 @@ private fun CBar(fraction: Float, color: Color) {
         )
     }
 }
-
 @Composable
 fun DeviceScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var info by remember { mutableStateOf<DeviceInfo?>(null) }
     var cycleText by remember { mutableStateOf(CYCLES_HIDDEN) }
-    var ufs by remember { mutableStateOf<UfsStats?>(null) }
+    var batLive by remember { mutableStateOf<BatteryLiveStats?>(null) }
     var uptimeText by remember { mutableStateOf(fmtUptime()) }
-
-    // Обновляем данные каждые 2 секунды, пока экран открыт
     LaunchedEffect(Unit) {
         while (true) {
-            val (read, cycles, ufsRead) = withContext(Dispatchers.IO) {
-                val dev = DeviceManager.read(context)
-                Triple(dev, readCycleCount(context), readUfsStats(dev.batteryTempC?.toFloat()))
-            }
-            info = read
+            val dev = withContext(Dispatchers.IO) { DeviceManager.read(context) }
+            val cycles = withContext(Dispatchers.IO) { readCycleCount(context) }
+            val live = withContext(Dispatchers.IO) { readBatteryLiveStats(context) }
+            info = dev
             cycleText = cycles?.toString() ?: CYCLES_HIDDEN
-            ufs = ufsRead
+            batLive = live
             uptimeText = fmtUptime()
             delay(2000)
         }
     }
-
     var speed by remember { mutableStateOf<NetSpeed?>(null) }
     LaunchedEffect(Unit) {
         NetSpeedMonitor.flow(context).collect { speed = it }
     }
-
-    // Заголовок внутри экрана убран (пустой title), все 5 виджетов идут одним столбцом
     val scrollState = rememberScrollState()
-    ScreenScaffold(title = "", onBack = onBack, accent = NeonCyan) {
+    ScreenScaffold(title = "", onBack = onBack, accent = CalmBlue) {
         val d = info
         if (d == null) {
             HintText("Загрузка…")
         } else {
-            // Прокрутка включается только если высота ограничена: вложенный scroll внутри
-            // уже прокручиваемого контейнера иначе роняет приложение
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val scrollModifier = if (constraints.hasBoundedHeight) {
                     Modifier.verticalScroll(scrollState)
@@ -488,53 +469,54 @@ fun DeviceScreen(onBack: () -> Unit) {
                     Modifier
                         .fillMaxWidth()
                         .then(scrollModifier),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 1. Устройство — компактная матрица 2x2
-                    CCard(NeonCyan, Modifier.fillMaxWidth()) {
+                    // ================= ГРУППА 1: МОДЕЛЬ И ЖЕЛЕЗО =================
+                    SectionGroupHeader("Модель и железо")
+                    CCard(CalmBlue, Modifier.fillMaxWidth()) {
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CTitle("Устройство", NeonCyan)
+                            CTitle("Устройство", CalmBlue, icon = DeviceIconType.PHONE)
                             BasicText(
                                 "аптайм $uptimeText",
-                                style = TextStyle(color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp)
+                                style = TextStyle(color = CalmTextMuted, fontSize = 10.sp)
                             )
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             MiniStatChip(
                                 label = "ИМЯ",
                                 value = d.deviceName,
-                                accent = NeonCyan,
+                                accent = CalmBlue,
                                 modifier = Modifier.weight(1f)
                             )
                             MiniStatChip(
                                 label = "МОДЕЛЬ",
                                 value = if (d.modelFriendly != null) "${d.modelFriendly} (${d.modelCode})" else d.modelCode,
-                                accent = NeonGreen,
+                                accent = CalmTeal,
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             MiniStatChip(
                                 label = "ПРОИЗВОДИТЕЛЬ",
-                                value = d.manufacturer,
-                                accent = NeonMagenta,
-                                modifier = Modifier.weight(0.85f)
+                                value = d.manufacturer.replaceFirstChar { it.uppercase() },
+                                accent = CalmTextMuted,
+                                modifier = Modifier.weight(0.8f)
                             )
                             MiniStatChip(
                                 label = "ПРОЦЕССОР",
                                 value = d.processor,
-                                accent = NeonCyan,
-                                modifier = Modifier.weight(1.15f)
+                                accent = CalmBlue,
+                                modifier = Modifier.weight(1.2f)
                             )
                         }
                     }
-
-                    // 2. Оперативная память — 20 чип-сегментов
-                    CCard(NeonMagenta, Modifier.fillMaxWidth()) {
+                    // ================= ГРУППА 2: ПАМЯТЬ И НАКОПИТЕЛЬ =================
+                    SectionGroupHeader("Память и накопитель")
+                    CCard(CalmBlue, Modifier.fillMaxWidth()) {
                         val ramTotalGb = d.ramTotalMb / 1024.0
                         val ramUsedGb = d.ramUsedMb / 1024.0
                         val ramFreeGb = ((d.ramTotalMb - d.ramUsedMb) / 1024.0).coerceAtLeast(0.0)
@@ -544,27 +526,25 @@ fun DeviceScreen(onBack: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CTitle("Оперативная память (RAM)", NeonMagenta)
+                            CTitle("Оперативная память (RAM)", CalmBlue, icon = DeviceIconType.RAM)
                             BasicText(
                                 "${fmt1(ramUsedGb)} / ${fmt1(ramTotalGb)} ГБ",
-                                style = TextStyle(color = NeonMagenta, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                style = TextStyle(color = CalmTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             )
                         }
-                        RamChipStrip(ramFrac, NeonMagenta)
+                        RamModuleStrip(ramFrac, CalmBlue)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             BasicText(
                                 "Занято: ${fmt1(ramUsedGb)} ГБ (${(ramFrac * 100).toInt()}%)",
-                                style = TextStyle(color = Color.White.copy(alpha = 0.70f), fontSize = 10.sp)
+                                style = TextStyle(color = CalmTextMuted, fontSize = 10.sp)
                             )
                             BasicText(
                                 "Свободно: ${fmt1(ramFreeGb)} ГБ",
-                                style = TextStyle(color = NeonGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                style = TextStyle(color = CalmTeal, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             )
                         }
                     }
-
-                    // 3. Накопитель UFS — шкала + термобар + плитки I/O с загрузки
-                    CCard(NeonGreen, Modifier.fillMaxWidth()) {
+                    CCard(CalmTeal, Modifier.fillMaxWidth()) {
                         val stFrac = if (d.storageTotalGb > 0) (d.storageUsedGb / d.storageTotalGb).toFloat() else 0f
                         val stFree = (d.storageTotalGb - d.storageUsedGb).coerceAtLeast(0.0)
                         Row(
@@ -572,42 +552,28 @@ fun DeviceScreen(onBack: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CTitle("Накопитель UFS", NeonGreen)
+                            CTitle("Внутренняя память", CalmTeal, icon = DeviceIconType.STORAGE)
                             BasicText(
-                                "${fmt1(d.storageUsedGb)} / ${fmt1(d.storageTotalGb)} ГБ · св. ${fmt1(stFree)} ГБ",
-                                style = TextStyle(color = NeonGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                "${fmt1(d.storageUsedGb)} / ${fmt1(d.storageTotalGb)} ГБ",
+                                style = TextStyle(color = CalmTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             )
                         }
-                        CBar(stFrac, NeonGreen)
-                        UfsThermalBar(ufs?.tempC, ufs?.tempLabel ?: "Температура (АКБ)")
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            MiniStatChip(
-                                label = "↓ ЗАПИСЬ",
-                                value = fmtBytes(ufs?.writtenBytes),
-                                sub = "с загр. · ${fmtOps(ufs?.writeOps)}",
-                                accent = NeonMagenta,
-                                modifier = Modifier.weight(1f)
+                        CBar(stFrac, CalmTeal)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            BasicText(
+                                "Занято: ${fmt1(d.storageUsedGb)} ГБ (${(stFrac * 100).toInt()}%)",
+                                style = TextStyle(color = CalmTextMuted, fontSize = 10.sp)
                             )
-                            MiniStatChip(
-                                label = "↑ ЧТЕНИЕ",
-                                value = fmtBytes(ufs?.readBytes),
-                                sub = "с загр. · ${fmtOps(ufs?.readOps)}",
-                                accent = NeonCyan,
-                                modifier = Modifier.weight(1f)
-                            )
-                            MiniStatChip(
-                                label = "ИЗНОС UFS",
-                                value = ufs?.wearText ?: "Скрыто",
-                                sub = ufs?.wearSub ?: "нужен root",
-                                accent = NeonGreen,
-                                modifier = Modifier.weight(0.85f)
+                            BasicText(
+                                "Свободно: ${fmt1(stFree)} ГБ",
+                                style = TextStyle(color = CalmTeal, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             )
                         }
                     }
-
-                    // 4. Батарея — сегментная ячейка + мини-плитки
-                    CCard(NeonCyan, Modifier.fillMaxWidth()) {
-                        val batColor = if (d.batteryPercent <= 20) NeonRed else NeonCyan
+                    // ================= ГРУППА 3: ПИТАНИЕ И СВЯЗЬ =================
+                    SectionGroupHeader("Питание и связь")
+                    CCard(CalmTeal, Modifier.fillMaxWidth()) {
+                        val batColor = if (d.batteryPercent <= 20) CalmCoral else CalmTeal
                         val fullMah = d.fullEstimateMah
                         val designMah = d.designMah
                         val healthText = if (fullMah != null && designMah != null && designMah > 0) {
@@ -615,43 +581,57 @@ fun DeviceScreen(onBack: () -> Unit) {
                         } else {
                             "—"
                         }
+                        val live = batLive
+                        val currentText = live?.currentMa?.let { "${if (it > 0) "+" else ""}$it мА" } ?: "—"
+                        val powerSub = when {
+                            live?.powerW != null && live.voltageMv != null ->
+                            "${fmt1(live.powerW.toDouble())} Вт · ${fmt1(live.voltageMv / 1000.0)} В"
+                            live?.voltageMv != null -> "${fmt1(live.voltageMv / 1000.0)} В"
+                            else -> "ток АКБ"
+                        }
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CTitle(if (d.charging) "Батарея · заряжается" else "Батарея", batColor)
+                            CTitle(
+                                text = if (d.charging) "Батарея · заряжается" else "Батарея",
+                                color = batColor,
+                                icon = DeviceIconType.BATTERY,
+                                charging = d.charging
+                            )
                             BasicText(
                                 "${d.batteryPercent}%",
-                                style = TextStyle(color = batColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                style = TextStyle(color = batColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             )
                         }
                         BatteryCellGauge(d.batteryPercent, batColor, Modifier.fillMaxWidth())
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            MiniStatChip(
+                                label = "ТОК / МОЩН.",
+                                value = currentText,
+                                sub = powerSub,
+                                accent = batColor,
+                                modifier = Modifier.weight(1.15f)
+                            )
                             MiniStatChip(
                                 label = "НАГРЕВ",
                                 value = d.batteryTempC?.let { "${fmt1(it.toDouble())} °C" } ?: "—",
-                                accent = batColor,
-                                modifier = Modifier.weight(1f)
+                                sub = "АКБ",
+                                accent = CalmAmber,
+                                modifier = Modifier.weight(0.9f)
                             )
                             MiniStatChip(
-                                label = "ЦИКЛЫ",
-                                value = if (cycleText == CYCLES_HIDDEN) "Скрыто" else cycleText,
-                                accent = NeonMagenta,
-                                modifier = Modifier.weight(1f)
-                            )
-                            MiniStatChip(
-                                label = "СОСТОЯНИЕ",
-                                value = healthText,
-                                accent = NeonGreen,
-                                modifier = Modifier.weight(1f)
+                                label = "ЦИКЛЫ / РЕС.",
+                                value = if (cycleText == CYCLES_HIDDEN) healthText else "$cycleText ц.",
+                                sub = if (cycleText == CYCLES_HIDDEN) "ресурс АКБ" else healthText,
+                                accent = CalmBlue,
+                                modifier = Modifier.weight(0.95f)
                             )
                         }
                     }
-
-                    // 5. Скорость интернета, «Подключение» первой строкой
-                    CCard(NeonGreen, Modifier.fillMaxWidth()) {
-                        CTitle("Скорость интернета", NeonGreen)
+                    CCard(CalmTeal, Modifier.fillMaxWidth()) {
+                        CTitle("Скорость интернета", CalmTeal, icon = DeviceIconType.NETWORK)
                         val sp = speed
                         if (sp == null) {
                             HintText("Измеряю…")
@@ -662,10 +642,10 @@ fun DeviceScreen(onBack: () -> Unit) {
                             } else {
                                 0f
                             }
-                            CBar(frac, NeonGreen)
+                            CBar(frac, CalmTeal)
                             CRow("Подключение", sp.transport)
-                            CRow("Загрузка ↓", NeonSpeedText(sp.downBps), NeonGreen)
-                            CRow("Отдача ↑", NeonSpeedText(sp.upBps), NeonCyan)
+                            CRow("Загрузка ↓", NeonSpeedText(sp.downBps), CalmTeal)
+                            CRow("Отдача ↑", NeonSpeedText(sp.upBps), CalmBlue)
                         }
                     }
                 }
