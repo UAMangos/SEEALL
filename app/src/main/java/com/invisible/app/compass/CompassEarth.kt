@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import com.invisible.app.ui.components.GpsSatelliteOverlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -41,8 +42,25 @@ private const val PARALLAX_K = 0.30f
 /** Предел зума в Mercator-уровнях: z = log2(2 pi R cos(lat) / 256); тайлы MAX_Z = 18 плюс дозум x1.4 (2^0.5) дают z = 18.5. */
 private const val GLOBE_MAX_Z = 18.5f
 
-/** Временный потолок зума, пока нет спутникового оверлея (этап 2): шейдерная карта выше не имеет смысла. */
-private const val GLOBE_SHADER_ONLY_MAX_ZOOM = 400f
+/**
+ * Спутниковые тайлы поверх глобуса (этап 2c). Проявление по Mercator-уровню вида: с OVERLAY_Z_FROM, полностью к OVERLAY_Z_FULL.
+ * Подкручивать по ощущениям: меньше значения - тайлы появляются при меньшем зуме.
+ */
+private const val OVERLAY_Z_FROM = 6.5f
+private const val OVERLAY_Z_FULL = 9f
+
+/** zoomT оверлея: тайлы начинают проявляться с 0.04 и полностью непрозрачны к 0.30 (SHOW_FROM и FULL_AT в GpsSatelliteOverlay.kt). */
+private const val OVERLAY_ZT_FROM = 0.04f
+private const val OVERLAY_ZT_FULL = 0.30f
+
+/** С этого уровня при полном перекрытии экрана тайлами шейдер Земли, звёзды и атмосфера не рисуются (круг радиусом в сотни тысяч px и Float давали артефакты). */
+private const val SHADER_OFF_Z = 12f
+
+/** С этого уровня метка «моя точка» считается в Double теми же формулами, что тайлы (Float-базис дрожит при радиусе в миллионы px). */
+private const val PIN_DOUBLE_Z = 10f
+
+/** Фон вместо шейдера при сверхбольшом зуме: виден только там, где тайлов ещё нет. */
+private val OverlayBackdrop = Color(0xFF0A1626)
 private const val GLOBE_DBL_ZOOM = 2.6f
 private const val GLOBE_MAX_LAT = 85.05
 private const val D2R_D = 0.017453292519943295
@@ -448,8 +466,36 @@ class EarthGlobe {
     }
 
     private fun renderGlobe(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float, u: Float, starAlpha: Float) {
-        if (starAlpha > 0.01f) drawStars(ds, cx, cy, starAlpha, u)
+        val z = mercatorZ
+        val ovT = overlayT(alpha, z)
+        // сверхбольшой зум: тайлы полностью закрывают экран, шейдер, звёзды и атмосфера не нужны
+        val reach = hypot(maxOf(cx, ds.size.width - cx), maxOf(cy, ds.size.height - cy))
+        if (ovT >= 0.999f && z >= SHADER_OFF_Z && reach < rad * 0.985f) {
+            ds.drawRect(OverlayBackdrop.copy(alpha = alpha.coerceIn(0f, 1f)))
+        } else {
+            if (starAlpha > 0.01f) drawStars(ds, cx, cy, starAlpha, u)
+            drawEarthBase(ds, cx, cy, rad, alpha, u)
+        }
+        // спутниковые тайлы: поверх шейдера, под меткой (drawPin вызывается позже); север тайлов = север глобуса (lastHeading)
+        if (ovT > 0f) {
+            val zt = OVERLAY_ZT_FROM + (OVERLAY_ZT_FULL - OVERLAY_ZT_FROM) * ovT
+            with(ds) {
+                GpsSatelliteOverlay(
+                    lat = centerLat, lon = centerLon, zoomT = zt,
+                    center = Offset(cx, cy), radius = rad, headingDeg = lastHeading
+                )
+            }
+        }
+    }
 
+    /** Видимость тайлов 0..1: по Mercator-уровню [z], с учётом прозрачности глобуса; только при ручном зуме (на GPS-экране userZoom = 1, там свой оверлей). */
+    private fun overlayT(alpha: Float, z: Float): Float {
+        if (userZoom <= 1.001f) return 0f
+        return ((z - OVERLAY_Z_FROM) / (OVERLAY_Z_FULL - OVERLAY_Z_FROM)).coerceIn(0f, 1f) * alpha.coerceIn(0f, 1f)
+    }
+
+    /** Базовая Земля: AGSL-шейдер, а если его нет или он сломался, запасной вариант. */
+    private fun drawEarthBase(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float, u: Float) {
         val sh = shader
         val br = brush
         if (!broken && sh != null && br != null) {
@@ -481,14 +527,40 @@ class EarthGlobe {
 
     private fun pinBody(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float, u: Float) {
         if (rad < 3f || pinFade < 0.01f) return
-        val nx = pinEx * basis[0] + pinEy * basis[1] + pinEz * basis[2]
-        val ny = pinEx * basis[3] + pinEy * basis[4] + pinEz * basis[5]
-        val nz = pinEx * basis[6] + pinEy * basis[7] + pinEz * basis[8]
+        val nz: Float
+        val pX: Float
+        val pY: Float
+        if (userZoom > 1.001f && mercatorZ >= PIN_DOUBLE_Z) {
+            // большой зум: те же формулы, что drawTile в оверлее (центр centerLat/centerLon, радиус, поворот на lastHeading), всё в Double
+            val rr = rad.toDouble()
+            val cLat = centerLat * D2R_D
+            val ct = cos(cLat)
+            val st = sin(cLat)
+            val pla = tLat * D2R_D
+            val cPla = cos(pla)
+            val y0 = -sin(pla)
+            val dl = wrapLonD(tLon - centerLon) * D2R_D
+            val z0 = cPla * cos(dl)
+            val sx = cPla * sin(dl) * rr
+            val sy = (y0 * ct + z0 * st) * rr
+            val rho = -lastHeading.toDouble() * D2R_D
+            val sr = sin(rho)
+            val cr = cos(rho)
+            nz = (-y0 * st + z0 * ct).toFloat()
+            pX = (cx + sx * cr - sy * sr).toFloat()
+            pY = (cy + sx * sr + sy * cr).toFloat()
+        } else {
+            val nx = pinEx * basis[0] + pinEy * basis[1] + pinEz * basis[2]
+            val ny = pinEx * basis[3] + pinEy * basis[4] + pinEz * basis[5]
+            nz = pinEx * basis[6] + pinEy * basis[7] + pinEz * basis[8]
+            pX = cx + rad * nx
+            pY = cy + rad * ny
+        }
         val t = ((nz - 0.03f) / 0.19f).coerceIn(0f, 1f)
         val vis = pinFade * t * t * (3f - 2f * t) * alpha
         if (vis < 0.01f) return
         ensureStrokes(u)
-        val p = Offset(cx + rad * nx, cy + rad * ny)
+        val p = Offset(pX, pY)
         val p1 = (time * 0.9f) % 1f
         val p2 = (p1 + 0.5f) % 1f
         val k1 = 1f - p1
@@ -509,12 +581,12 @@ class EarthGlobe {
         zoomGoal = 1f
     }
 
-    /** Потолок зума: Mercator-уровень [GLOBE_MAX_Z] на широте центра вида (R = 256 * 2^z / (2 pi cos lat)), но не выше временного потолка шейдерной карты. */
+    /** Потолок зума: Mercator-уровень [GLOBE_MAX_Z] на широте центра вида (R = 256 * 2^z / (2 pi cos lat)). */
     private fun maxZoom(): Float {
         val br = if (baseRad > 8f) baseRad else 400f
         val cl = cos(centerLat * D2R_D).coerceAtLeast(0.1)
         val rMax = 256.0 * Math.pow(2.0, GLOBE_MAX_Z.toDouble()) / (2.0 * Math.PI * cl)
-        return (rMax / br).toFloat().coerceIn(1f, GLOBE_SHADER_ONLY_MAX_ZOOM)
+        return (rMax / br).toFloat().coerceAtLeast(1f)
     }
 
     private fun lnF(x: Float): Float = kotlin.math.ln(x)
