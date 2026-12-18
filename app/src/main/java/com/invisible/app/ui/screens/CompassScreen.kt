@@ -422,6 +422,36 @@ fun CompassScreen(
                 drawCalibration(gfx, engine)
             }
 
+            // кнопка «К моей точке»: видна только на развёрнутом глобусе при проверенной точке; без звука и вибрации
+            if (selected == CompassMode.ARROW && trusted != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = 6.dp)
+                        .graphicsLayer { alpha = expandAnim.value }
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BgVoid.copy(alpha = 0.6f))
+                        .background(Cyan.copy(alpha = 0.14f))
+                        .border(1.2.dp, Cyan.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        .then(
+                            if (expandedEarth) {
+                                Modifier.pointerInput(Unit) { detectTapGestures { gfx.earth.recenter() } }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "К моей точке",
+                        maxLines = 1,
+                        softWrap = false,
+                        style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    )
+                }
+            }
+
             // «Аврора»: появляются после схлопывания старого режима (вторая половина кроссфейда)
             if (selected.isLive) {
                 Box(
@@ -1186,7 +1216,7 @@ private fun DrawScope.drawCardinalMarks(g: Gfx, e: CompassEngine, cx: Float, cy:
     // риски не должны вылезать за край экрана
     val edgeR = maxOf(size.width * 0.5f - 1.5f * u, r)
     for (i in 0 until 4) {
-        val ang = (-e.arrowDeg + 90f * i) * DEG2RAD
+        val ang = (-g.earth.effectiveHeading + 90f * i) * DEG2RAD
         val sn = sin(ang)
         val cs = cos(ang)
         val lk = if (e.lockShown == i) e.northLock01 else 0f

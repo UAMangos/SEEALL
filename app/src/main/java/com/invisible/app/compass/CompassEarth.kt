@@ -76,6 +76,7 @@ uniform float4 uBz;
 uniform float4 uSun;
 uniform float4 uTex;
 uniform float uAtm;
+uniform float uClouds;
 
 const float PI = 3.14159265;
 // запас столбцов по бокам битмапа (копия противоположного края карты), см. TEX_PAD в Kotlin
@@ -171,7 +172,7 @@ half4 main(float2 fc) {
     float3 cp = e * 3.1 + float3(uGeo.w * 0.004, -uGeo.w * 0.002, 0.5);
     float warp = cloudFbm3(cp * 1.35);
     float cl = smoothstep(0.49, 0.78, cloudFbm3(cp + float3(warp * 0.55, -warp * 0.45, warp * 0.30)));
-    float clMask = cl * uAtm;
+    float clMask = cl * uAtm * uClouds;
     dayC = dayC * (1.0 - clMask * 0.16);
     dayC = mix(dayC, float3(0.95, 0.97, 1.0), clMask * 0.68);
 
@@ -270,6 +271,12 @@ class EarthGlobe {
     private var frozenHeading = 0f
     private var lockK = 0f
     private var wasManual = false
+
+    /** true, пока идёт плавный возврат вида к точке пользователя (кнопка "К моей точке"). */
+    private var recentering = false
+
+    /** Эффективный курс глобуса: по нему стоит север глобуса на экране (в ручном режиме это замороженный курс). */
+    val effectiveHeading: Float get() = lastHeading
 
     /** Текущий масштаб глобуса 1..12x (щипок и двойной тап). */
     var userZoom = 1f
@@ -434,6 +441,7 @@ class EarthGlobe {
                 sh.setFloatUniform("uBz", basis[6], basis[7], basis[8], 0f)
                 sh.setFloatUniform("uSun", sunX, sunY, sunZ, 0f)
                 sh.setFloatUniform("uAtm", atmosphere.coerceIn(0f, 1f))
+                sh.setFloatUniform("uClouds", cloudFade())
                 ds.drawCircle(br, rad * 1.14f, Offset(cx, cy))
                 return
             } catch (t: Throwable) {
@@ -473,9 +481,25 @@ class EarthGlobe {
         ds.drawCircle(Color.White.copy(alpha = 0.95f * vis), 1.9f * u, p)
     }
 
+    /** К моей точке: плавно offLat/offLon -> 0, зум -> 1x, север сверху; инерция гасится, глобус остаётся развёрнутым. Без звука. */
+    fun recenter() {
+        if (!manualEnabled || !hasTarget) return
+        recentering = true
+        velLat = 0f
+        velLon = 0f
+        zoomGoal = 1f
+    }
+
+    /** Множитель шейдерных облаков: 1 до зума 2.5x, плавно до 0 к зуму 6x. */
+    private fun cloudFade(): Float {
+        val t = ((userZoom - 2.5f) / 3.5f).coerceIn(0f, 1f)
+        return 1f - t * t * (3f - 2f * t)
+    }
+
     /** Начало жеста: прежняя инерция гасится. */
     fun beginDrag() {
         dragging = true
+        recentering = false
         velLat = 0f
         velLon = 0f
         lastDragNs = 0L
@@ -519,6 +543,7 @@ class EarthGlobe {
     /** Щипок: [factor] > 1 приближает. Масштаб ограничен 1..12x. */
     fun zoomBy(factor: Float) {
         if (!manualEnabled || !factor.isFinite() || factor <= 0f) return
+        recentering = false
         userZoom = (userZoom * factor).coerceIn(1f, GLOBE_MAX_ZOOM)
         zoomGoal = userZoom
     }
@@ -526,12 +551,14 @@ class EarthGlobe {
     /** Двойной тап: плавно приблизить или, если уже приближено, сбросить масштаб. */
     fun toggleZoom() {
         if (!manualEnabled) return
+        recentering = false
         zoomGoal = if (zoomGoal > 1.5f) 1f else GLOBE_DBL_ZOOM
     }
 
     /** Поворот двумя пальцами: [deg] по часовой стрелке. Гироскоп и курс телефона в развёрнутом режиме глобус не поворачивают. */
     fun rotateBy(deg: Float) {
         if (!manualEnabled || !deg.isFinite()) return
+        recentering = false
         frozenHeading = wrapLon(frozenHeading - deg)
     }
 
@@ -557,6 +584,20 @@ class EarthGlobe {
                 }
             }
             userZoom += (zoomGoal - userZoom) * (1f - exp(-dt / 0.14f))
+            if (recentering && !dragging) {
+                val kr = 1f - exp(-dt / 0.28f)
+                offLat -= offLat * kr
+                offLon -= offLon * kr
+                frozenHeading = wrapLon(frozenHeading + angleDiff(0f, frozenHeading) * kr)
+                velLat = 0f
+                velLon = 0f
+                if (abs(offLat) < 0.05f && abs(offLon) < 0.05f && abs(frozenHeading) < 0.1f) {
+                    offLat = 0f
+                    offLon = 0f
+                    frozenHeading = 0f
+                    recentering = false
+                }
+            }
         } else {
             // глобус свёрнут: ручной поворот и зум плавно возвращаются к ориентации по курсу телефона
             val k = 1f - exp(-dt / 0.22f)
@@ -570,6 +611,7 @@ class EarthGlobe {
             zoomGoal = 1f
             userZoom += (1f - userZoom) * k
             if (abs(userZoom - 1f) < 0.002f) userZoom = 1f
+            recentering = false
         }
     }
 
