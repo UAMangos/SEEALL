@@ -1,17 +1,11 @@
 package com.invisible.app.ui.screens
 
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.foundation.Canvas
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
-import android.os.Build
+import android.os.SystemClock
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -19,30 +13,40 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import android.os.SystemClock
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -54,40 +58,95 @@ import com.invisible.app.data.system.NetSpeed
 import com.invisible.app.data.system.NetSpeedMonitor
 import com.invisible.app.ui.components.HintText
 import com.invisible.app.ui.components.ScreenScaffold
-import com.invisible.app.ui.theme.NeonCyan
-import com.invisible.app.ui.theme.NeonGreen
-import com.invisible.app.ui.theme.NeonMagenta
-import com.invisible.app.ui.theme.NeonRed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private fun NeonSpeedText(bps: Double?): String = NetSpeedMonitor.format(bps)
 
 private fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)
 
-private const val CYCLES_HIDDEN = "Скрыто системой"
+// ---------- выразительные неоновые акценты для каждого блока ----------
 
-// ---------- спокойная палитра и компактные визуальные компоненты ----------
+private val AccentSystem   = Color(0xFFB06CFF) // система / CPU / датчики — неоново-фиолетовый
+private val AccentBattery  = Color(0xFF17E8B2) // батарея — изумрудно-бирюзовый
+private val AccentRam      = Color(0xFF4E7BFF) // ОЗУ — глубокий кобальтово-синий / индиго
+private val AccentStorage  = Color(0xFFFFA64D) // внутренняя память — янтарно-коралловый
+private val AccentNetwork  = Color(0xFF22D3EE) // связь — чистый бирюзовый циан
+private val AccentWarm     = Color(0xFFFFC857) // тёплый янтарь для второстепенных подписей
+private val AccentCoral    = Color(0xFFFF5C6C) // низкий заряд АКБ
 
-private val CalmCardBg      = Color(0xFF10151E)
-private val CalmChipBg      = Color(0xFF151C28)
-private val CalmBorder      = Color(0xFF232E40)
-private val CalmBlue        = Color(0xFF7CA7D9)
-private val CalmTeal        = Color(0xFF68BFA8)
-private val CalmAmber       = Color(0xFFD6A868)
-private val CalmCoral       = Color(0xFFD97878)
-private val CalmTextPrimary = Color(0xFFE3E8F0)
-private val CalmTextMuted   = Color(0xFF8B97AB)
+private val CalmTextPrimary = Color(0xFFEAF0FA)
+private val CalmTextMuted   = Color(0xFF8E9BB3)
+private val CalmBorder      = Color(0xFF26314A)
+
+private val CARD_DEPTH = 6.dp
+private val CARD_SHAPE_DP = 18.dp
+
+// ---------- тёплые палитры для живого перелива сегментов ----------
+
+private val WARM_PALETTE = arrayOf(
+    Color(0xFFFFC857), // золотисто-янтарный
+    Color(0xFFFF9A4A), // тёплый янтарь
+    Color(0xFFFF6F8E), // кораллово-розовый
+    Color(0xFFB27CFF), // тёплый фиолетовый
+    Color(0xFF3FE6D2), // бирюзовый
+    Color(0xFFFFC857)
+)
+
+private val CHARGE_PALETTE = arrayOf(
+    Color(0xFF17E8B2), // изумрудно-бирюзовый
+    Color(0xFF22D3EE), // бирюзовый
+    Color(0xFF9D6BFF), // фиолетовый
+    Color(0xFFFFB547), // янтарный
+    Color(0xFF17E8B2)
+)
+
+/** Линейная интерполяция цветов без аллокаций (Color — value class). */
+private fun lerpColor(a: Color, b: Color, t: Float): Color {
+    val k = t.coerceIn(0f, 1f)
+    return Color(
+        red = a.red + (b.red - a.red) * k,
+        green = a.green + (b.green - a.green) * k,
+        blue = a.blue + (b.blue - a.blue) * k,
+        alpha = a.alpha + (b.alpha - a.alpha) * k
+    )
+}
+
+/** Плавное кольцо палитры: [u] — фаза 0..1 (циклическая). */
+private fun paletteColor(palette: Array<Color>, u: Float): Color {
+    val span = palette.size - 1
+    val w = (((u % 1f) + 1f) % 1f) * span
+    val i = w.toInt().coerceIn(0, span - 1)
+    return lerpColor(palette[i], palette[i + 1], w - i)
+}
+
+// ---------- данные и расчёты ----------
 
 private enum class DeviceIconType { PHONE, RAM, STORAGE, BATTERY, NETWORK }
+
+private enum class GaugeMode { BATTERY, WARM_MEMORY }
 
 private data class BatteryLiveStats(
     val currentMa: Int?,
     val voltageMv: Int?,
     val powerW: Float?
+)
+
+private data class BatteryForecast(
+    val chargeMs: Long?,
+    val dischargeMs: Long?
+)
+
+private data class DeviceSample(
+    val info: DeviceInfo,
+    val live: BatteryLiveStats,
+    val forecast: BatteryForecast,
+    val uptime: String
 )
 
 private fun fmtUptime(): String {
@@ -107,31 +166,105 @@ private fun readBatteryLiveStats(context: Context): BatteryLiveStats {
     val rawCurrent = runCatching {
         bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)?.takeIf { it != Int.MIN_VALUE && it != 0 }
     }.getOrNull()
-    val currentMa = rawCurrent?.let { if (kotlin.math.abs(it) > 20_000) it / 1000 else it }
+    val currentMa = rawCurrent?.let { if (abs(it) > 20_000) it / 1000 else it }
 
     val intent = runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
     val rawVolt = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }
     val voltageMv = rawVolt?.let { if (it < 100) it * 1000 else it }
 
     val powerW = if (currentMa != null && voltageMv != null) {
-        (kotlin.math.abs(currentMa) * voltageMv) / 1_000_000f
+        (abs(currentMa) * voltageMv) / 1_000_000f
     } else null
 
     return BatteryLiveStats(currentMa, voltageMv, powerW)
 }
 
-private fun readCycleCount(context: Context): Int? {
-    val intent = runCatching {
-        context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-    }.getOrNull()
-    val fromIntent = if (Build.VERSION.SDK_INT >= 34) {
-        intent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)?.takeIf { it > 0 }
-    } else null
-    if (fromIntent != null) return fromIntent
-    return runCatching {
-        java.io.File("/sys/class/power_supply/battery/cycle_count").readText().trim().toInt()
-    }.getOrNull()?.takeIf { it > 0 }
+/** Полная ёмкость АКБ: оценка по уровню, проектная PowerProfile или пересчёт из CHARGE_COUNTER. */
+private fun batteryFullCapacityMah(d: DeviceInfo): Double? {
+    d.fullEstimateMah?.takeIf { it in 100..30_000 }?.let { return it.toDouble() }
+    d.designMah?.takeIf { it in 100..30_000 }?.let { return it.toDouble() }
+    val now = d.chargeNowMah?.takeIf { it > 0 } ?: return null
+    if (d.batteryPercent <= 0) return null
+    return now * 100.0 / d.batteryPercent
 }
+
+/**
+ * Время до полного заряда: системная оценка [BatteryManager.computeChargeTimeRemaining],
+ * а если она недоступна (-1) — по текущему току и оставшейся ёмкости.
+ */
+private fun estimateChargeRemainingMs(
+    context: Context,
+    d: DeviceInfo,
+    avgChargeMa: Float?
+): Long? {
+    if (!d.charging || d.batteryPercent >= 100) return null
+    val fromSystem = runCatching {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        bm?.computeChargeTimeRemaining() ?: -1L
+    }.getOrDefault(-1L)
+    if (fromSystem in 1L..(48L * 3_600_000L)) return fromSystem
+
+    val currentMa = d.currentMa?.takeIf { it > 5 }?.toFloat()
+        ?: avgChargeMa?.takeIf { it > 5f }
+        ?: return null
+    val fullMah = batteryFullCapacityMah(d) ?: return null
+    val remainMah = fullMah * (100 - d.batteryPercent) / 100.0
+    if (remainMah <= 0.0) return 0L
+    return (remainMah / currentMa * 3_600_000.0).toLong().coerceAtLeast(60_000L)
+}
+
+/** Время до полного разряда: остаток заряда делится на сглаженное потребление тока. */
+private fun estimateDischargeRemainingMs(d: DeviceInfo, avgDischargeMa: Float?): Long? {
+    if (d.charging || d.batteryPercent <= 0) return null
+    val fullMah = batteryFullCapacityMah(d) ?: return null
+    val remainMah = d.chargeNowMah?.takeIf { it in 1..30_000 }?.toDouble()?.coerceAtMost(fullMah * 1.05)
+        ?: (fullMah * d.batteryPercent / 100.0)
+    val currentMa = avgDischargeMa?.takeIf { it > 5f }?.toDouble()
+        ?: d.currentMa?.let { if (it < -5) -it.toDouble() else null }
+        ?: return null
+    val ms = (remainMah / currentMa * 3_600_000.0).toLong()
+    return if (ms > 0L) ms.coerceAtLeast(60_000L) else null
+}
+
+private fun fmtDuration(ms: Long): String {
+    val totalMin = (ms / 60_000L).coerceAtLeast(1L)
+    val days = totalMin / 1440L
+    val hours = (totalMin % 1440L) / 60L
+    val mins = totalMin % 60L
+    return when {
+        days > 0L && hours > 0L -> "$days д $hours ч"
+        days > 0L -> "$days д"
+        hours > 0L && mins > 0L -> "$hours ч $mins мин"
+        hours > 0L -> "$hours ч"
+        else -> "$mins мин"
+    }
+}
+
+private fun fmtBatteryEta(percent: Int, charging: Boolean, forecast: BatteryForecast?): String {
+    return if (charging) {
+        when {
+            percent >= 100 -> "заряжено"
+            forecast?.chargeMs != null -> "~ ${fmtDuration(forecast.chargeMs)} до 100%"
+            else -> "расчёт… до 100%"
+        }
+    } else {
+        when {
+            percent >= 100 -> "полный заряд"
+            forecast?.dischargeMs != null -> "~ ${fmtDuration(forecast.dischargeMs)}"
+            else -> "расчёт…"
+        }
+    }
+}
+
+private fun batteryLevelColor(percent: Int): Color = when {
+    percent <= 15 -> AccentCoral
+    percent <= 35 -> Color(0xFFFFB547)
+    else -> AccentBattery
+}
+
+// =====================================================================================
+//  Компактные векторные иконки разделов
+// =====================================================================================
 
 @Composable
 private fun SectionIcon(type: DeviceIconType, tint: Color, charging: Boolean = false) {
@@ -229,95 +362,185 @@ private fun SectionIcon(type: DeviceIconType, tint: Color, charging: Boolean = f
     }
 }
 
+// =====================================================================================
+//  Живые шкалы-сегменты: Zero-GC отрисовка на Canvas, плавный перелив без миганий
+// =====================================================================================
+
+/**
+ * Шкала из объёмных сегментов-квадратиков. Все цвета считаются в draw-фазе
+ * (перерисовывается только сам Canvas, без рекомпозиции и аллокаций):
+ *  - [GaugeMode.BATTERY]: заполненные светятся цветом уровня, а при зарядке по пустым
+ *    бежит разноцветная волна от текущего уровня до конца шкалы;
+ *  - [GaugeMode.WARM_MEMORY]: заполненные мягко переливаются тёплой неоновой палитрой
+ *    (золото → янтарь → коралл → фиолетовый → бирюза).
+ */
 @Composable
-private fun RamModuleStrip(fraction: Float, accent: Color) {
-    val totalChips = 16
-    val activeChips = (fraction.coerceIn(0f, 1f) * totalChips).toInt().coerceIn(0, totalChips)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
-            .background(CalmChipBg)
-            .border(1.dp, CalmBorder, RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            for (i in 0 until totalChips) {
-                val active = i < activeChips
-                val chipColor = when {
-                    !active -> Color.White.copy(alpha = 0.06f)
-                    i >= 13 -> CalmCoral
-                    i >= 10 -> CalmAmber
-                    else -> accent
+private fun CellGauge(
+    fraction: Float,
+    cells: Int,
+    accent: Color,
+    timeState: State<Float>,
+    modifier: Modifier = Modifier,
+    mode: GaugeMode = GaugeMode.WARM_MEMORY,
+    charging: Boolean = false,
+    levelColor: Color = accent
+) {
+    Canvas(modifier) {
+        val t = timeState.value
+        val pad = 3.dp.toPx()
+        val gap = 2.2.dp.toPx()
+        val outerR = 7.dp.toPx()
+
+        // корпус шкалы: тёмная ниша с неоновой окантовкой в цвет блока
+        drawRoundRect(color = Color(0xFF060B16), cornerRadius = CornerRadius(outerR, outerR))
+        drawRoundRect(
+            color = accent.copy(alpha = 0.34f),
+            cornerRadius = CornerRadius(outerR, outerR),
+            style = Stroke(1.dp.toPx())
+        )
+
+        val innerW = size.width - pad * 2f
+        val innerH = size.height - pad * 2f
+        if (innerW <= 0f || innerH <= 0f) return@Canvas
+        val cellW = (innerW - gap * (cells - 1)) / cells
+        if (cellW <= 0f) return@Canvas
+        val cr = minOf(cellW * 0.26f, 3.dp.toPx())
+        val cellR = CornerRadius(cr, cr)
+        val filled = ((fraction.coerceIn(0f, 1f) * cells) + 0.5f).toInt().coerceIn(0, cells)
+
+        // проход 1: тёмные основания всех ячеек (с лёгкой внутренней тенью сверху)
+        for (i in 0 until cells) {
+            val x = pad + i * (cellW + gap)
+            drawRoundRect(
+                color = Color(0xFF0D1628),
+                topLeft = Offset(x, pad),
+                size = Size(cellW, innerH),
+                cornerRadius = cellR
+            )
+            drawRoundRect(
+                color = Color(0xFF060B15),
+                topLeft = Offset(x, pad),
+                size = Size(cellW, innerH * 0.32f),
+                cornerRadius = cellR
+            )
+        }
+
+        // проход 2: мягкое свечение активных ячеек (рисуется до ядер, чтобы не перекрывать соседей)
+        val glowPad = 1.25.dp.toPx()
+        val glowR = CornerRadius(cr + glowPad * 0.6f, cr + glowPad * 0.6f)
+        for (i in 0 until cells) {
+            val x = pad + i * (cellW + gap)
+            var glowColor = Color.Transparent
+            var glowAlpha = 0f
+            if (i < filled) {
+                if (mode == GaugeMode.BATTERY) {
+                    glowColor = levelColor
+                    glowAlpha = 0.20f + 0.08f * sin(t * 1.5f + i * 0.22f)
+                } else {
+                    glowColor = paletteColor(WARM_PALETTE, t * 0.075f + (i.toFloat() / cells) * 0.92f)
+                    glowAlpha = 0.16f + 0.10f * (0.5f + 0.5f * sin(t * 1.25f + i * 0.32f))
                 }
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(chipColor)
+            } else if (mode == GaugeMode.BATTERY && charging) {
+                val wave = 0.5f + 0.5f * sin(t * 2.6f - (i - filled) * 0.92f)
+                glowColor = paletteColor(CHARGE_PALETTE, i * 0.13f - t * 0.30f)
+                glowAlpha = 0.08f + 0.26f * wave
+            }
+            if (glowAlpha > 0f) {
+                drawRoundRect(
+                    color = glowColor.copy(alpha = glowAlpha),
+                    topLeft = Offset(x - glowPad, pad - glowPad),
+                    size = Size(cellW + glowPad * 2f, innerH + glowPad * 2f),
+                    cornerRadius = glowR
                 )
             }
         }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(2.5.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            for (i in 0 until 28) {
-                val gap = i == 15
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .background(if (gap) Color.Transparent else CalmAmber.copy(alpha = 0.45f))
+
+        // проход 3: ядра сегментов, верхний стеклянный блик и бегущая волна зарядки
+        val glossR = CornerRadius(cr * 0.5f, cr * 0.5f)
+        for (i in 0 until cells) {
+            val x = pad + i * (cellW + gap)
+            val topLeft = Offset(x, pad)
+            val cellSize = Size(cellW, innerH)
+            val glossTop = Offset(x + cellW * 0.13f, pad + innerH * 0.10f)
+            val glossSize = Size(cellW * 0.74f, innerH * 0.25f)
+            if (i < filled) {
+                val coreColor: Color
+                if (mode == GaugeMode.BATTERY) {
+                    coreColor = levelColor
+                } else {
+                    coreColor = paletteColor(WARM_PALETTE, t * 0.075f + (i.toFloat() / cells) * 0.92f)
+                }
+                drawRoundRect(color = coreColor, topLeft = topLeft, size = cellSize, cornerRadius = cellR)
+                // нижняя грань чуть темнее для объёма
+                drawRoundRect(
+                    color = Color.Black.copy(alpha = 0.16f),
+                    topLeft = Offset(x, pad + innerH * 0.70f),
+                    size = Size(cellW, innerH * 0.30f),
+                    cornerRadius = cellR
+                )
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.38f),
+                    topLeft = glossTop,
+                    size = glossSize,
+                    cornerRadius = glossR
+                )
+            } else if (mode == GaugeMode.BATTERY && charging) {
+                val wave = 0.5f + 0.5f * sin(t * 2.6f - (i - filled) * 0.92f)
+                val waveCol = paletteColor(CHARGE_PALETTE, i * 0.13f - t * 0.30f)
+                drawRoundRect(
+                    color = waveCol.copy(alpha = 0.24f + 0.66f * wave),
+                    topLeft = topLeft,
+                    size = cellSize,
+                    cornerRadius = cellR
+                )
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.08f + 0.24f * wave),
+                    topLeft = glossTop,
+                    size = glossSize,
+                    cornerRadius = glossR
                 )
             }
         }
     }
 }
+
 @Composable
-private fun BatteryCellGauge(percent: Int, accent: Color, modifier: Modifier = Modifier) {
-    val cells = 10
-    val filled = ((percent.coerceIn(0, 100) + 5) / 10).coerceIn(0, cells)
-    Row(modifier.height(18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier
+private fun BatteryGauge(
+    percent: Int,
+    accent: Color,
+    levelColor: Color,
+    charging: Boolean,
+    timeState: State<Float>,
+    modifier: Modifier = Modifier
+) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        CellGauge(
+            fraction = percent.coerceIn(0, 100) / 100f,
+            cells = 10,
+            accent = accent,
+            timeState = timeState,
+            modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(5.dp))
-                .background(CalmChipBg)
-                .border(1.dp, CalmBorder, RoundedCornerShape(5.dp))
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
-        ) {
-            for (i in 0 until cells) {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (i < filled) accent else Color.White.copy(alpha = 0.06f))
-                )
-            }
-        }
+                .fillMaxHeight(),
+            mode = GaugeMode.BATTERY,
+            charging = charging,
+            levelColor = levelColor
+        )
         Spacer(Modifier.width(2.dp))
         Box(
             Modifier
                 .width(3.dp)
-                .height(8.dp)
+                .height(9.dp)
                 .clip(RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp))
-                .background(CalmBorder)
+                .background(accent.copy(alpha = 0.62f))
         )
     }
 }
+
+// =====================================================================================
+//  Объёмные 3D-карточки и вспомогательные элементы
+// =====================================================================================
+
 @Composable
 private fun MiniStatChip(
     label: String,
@@ -326,19 +549,30 @@ private fun MiniStatChip(
     sub: String? = null,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(10.dp)
     Column(
         modifier = modifier
             .clip(shape)
-            .background(CalmChipBg)
-            .border(1.dp, CalmBorder, shape)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF0A1020), Color(0xFF111A2E))
+                )
+            )
+            .border(
+                1.dp,
+                Brush.verticalGradient(
+                    listOf(accent.copy(alpha = 0.46f), accent.copy(alpha = 0.12f))
+                ),
+                shape
+            )
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(1.5.dp)
     ) {
         BasicText(
             label,
             maxLines = 1,
-            style = TextStyle(color = accent, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp)
+            softWrap = false,
+            style = TextStyle(color = accent, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.2.sp)
         )
         BasicText(
             value,
@@ -354,46 +588,124 @@ private fun MiniStatChip(
         }
     }
 }
+
 @Composable
-private fun SectionGroupHeader(title: String) {
+private fun SectionGroupHeader(title: String, accent: Color) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 1.dp),
+            .padding(top = 2.dp, bottom = 0.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         BasicText(
             title.uppercase(Locale.US),
-            style = TextStyle(color = CalmTextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            style = TextStyle(color = accent.copy(alpha = 0.92f), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
         )
         Box(
             Modifier
                 .weight(1f)
                 .height(1.dp)
-                .background(CalmBorder)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(accent.copy(alpha = 0.55f), accent.copy(alpha = 0.06f))
+                    )
+                )
         )
     }
 }
+
+/**
+ * Объёмная 3D-карточка в стиле Neon3DButton: тёмная боковая стенка глубиной [CARD_DEPTH],
+ * многослойный градиент выпуклой грани, верхний стеклянный блик и неоновая окантовка [accent].
+ */
 @Composable
 private fun CCard(
     accent: Color,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(12.dp)
-    Column(
+    val shape = RoundedCornerShape(CARD_SHAPE_DP)
+    Box(
         modifier = modifier
-            .clip(shape)
-            .background(CalmCardBg)
-            .border(1.dp, CalmBorder, shape)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-        content = content
-    )
+            .fillMaxWidth()
+            .padding(bottom = CARD_DEPTH)
+    ) {
+        // нижняя объёмная кромка (боковая стенка)
+        Box(
+            Modifier
+                .matchParentSize()
+                .offset(y = CARD_DEPTH)
+                .clip(shape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            lerpColor(Color(0xFF0B1120), accent, 0.46f),
+                            lerpColor(Color(0xFF070C18), accent, 0.20f),
+                            Color(0xFF03050B)
+                        )
+                    )
+                )
+                .border(1.dp, accent.copy(alpha = 0.46f), shape)
+        )
+        // выпуклая грань
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to lerpColor(Color(0xFF1B2340), accent, 0.30f),
+                        0.42f to Color(0xFF0F1528),
+                        1.0f to Color(0xFF080C18)
+                    )
+                )
+                .drawBehind {
+                    val r = CARD_SHAPE_DP.toPx()
+                    // мягкий стеклянный блик по верхней половине грани
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.11f),
+                                Color.White.copy(alpha = 0.03f),
+                                Color.Transparent
+                            ),
+                            startY = 0f,
+                            endY = size.height * 0.52f
+                        ),
+                        cornerRadius = CornerRadius(r, r)
+                    )
+                    // яркая световая кромка сверху
+                    val inset = r * 0.82f
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.48f),
+                        start = Offset(inset, 1.6.dp.toPx()),
+                        end = Offset(size.width - inset, 1.6.dp.toPx()),
+                        strokeWidth = 1.3.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+                .border(
+                    width = 1.4.dp,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            accent.copy(alpha = 0.94f),
+                            accent.copy(alpha = 0.30f),
+                            accent.copy(alpha = 0.18f),
+                            accent.copy(alpha = 0.66f)
+                        )
+                    ),
+                    shape = shape
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            content = content
+        )
+    }
 }
+
 @Composable
-private fun CTitle(text: String, color: Color = CalmBlue, icon: DeviceIconType? = null, charging: Boolean = false) {
+private fun CTitle(text: String, color: Color, icon: DeviceIconType? = null, charging: Boolean = false) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -403,10 +715,12 @@ private fun CTitle(text: String, color: Color = CalmBlue, icon: DeviceIconType? 
         }
         BasicText(
             text,
-            style = TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+            maxLines = 1,
+            style = TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
         )
     }
 }
+
 @Composable
 private fun CRow(label: String, value: String, valueColor: Color = CalmTextPrimary) {
     Row(
@@ -424,54 +738,90 @@ private fun CRow(label: String, value: String, valueColor: Color = CalmTextPrima
         )
     }
 }
+
 @Composable
 private fun CBar(fraction: Float, color: Color) {
     val shape = RoundedCornerShape(50)
     Box(
         Modifier
             .fillMaxWidth()
-            .height(6.dp)
+            .height(8.dp)
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.07f))
+            .background(Color(0xFF060B16))
+            .border(1.dp, color.copy(alpha = 0.28f), shape)
+            .padding(1.5.dp)
     ) {
         Box(
             Modifier
                 .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                .height(6.dp)
+                .fillMaxHeight()
                 .clip(shape)
-                .background(color)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(color.copy(alpha = 0.55f), color, Color.White.copy(alpha = 0.85f))
+                    )
+                )
         )
     }
 }
+
 @Composable
 fun DeviceScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    var info by remember { mutableStateOf<DeviceInfo?>(null) }
-    var cycleText by remember { mutableStateOf(CYCLES_HIDDEN) }
-    var batLive by remember { mutableStateOf<BatteryLiveStats?>(null) }
-    var uptimeText by remember { mutableStateOf(fmtUptime()) }
+    var sample by remember { mutableStateOf<DeviceSample?>(null) }
+    var speed by remember { mutableStateOf<NetSpeed?>(null) }
+
+    // Единый кадровый такт для плавных переливов шкал: читается только в draw-фазе Canvas.
+    val flowTime = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
+        var last = 0L
         while (true) {
-            val dev = withContext(Dispatchers.IO) { DeviceManager.read(context) }
-            val cycles = withContext(Dispatchers.IO) { readCycleCount(context) }
-            val live = withContext(Dispatchers.IO) { readBatteryLiveStats(context) }
-            info = dev
-            cycleText = cycles?.toString() ?: CYCLES_HIDDEN
-            batLive = live
-            uptimeText = fmtUptime()
+            withFrameNanos { now ->
+                if (last != 0L) {
+                    flowTime.floatValue += ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                }
+                last = now
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        var avgDischargeMa: Float? = null
+        var avgChargeMa: Float? = null
+        while (true) {
+            val next = withContext(Dispatchers.IO) {
+                val dev = DeviceManager.read(context)
+                val live = readBatteryLiveStats(context)
+                val cur = dev.currentMa
+                if (dev.charging) avgDischargeMa = null
+                if (cur != null) {
+                    if (cur < -5) {
+                        val mag = -cur.toFloat()
+                        avgDischargeMa = avgDischargeMa?.let { it + (mag - it) * 0.20f } ?: mag
+                    } else if (cur > 5) {
+                        avgChargeMa = avgChargeMa?.let { it + (cur - it) * 0.20f } ?: cur.toFloat()
+                    }
+                }
+                val chargeMs = if (dev.charging) estimateChargeRemainingMs(context, dev, avgChargeMa) else null
+                val dischargeMs = if (!dev.charging) estimateDischargeRemainingMs(dev, avgDischargeMa) else null
+                DeviceSample(dev, live, BatteryForecast(chargeMs, dischargeMs), fmtUptime())
+            }
+            sample = next
             delay(2000)
         }
     }
-    var speed by remember { mutableStateOf<NetSpeed?>(null) }
+
     LaunchedEffect(Unit) {
         NetSpeedMonitor.flow(context).collect { speed = it }
     }
+
     val scrollState = rememberScrollState()
-    ScreenScaffold(title = "", onBack = onBack, accent = CalmBlue) {
-        val d = info
-        if (d == null) {
+    ScreenScaffold(title = "", onBack = onBack, accent = AccentSystem) {
+        val s = sample
+        if (s == null) {
             HintText("Загрузка…")
         } else {
+            val d = s.info
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val scrollModifier = if (constraints.hasBoundedHeight) {
                     Modifier.verticalScroll(scrollState)
@@ -482,33 +832,33 @@ fun DeviceScreen(onBack: () -> Unit) {
                     Modifier
                         .fillMaxWidth()
                         .then(scrollModifier),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // ================= ГРУППА 1: МОДЕЛЬ И ЖЕЛЕЗО =================
-                    SectionGroupHeader("Модель и железо")
-                    CCard(CalmBlue, Modifier.fillMaxWidth()) {
+                    // ================= ГРУППА 1: СИСТЕМА, МОДЕЛЬ И ЖЕЛЕЗО (фиолетовый) =================
+                    SectionGroupHeader("Модель и железо", AccentSystem)
+                    CCard(AccentSystem) {
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CTitle("Устройство", CalmBlue, icon = DeviceIconType.PHONE)
+                            CTitle("Устройство", AccentSystem, icon = DeviceIconType.PHONE)
                             BasicText(
-                                "аптайм $uptimeText",
-                                style = TextStyle(color = CalmTextMuted, fontSize = 10.sp)
+                                "аптайм ${s.uptime}",
+                                style = TextStyle(color = AccentSystem.copy(alpha = 0.88f), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             )
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             MiniStatChip(
                                 label = "ИМЯ",
                                 value = d.deviceName,
-                                accent = CalmBlue,
+                                accent = AccentSystem,
                                 modifier = Modifier.weight(1f)
                             )
                             MiniStatChip(
                                 label = "МОДЕЛЬ",
                                 value = if (d.modelFriendly != null) "${d.modelFriendly} (${d.modelCode})" else d.modelCode,
-                                accent = CalmTeal,
+                                accent = AccentRam,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -516,20 +866,21 @@ fun DeviceScreen(onBack: () -> Unit) {
                             MiniStatChip(
                                 label = "ПРОИЗВОДИТЕЛЬ",
                                 value = d.manufacturer.replaceFirstChar { it.uppercase() },
-                                accent = CalmTextMuted,
+                                accent = Color(0xFF9AA8C8),
                                 modifier = Modifier.weight(0.8f)
                             )
                             MiniStatChip(
                                 label = "ПРОЦЕССОР",
                                 value = d.processor,
-                                accent = CalmBlue,
+                                accent = AccentSystem,
                                 modifier = Modifier.weight(1.2f)
                             )
                         }
                     }
+
                     // ================= ГРУППА 2: ПАМЯТЬ И НАКОПИТЕЛЬ =================
-                    SectionGroupHeader("Память и накопитель")
-                    CCard(CalmBlue, Modifier.fillMaxWidth()) {
+                    SectionGroupHeader("Память и накопитель", AccentRam)
+                    CCard(AccentRam) {
                         val ramTotalGb = d.ramTotalMb / 1024.0
                         val ramUsedGb = d.ramUsedMb / 1024.0
                         val ramFreeGb = ((d.ramTotalMb - d.ramUsedMb) / 1024.0).coerceAtLeast(0.0)
@@ -539,13 +890,22 @@ fun DeviceScreen(onBack: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CTitle("Оперативная память (RAM)", CalmBlue, icon = DeviceIconType.RAM)
+                            CTitle("Оперативная память (RAM)", AccentRam, icon = DeviceIconType.RAM)
                             BasicText(
                                 "${fmt1(ramUsedGb)} / ${fmt1(ramTotalGb)} ГБ",
                                 style = TextStyle(color = CalmTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             )
                         }
-                        RamModuleStrip(ramFrac, CalmBlue)
+                        CellGauge(
+                            fraction = ramFrac,
+                            cells = 16,
+                            accent = AccentRam,
+                            timeState = flowTime,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(20.dp),
+                            mode = GaugeMode.WARM_MEMORY
+                        )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             BasicText(
                                 "Занято: ${fmt1(ramUsedGb)} ГБ (${(ramFrac * 100).toInt()}%)",
@@ -553,11 +913,11 @@ fun DeviceScreen(onBack: () -> Unit) {
                             )
                             BasicText(
                                 "Свободно: ${fmt1(ramFreeGb)} ГБ",
-                                style = TextStyle(color = CalmTeal, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                style = TextStyle(color = AccentRam, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             )
                         }
                     }
-                    CCard(CalmTeal, Modifier.fillMaxWidth()) {
+                    CCard(AccentStorage) {
                         val stFrac = if (d.storageTotalGb > 0) (d.storageUsedGb / d.storageTotalGb).toFloat() else 0f
                         val stFree = (d.storageTotalGb - d.storageUsedGb).coerceAtLeast(0.0)
                         Row(
@@ -565,13 +925,22 @@ fun DeviceScreen(onBack: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CTitle("Внутренняя память", CalmTeal, icon = DeviceIconType.STORAGE)
+                            CTitle("Внутренняя память", AccentStorage, icon = DeviceIconType.STORAGE)
                             BasicText(
                                 "${fmt1(d.storageUsedGb)} / ${fmt1(d.storageTotalGb)} ГБ",
                                 style = TextStyle(color = CalmTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             )
                         }
-                        CBar(stFrac, CalmTeal)
+                        CellGauge(
+                            fraction = stFrac,
+                            cells = 16,
+                            accent = AccentStorage,
+                            timeState = flowTime,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(20.dp),
+                            mode = GaugeMode.WARM_MEMORY
+                        )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             BasicText(
                                 "Занято: ${fmt1(d.storageUsedGb)} ГБ (${(stFrac * 100).toInt()}%)",
@@ -579,27 +948,30 @@ fun DeviceScreen(onBack: () -> Unit) {
                             )
                             BasicText(
                                 "Свободно: ${fmt1(stFree)} ГБ",
-                                style = TextStyle(color = CalmTeal, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                style = TextStyle(color = AccentStorage, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             )
                         }
                     }
+
                     // ================= ГРУППА 3: ПИТАНИЕ И СВЯЗЬ =================
-                    SectionGroupHeader("Питание и связь")
-                    CCard(CalmTeal, Modifier.fillMaxWidth()) {
-                        val batColor = if (d.batteryPercent <= 20) CalmCoral else CalmTeal
+                    SectionGroupHeader("Питание и связь", AccentBattery)
+                    CCard(AccentBattery) {
+                        val percent = d.batteryPercent.coerceIn(0, 100)
+                        val levelColor = batteryLevelColor(percent)
+                        val etaText = fmtBatteryEta(percent, d.charging, s.forecast)
                         val fullMah = d.fullEstimateMah
                         val designMah = d.designMah
                         val healthText = if (fullMah != null && designMah != null && designMah > 0) {
-                            "≈ ${(fullMah * 100 / designMah).toInt().coerceIn(0, 100)}%"
+                            "≈ ${(fullMah * 100.0 / designMah).roundToInt().coerceIn(0, 100)}%"
                         } else {
                             "—"
                         }
-                        val live = batLive
-                        val currentText = live?.currentMa?.let { "${if (it > 0) "+" else ""}$it мА" } ?: "—"
+                        val live = s.live
+                        val currentText = live.currentMa?.let { "${if (it > 0) "+" else ""}$it мА" } ?: "—"
                         val powerSub = when {
-                            live?.powerW != null && live.voltageMv != null ->
-                            "${fmt1(live.powerW.toDouble())} Вт · ${fmt1(live.voltageMv / 1000.0)} В"
-                            live?.voltageMv != null -> "${fmt1(live.voltageMv / 1000.0)} В"
+                            live.powerW != null && live.voltageMv != null ->
+                                "${fmt1(live.powerW.toDouble())} Вт · ${fmt1(live.voltageMv / 1000.0)} В"
+                            live.voltageMv != null -> "${fmt1(live.voltageMv / 1000.0)} В"
                             else -> "ток АКБ"
                         }
                         Row(
@@ -609,42 +981,67 @@ fun DeviceScreen(onBack: () -> Unit) {
                         ) {
                             CTitle(
                                 text = if (d.charging) "Батарея · заряжается" else "Батарея",
-                                color = batColor,
+                                color = AccentBattery,
                                 icon = DeviceIconType.BATTERY,
                                 charging = d.charging
                             )
-                            BasicText(
-                                "${d.batteryPercent}%",
-                                style = TextStyle(color = batColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                BasicText(
+                                    etaText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(
+                                        color = if (d.charging) AccentBattery.copy(alpha = 0.95f) else Color(0xFFB9C6DE),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.1.sp
+                                    )
+                                )
+                                BasicText(
+                                    "$percent%",
+                                    style = TextStyle(color = levelColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                )
+                            }
                         }
-                        BatteryCellGauge(d.batteryPercent, batColor, Modifier.fillMaxWidth())
+                        BatteryGauge(
+                            percent = percent,
+                            accent = AccentBattery,
+                            levelColor = levelColor,
+                            charging = d.charging,
+                            timeState = flowTime,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(20.dp)
+                        )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             MiniStatChip(
                                 label = "ТОК / МОЩН.",
                                 value = currentText,
                                 sub = powerSub,
-                                accent = batColor,
+                                accent = AccentBattery,
                                 modifier = Modifier.weight(1.15f)
                             )
                             MiniStatChip(
                                 label = "НАГРЕВ",
                                 value = d.batteryTempC?.let { "${fmt1(it.toDouble())} °C" } ?: "—",
                                 sub = "АКБ",
-                                accent = CalmAmber,
-                                modifier = Modifier.weight(0.9f)
+                                accent = AccentWarm,
+                                modifier = Modifier.weight(0.85f)
                             )
                             MiniStatChip(
-                                label = "ЦИКЛЫ / РЕС.",
-                                value = if (cycleText == CYCLES_HIDDEN) healthText else "$cycleText ц.",
-                                sub = if (cycleText == CYCLES_HIDDEN) "ресурс АКБ" else healthText,
-                                accent = CalmBlue,
-                                modifier = Modifier.weight(0.95f)
+                                label = "ОСТАТОК РЕСУРСА",
+                                value = healthText,
+                                sub = "ёмкость АКБ",
+                                accent = AccentBattery,
+                                modifier = Modifier.weight(1.0f)
                             )
                         }
                     }
-                    CCard(CalmTeal, Modifier.fillMaxWidth()) {
-                        CTitle("Скорость интернета", CalmTeal, icon = DeviceIconType.NETWORK)
+                    CCard(AccentNetwork) {
+                        CTitle("Скорость интернета", AccentNetwork, icon = DeviceIconType.NETWORK)
                         val sp = speed
                         if (sp == null) {
                             HintText("Измеряю…")
@@ -655,10 +1052,10 @@ fun DeviceScreen(onBack: () -> Unit) {
                             } else {
                                 0f
                             }
-                            CBar(frac, CalmTeal)
+                            CBar(frac, AccentNetwork)
                             CRow("Подключение", sp.transport)
-                            CRow("Загрузка ↓", NeonSpeedText(sp.downBps), CalmTeal)
-                            CRow("Отдача ↑", NeonSpeedText(sp.upBps), CalmBlue)
+                            CRow("Загрузка ↓", NeonSpeedText(sp.downBps), AccentNetwork)
+                            CRow("Отдача ↑", NeonSpeedText(sp.upBps), AccentRam)
                         }
                     }
                 }
