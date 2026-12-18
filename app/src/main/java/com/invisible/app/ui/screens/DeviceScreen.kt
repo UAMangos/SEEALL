@@ -120,6 +120,19 @@ private fun readBatteryLiveStats(context: Context): BatteryLiveStats {
     return BatteryLiveStats(currentMa, voltageMv, powerW)
 }
 
+private fun readCycleCount(context: Context): Int? {
+    val intent = runCatching {
+        context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    }.getOrNull()
+    val fromIntent = if (Build.VERSION.SDK_INT >= 34) {
+        intent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)?.takeIf { it > 0 }
+    } else null
+    if (fromIntent != null) return fromIntent
+    return runCatching {
+        java.io.File("/sys/class/power_supply/battery/cycle_count").readText().trim().toInt()
+    }.getOrNull()?.takeIf { it > 0 }
+}
+
 @Composable
 private fun SectionIcon(type: DeviceIconType, tint: Color, charging: Boolean = false) {
     Canvas(Modifier.size(16.dp)) {
