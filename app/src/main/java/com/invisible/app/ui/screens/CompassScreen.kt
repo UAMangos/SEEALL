@@ -22,6 +22,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -157,6 +158,8 @@ fun CompassScreen(
 
     // true, пока выбран режим «Аврора»: у неё своя вибрация, тики сторон света отключены
     val liveMode = remember { mutableStateOf(false) }
+    // true, пока развёрнут большой глобус: звуков в этом режиме нет
+    val globeOpen = remember { mutableStateOf(false) }
 
     // свой источник координат: если вызывающий код их не передал, берём из GPS
     val gps = remember { CompassGps(context) }
@@ -182,7 +185,7 @@ fun CompassScreen(
     DisposableEffect(sound) { onDispose { sound.release() } }
     LaunchedEffect(sound) { sound.play(CompassSound.Cue.ENTER) }
     val spoofed = spoofLevel != 0
-    LaunchedEffect(spoofed) { if (spoofed) sound.play(CompassSound.Cue.SPOOF) }
+    LaunchedEffect(spoofed) { if (spoofed && !globeOpen.value) sound.play(CompassSound.Cue.SPOOF) }
     val engine = remember {
         CompassEngine(sensors.reading).also { en ->
             en.onMagneticAnomaly = { v -> anomalyCallback?.invoke(v) }
@@ -209,7 +212,10 @@ fun CompassScreen(
     }
     BackHandler(enabled = expandedEarth) { expandedEarth = false }
     // жесты глобуса работают только в развёрнутом режиме; при сворачивании ручной поворот и зум плавно возвращаются к курсу
-    LaunchedEffect(expandedEarth, gfx) { gfx.earth.manualEnabled = expandedEarth }
+    LaunchedEffect(expandedEarth, gfx) {
+        gfx.earth.manualEnabled = expandedEarth
+        globeOpen.value = expandedEarth
+    }
 
     LaunchedEffect(Unit) {
         val saved = CompassMode.fromId(SettingsRepository.compassMode(context).first())
@@ -306,7 +312,7 @@ fun CompassScreen(
                         northArmed = true
                     } else if (off < 3f && northArmed) {
                         northArmed = false
-                        if (!liveMode.value) sound.play(CompassSound.Cue.NORTH)
+                        if (!liveMode.value && !globeOpen.value) sound.play(CompassSound.Cue.NORTH)
                     }
                 }
             }
@@ -350,7 +356,7 @@ fun CompassScreen(
                     text = "Назад",
                     color = Cyan,
                     onClick = {
-                        AudioEngine.click()
+                        if (!expandedEarth) AudioEngine.click()
                         if (expandedEarth) {
                             expandedEarth = false
                         } else {
@@ -389,6 +395,7 @@ fun CompassScreen(
                             onStart = { gfx.earth.beginDrag() },
                             onDrag = { d -> gfx.earth.dragBy(d.x, d.y) },
                             onZoom = { z -> gfx.earth.zoomBy(z) },
+                            onRotate = { r -> gfx.earth.rotateBy(r) },
                             onEnd = { gfx.earth.endDrag() },
                             onDoubleTap = { gfx.earth.toggleZoom() }
                         )
@@ -608,6 +615,7 @@ private suspend fun PointerInputScope.detectGlobeGestures(
     onStart: () -> Unit,
     onDrag: (Offset) -> Unit,
     onZoom: (Float) -> Unit,
+    onRotate: (Float) -> Unit,
     onEnd: () -> Unit,
     onDoubleTap: () -> Unit
 ) {
@@ -621,6 +629,7 @@ private suspend fun PointerInputScope.detectGlobeGestures(
         val down = awaitFirstDown(requireUnconsumed = false)
         onStart()
         var zoomAcc = 1f
+        var rotAcc = 0f
         var panAcc = Offset.Zero
         var pastSlop = false
         var multi = false
@@ -632,16 +641,20 @@ private suspend fun PointerInputScope.detectGlobeGestures(
             val canceled = event.changes.any { it.isConsumed }
             if (!canceled) {
                 val zoomChange = event.calculateZoom()
+                val rotChange = event.calculateRotation()
                 val panChange = event.calculatePan()
                 if (!pastSlop) {
                     zoomAcc *= zoomChange
+                    rotAcc += rotChange
                     panAcc += panChange
                     val centroidSize = event.calculateCentroidSize(useCurrent = false)
-                    if (abs(1f - zoomAcc) * centroidSize > slop || panAcc.getDistance() > slop) pastSlop = true
+                    if (abs(1f - zoomAcc) * centroidSize > slop || panAcc.getDistance() > slop ||
+                        abs(rotAcc * 0.017453292f) * centroidSize > slop) pastSlop = true
                 }
                 if (pastSlop) {
                     if (panChange != Offset.Zero) onDrag(panChange)
                     if (zoomChange != 1f) onZoom(zoomChange)
+                    if (rotChange != 0f) onRotate(rotChange)
                     event.changes.forEach { if (it.positionChanged()) it.consume() }
                 }
             }

@@ -38,7 +38,7 @@ private const val REST_LAT = 18f
 private const val PARALLAX_K = 0.30f
 
 /** Ручное управление развёрнутым глобусом: максимум зума, зум двойного тапа, предел широты (полюса), затухание инерции, с. */
-private const val GLOBE_MAX_ZOOM = 4.5f
+private const val GLOBE_MAX_ZOOM = 12f
 private const val GLOBE_DBL_ZOOM = 2.6f
 private const val GLOBE_MAX_LAT = 85f
 private const val GLOBE_INERTIA_TAU = 0.55f
@@ -267,8 +267,11 @@ class EarthGlobe {
     private var lastRad = 0f
     private var lastHeading = 0f
     private var zoomGoal = 1f
+    private var frozenHeading = 0f
+    private var lockK = 0f
+    private var wasManual = false
 
-    /** Текущий масштаб глобуса 1..4.5x (щипок и двойной тап). */
+    /** Текущий масштаб глобуса 1..12x (щипок и двойной тап). */
     var userZoom = 1f
         private set
 
@@ -402,9 +405,10 @@ class EarthGlobe {
         time += dt
         if (time > 100_000f) time -= 100_000f
         stepView()
-        stepManual(dt)
-        lastHeading = headingDeg
-        stepBasis(headingDeg, parX, parY)
+        stepManual(dt, headingDeg)
+        val effHeading = headingDeg + lockK * angleDiff(frozenHeading, headingDeg)
+        lastHeading = effHeading
+        stepBasis(effHeading, parX * (1f - lockK), parY * (1f - lockK))
         pinFade += ((if (hasTarget) 1f else 0f) - pinFade) * (1f - exp(-dt / 0.5f))
 
         // ручной зум увеличивает шар вокруг его центра; со звёздами или зумом всё рисуется строго внутри Canvas
@@ -512,7 +516,7 @@ class EarthGlobe {
         lastDragNs = now
     }
 
-    /** Щипок: [factor] > 1 приближает. Масштаб ограничен 1..4.5x. */
+    /** Щипок: [factor] > 1 приближает. Масштаб ограничен 1..12x. */
     fun zoomBy(factor: Float) {
         if (!manualEnabled || !factor.isFinite() || factor <= 0f) return
         userZoom = (userZoom * factor).coerceIn(1f, GLOBE_MAX_ZOOM)
@@ -525,12 +529,22 @@ class EarthGlobe {
         zoomGoal = if (zoomGoal > 1.5f) 1f else GLOBE_DBL_ZOOM
     }
 
+    /** Поворот двумя пальцами: [deg] по часовой стрелке. Гироскоп и курс телефона в развёрнутом режиме глобус не поворачивают. */
+    fun rotateBy(deg: Float) {
+        if (!manualEnabled || !deg.isFinite()) return
+        frozenHeading = wrapLon(frozenHeading - deg)
+    }
+
     private fun applyOffset(dLat: Float, dLon: Float) {
         offLat = (offLat + dLat).coerceIn(-GLOBE_MAX_LAT - viewLat, GLOBE_MAX_LAT - viewLat)
         offLon = wrapLon(offLon + dLon)
     }
 
-    private fun stepManual(dt: Float) {
+    private fun stepManual(dt: Float, headingDeg: Float) {
+        // развёрнутый глобус не зависит от курса и наклона телефона: курс замораживается на входе, дальше глобус крутят только пальцы
+        if (manualEnabled && !wasManual) frozenHeading = headingDeg
+        wasManual = manualEnabled
+        lockK += ((if (manualEnabled) 1f else 0f) - lockK) * (1f - exp(-dt / 0.25f))
         if (manualEnabled) {
             if (!dragging && (velLat != 0f || velLon != 0f)) {
                 applyOffset(velLat * dt, velLon * dt)
@@ -559,19 +573,19 @@ class EarthGlobe {
         }
     }
 
-    /** Звёзды на бесконечно далёкой сфере: вращаются тем же базисом, что и глобус; видна передняя полусфера, горизонт за краями Canvas. */
+    /** Звёзды на бесконечно далёкой сфере: неподвижны относительно экрана (не вращаются); видна передняя полусфера, горизонт за краями Canvas. */
     private fun drawStars(ds: DrawScope, cx: Float, cy: Float, alpha: Float, u: Float) {
         val w = ds.size.width
         val h = ds.size.height
-        val s = hypot(maxOf(cx, w - cx), maxOf(cy, h - cy)) * 1.02f
+        val s = hypot(w * 0.5f, h * 0.5f) * 1.02f
         for (i in 0 until STAR_COUNT) {
             val dx = starDir[i * 3]
             val dy = starDir[i * 3 + 1]
             val dz = starDir[i * 3 + 2]
-            val sz = dx * basis[6] + dy * basis[7] + dz * basis[8]
+            val sz = dz
             if (sz <= 0.02f) continue
-            val px = cx + (dx * basis[0] + dy * basis[1] + dz * basis[2]) * s
-            val py = cy + (dx * basis[3] + dy * basis[4] + dz * basis[5]) * s
+            val px = w * 0.5f + dx * s
+            val py = h * 0.5f + dy * s
             if (px < -4f || px > w + 4f || py < -4f || py > h + 4f) continue
             val bri = starBri[i]
             val tw = 0.82f + 0.18f * sin(time * (0.8f + 1.7f * bri) + starPhase[i])
