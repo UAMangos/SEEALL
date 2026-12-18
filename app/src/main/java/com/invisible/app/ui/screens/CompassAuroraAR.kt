@@ -405,14 +405,64 @@ internal class CamController(
     }
 }
 
+/** Fallback-шейдер «ночное небо» (звёзды + лёгкое сияние) — работает везде без AGSL-компиляции. */
+private const val FALLBACK_SHADER = """
+uniform float2 iResolution;
+uniform float iTime;
+uniform float2 iTan;
+uniform float3 iRow0;
+uniform float3 iRow1;
+uniform float3 iRow2;
+uniform float iAim;
+uniform float iPulse;
+uniform float iHasCam;
+
+float hash12(float2 p) {
+  float3 p3 = fract(float3(p.x, p.y, p.x) * 0.1031);
+  p3 += dot(p3, float3(p3.y, p3.z, p3.x) + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+half4 main(float2 fragCoord) {
+  float t = iTime;
+  float2 ndc = float2(fragCoord.x / iResolution.x * 2.0 - 1.0, 1.0 - fragCoord.y / iResolution.y * 2.0);
+  float3 rd = normalize(float3(ndc.x * iTan.x, ndc.y * iTan.y, -1.0));
+  float3 w = float3(dot(iRow0, rd), dot(iRow1, rd), dot(iRow2, rd));
+  float az = atan(w.x, w.y);
+  float el = asin(clamp(w.z, -1.0, 1.0));
+  
+  // Базовое небо
+  float3 sky = mix(float3(0.004, 0.008, 0.02), float3(0.01, 0.03, 0.07), smoothstep(-0.1, 0.9, el));
+  sky = mix(sky * 0.3, sky, smoothstep(-0.02, 0.02, el));
+  
+  // Звёзды
+  float2 sp = float2(az, el) * 70.0;
+  float sid = hash12(floor(sp));
+  float st = step(0.985, sid) * (1.0 - smoothstep(0.0, 0.45, length(fract(sp) - 0.5))) * (0.5 + 0.5 * sin(t * 2.5 + sid * 60.0));
+  sky += float3(0.8, 0.9, 1.0) * st * 0.8 * smoothstep(0.0, 0.1, el);
+  
+  // Лёгкое сияние на севере (az=0)
+  float aurora = exp(-az * az / 0.5) * smoothstep(-0.05, 0.1, el) * (0.3 + 0.5 * sin(t * 0.7));
+  sky += float3(0.1, 1.0, 0.5) * aurora * 0.15;
+  
+  return half4(half3(clamp(sky, 0.0, 1.0)), half(1.0));
+}
+"""
+
 @Composable
 fun CompassAuroraAR(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val snap = rememberRotSnapshot()
     val u = remember { AuroraUniforms() }
-    val shader = remember { RuntimeShader(AURORA_SHADER) }
-    val brush = remember { ShaderBrush(shader) }
     val haptic = LocalHapticFeedback.current
+    
+    // Создаём основной шейдер с защитой через runCatching
+    val shader = remember {
+        runCatching { RuntimeShader(AURORA_SHADER) }.getOrElse {
+            RuntimeShader(FALLBACK_SHADER)
+        }
+    }
+    val brush = remember { ShaderBrush(shader) }
 
     val granted = remember {
         mutableStateOf(

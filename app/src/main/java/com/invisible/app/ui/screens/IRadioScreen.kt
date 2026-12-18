@@ -1,5 +1,7 @@
 package com.invisible.app.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.RuntimeShader
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -8,6 +10,8 @@ import android.media.MediaPlayer
 import android.media.audiofx.Visualizer
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -78,6 +82,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -279,8 +284,9 @@ private class RadioPlayer {
 // =====================================================================================
 
 /**
- * Слушает FFT собственного потока MediaPlayer (без разрешений) и отдаёт в UI-поток
- * сырую «низкочастотную» энергию 0..1. Если Visualizer недоступен, [live] = false,
+ * Слушает FFT собственного потока MediaPlayer и отдаёт в UI-поток
+ * сырую «низкочастотную» энергию 0..1. Требует разрешения RECORD_AUDIO.
+ * Если разрешения нет или Visualizer недоступен, [live] = false,
  * и вызывающий код включает мягкий органический резервный ритм.
  */
 private class RadioPulseTap {
@@ -297,9 +303,21 @@ private class RadioPulseTap {
     var live: Boolean = false
         private set
 
-    fun attach(sessionId: Int) {
+    fun attach(context: android.content.Context, sessionId: Int) {
         detach()
         if (sessionId <= 0) return
+        
+        // Проверка разрешения RECORD_AUDIO перед созданием Visualizer
+        val hasRecordPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        
+        if (!hasRecordPermission) {
+            live = false
+            raw = 0f
+            return
+        }
+        
         try {
             val vz = Visualizer(sessionId)
             vz.enabled = false
@@ -547,8 +565,9 @@ fun IRadioScreen(onBack: () -> Unit) {
         }
     }
 
-    DisposableEffect(audioSession) {
-        pulseTap.attach(audioSession)
+    val context = LocalContext.current
+    DisposableEffect(audioSession, context) {
+        pulseTap.attach(context, audioSession)
         onDispose { pulseTap.detach() }
     }
 

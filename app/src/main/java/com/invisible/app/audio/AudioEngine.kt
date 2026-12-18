@@ -66,6 +66,10 @@ object AudioEngine {
     @Volatile
     private var gpsGen = 0
 
+    /** Текущий поток затухания (fade), чтобы прерывать предыдущий при запуске нового. */
+    @Volatile
+    private var currentFadeThread: Thread? = null
+
     private val cache = java.util.concurrent.ConcurrentHashMap<String, ShortArray>()
     private val keyLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
@@ -520,20 +524,29 @@ object AudioEngine {
     }
 
     private fun fadeAndReleasePlayer(mp: MediaPlayer, durationMs: Long) {
-        Thread {
+        // Прерываем предыдущий поток затухания, если он ещё работает
+        val prevThread = currentFadeThread
+        if (prevThread != null && prevThread.isAlive) {
+            prevThread.interrupt()
+        }
+        
+        val fadeThread = Thread {
             try {
                 val steps = (durationMs / 30L).toInt().coerceAtLeast(1)
                 for (s in 1..steps) {
+                    if (Thread.interrupted()) return@Thread
                     val g = (0.5 * (1.0 + cos(PI * s.toDouble() / steps))).toFloat() * HOME_MP3_VOLUME
                     runCatching { mp.setVolume(g, g) }
                     Thread.sleep(30L)
                 }
+            } catch (e: InterruptedException) {
+                // Нормальное завершение по прерыванию
             } catch (_: Exception) {
             } finally {
                 runCatching { mp.stop() }
                 runCatching { mp.release() }
             }
-        }.start()
+        }.also { currentFadeThread = it }.start()
     }
 
     // ------------------------------------------------------- музыка заставки
@@ -662,20 +675,30 @@ object AudioEngine {
     }
 
     private fun fadeAndRelease(tr: AudioTrack, durationMs: Long) {
-        Thread {
+        // Прерываем предыдущий поток затухания, если он ещё работает
+        val prevThread = currentFadeThread
+        if (prevThread != null && prevThread.isAlive) {
+            prevThread.interrupt()
+        }
+        
+        val fadeThread = Thread {
             try {
                 val steps = (durationMs / 30L).toInt().coerceAtLeast(1)
                 for (s in 1..steps) {
+                    // Проверяем флаг прерывания
+                    if (Thread.interrupted()) return@Thread
                     val g = (0.5 * (1.0 + cos(PI * s.toDouble() / steps))).toFloat()
                     runCatching { tr.setVolume(g) }
                     Thread.sleep(30L)
                 }
+            } catch (e: InterruptedException) {
+                // Нормальное завершение по прерыванию
             } catch (_: Exception) {
             } finally {
                 runCatching { tr.stop() }
                 runCatching { tr.release() }
             }
-        }.start()
+        }.also { currentFadeThread = it }.start()
     }
 
     private fun has(s: String, vararg keys: String): Boolean = keys.any { s.contains(it) }

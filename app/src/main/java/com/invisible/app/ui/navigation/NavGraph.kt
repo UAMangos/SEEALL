@@ -24,12 +24,13 @@ import com.invisible.app.ui.screens.WifiRadarScreen
 
 // Пружинные переходы вместо tween: при предиктивном «Назад» (жест свайпа от края) экран
 // следует за пальцем, а при отпускании плавно доезжает до конца или возвращается.
+// Заданные параметры: dampingRatio = 0.85f (без переколбасываний), stiffness = Spring.StiffnessMediumLow
 private val NavFadeSpec = spring<Float>(
-    dampingRatio = Spring.DampingRatioNoBouncy,
+    dampingRatio = 0.85f,
     stiffness = Spring.StiffnessMediumLow
 )
 private val NavScaleSpec = spring<Float>(
-    dampingRatio = Spring.DampingRatioLowBouncy,
+    dampingRatio = 0.85f,
     stiffness = Spring.StiffnessMediumLow
 )
 

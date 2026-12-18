@@ -883,6 +883,8 @@ private fun SatelliteEarthView(
     val ctxV = LocalContext.current
     val vibrator = remember(ctxV) { gpsVibrator(ctxV) }
     DisposableEffect(vibrator) { onDispose { runCatching { vibrator?.cancel() } } }
+    // Гарантированная отмена фоновых загрузок тайлов при уходе с экрана
+    DisposableEffect(Unit) { onDispose { com.invisible.app.ui.components.TileStore.shutdown() } }
     // фотореалистичный AGSL-глобус (текстуры NASA, огни городов, терминатор); камера берётся из GpsEarth в drawSpace
     val globe = remember { EarthGlobe() }
     LaunchedEffect(globe) { globe.loadTextures(ctxV) }

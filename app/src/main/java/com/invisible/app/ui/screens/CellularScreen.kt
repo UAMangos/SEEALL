@@ -26,6 +26,10 @@ import android.telephony.CellInfoNr
 import android.telephony.CellInfoWcdma
 import android.telephony.CellSignalStrengthNr
 import android.telephony.TelephonyManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -537,14 +541,16 @@ private fun isFreshLocation(l: Location): Boolean =
     (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000L <= 15_000L
 
 /**
- * Живая позиция телефона (раз в секунду по GPS, сеть — запасной вариант). Старая «последняя известная» позиция
- * годится только для старта: по ней замеры не берутся, они требуют свежей точки.
+ * Живая позиция телефона: в активном состоянии — часто (GPS 2500ms/5m, Network 3000ms/10m),
+ * в фоне — редко (GPS 10000ms/10m, Network 15000ms/50m) для экономии батареи.
+ * Старая «последняя известная» позиция годится только для старта.
  */
 @SuppressLint("MissingPermission")
 @Composable
 private fun rememberLiveLocation(context: Context): State<Location?> {
     val state = remember { mutableStateOf<Location?>(null) }
-    DisposableEffect(context) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         state.value = lastKnown(context)
         val listener = object : LocationListener {
@@ -562,19 +568,76 @@ private fun rememberLiveLocation(context: Context): State<Location?> {
             override fun onProviderEnabled(provider: String) {}
             override fun onProviderDisabled(provider: String) {}
         }
-        try {
-            if (lm != null) {
-                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, listener, Looper.getMainLooper())
+        
+        // Динамические интервалы в зависимости от состояния жизненного цикла
+        var currentGpsInterval = 2500L
+        var currentNetworkInterval = 3000L
+        var currentGpsDistance = 5f
+        var currentNetworkDistance = 10f
+        
+        fun requestUpdates() {
+            try {
+                if (lm != null) {
+                    if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                        lm.requestLocationUpdates(
+                            LocationManager.GPS_PROVIDER, 
+                            currentGpsInterval, 
+                            currentGpsDistance, 
+                            listener, 
+                            Looper.getMainLooper()
+                        )
+                    }
+                    if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                        lm.requestLocationUpdates(
+                            LocationManager.NETWORK_PROVIDER, 
+                            currentNetworkInterval, 
+                            currentNetworkDistance, 
+                            listener, 
+                            Looper.getMainLooper()
+                        )
+                    }
                 }
-                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, listener, Looper.getMainLooper())
-                }
+            } catch (_: Exception) {
+                // нет разрешения или провайдера
             }
-        } catch (_: Exception) {
-            // нет разрешения или провайдера: остаётся последняя известная позиция
         }
-        onDispose { lm?.removeUpdates(listener) }
+        
+        fun removeUpdates() {
+            lm?.removeUpdates(listener)
+        }
+        
+        // Наблюдатель жизненного цикла для переключения интервалов
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    // Активное состояние: частые обновления
+                    currentGpsInterval = 2500L
+                    currentNetworkInterval = 3000L
+                    currentGpsDistance = 5f
+                    currentNetworkDistance = 10f
+                    removeUpdates()
+                    requestUpdates()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    // Фоновое состояние: редкие обновления для экономии батареи
+                    currentGpsInterval = 10000L
+                    currentNetworkInterval = 15000L
+                    currentGpsDistance = 10f
+                    currentNetworkDistance = 50f
+                    removeUpdates()
+                    requestUpdates()
+                }
+                else -> Unit // Игнорируем остальные события жизненного цикла
+            }
+        }
+        
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        requestUpdates()
+        
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            removeUpdates()
+        }
     }
     return state
 }

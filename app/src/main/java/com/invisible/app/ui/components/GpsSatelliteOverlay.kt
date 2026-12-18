@@ -96,7 +96,7 @@ private fun tileColorFilter(): ColorMatrixColorFilter {
  * Все структуры на примитивных массивах: чтение из draw-пути ([get], [request]) не создаёт объектов
  * (ни боксинга Long в стандартных кэше и множествах, ни итераторов).
  */
-private object TileStore {
+internal object TileStore {
     private val lock = Any()
 
     // кэш: отсортированные по ключу массивы, вытеснение по давности обращения
@@ -115,7 +115,8 @@ private object TileStore {
     private var failedHead = 0
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(8))
+    private val job = SupervisorJob()
+    private val scope = CoroutineScope(job + Dispatchers.IO.limitedParallelism(8))
 
     fun key(z: Int, x: Int, y: Int): Long = (z.toLong() shl 48) or (x.toLong() shl 24) or y.toLong()
 
@@ -216,6 +217,11 @@ private object TileStore {
         } finally {
             c.disconnect()
         }
+    }
+
+    /** Отменяет все фоновые загрузки тайлов и очищает очередь. */
+    fun shutdown() {
+        job.cancel()
     }
 }
 
