@@ -60,7 +60,7 @@ object DeviceManager {
             stUsed = (total - free) / gb
         }
 
-        // Батарея
+        // Батарея: только официальный Android API (без root, подходит для Samsung One UI)
         val bat = runCatching {
             context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         }.getOrNull()
@@ -72,8 +72,12 @@ object DeviceManager {
         val status = bat?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
-
         val full = status == BatteryManager.BATTERY_STATUS_FULL
+        val plugged = bat?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val health = bat?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN)
+            ?: BatteryManager.BATTERY_HEALTH_UNKNOWN
+        val tech = bat?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)?.trim().orEmpty()
+
         val metrics = readBatteryMetrics(context, percent, charging, full)
 
         return DeviceInfo(
@@ -91,9 +95,13 @@ object DeviceManager {
             batteryPercent = percent,
             charging = charging,
             currentMa = metrics.currentMa,
+            currentAvgMa = metrics.currentAvgMa,
             chargeNowMah = metrics.chargeNowMah,
             fullEstimateMah = metrics.fullEstimateMah,
-            designMah = metrics.designMah
+            designMah = metrics.designMah,
+            batteryHealth = healthLabel(health),
+            powerSource = powerSourceLabel(plugged),
+            batteryTechnology = if (tech.isBlank()) "—" else tech
         )
     }
 
@@ -119,32 +127,40 @@ object DeviceManager {
 
     private class BatteryMetrics(
         val currentMa: Int?,
+        val currentAvgMa: Int?,
         val chargeNowMah: Int?,
         val fullEstimateMah: Int?,
         val designMah: Int?
     )
 
     /**
-     * Ток и ёмкость через BatteryManager.
-     *  - CURRENT_NOW у разных производителей приходит в мкА или в мА, а знак у части телефонов
-     *    инвертирован. Единицы определяем по величине (десятки тысяч и больше: мкА), а знак
-     *    берём из состояния зарядки: идёт зарядка — «+», иначе «−».
+     * Ток и ёмкость через BatteryManager (официальный API, без root).
+     *  - CURRENT_NOW / CURRENT_AVERAGE у разных производителей приходят в мкА или в мА,
+     *    а знак у части телефонов инвертирован. Единицы определяем по величине
+     *    (>= 10_000 считаем мкА), знак берём из состояния зарядки: зарядка — «+», иначе «−».
+     *  - Для прогноза времени предпочтителен CURRENT_AVERAGE (стабильнее на Samsung S24);
+     *    CURRENT_NOW оставляем для отображения мгновенного тока.
      *  - CHARGE_COUNTER обычно в мкАч (иногда в мАч).
-     *  - Проектную ёмкость отдаёт скрытый PowerProfile (через рефлексию, может быть недоступен).
+     *  - Проектную ёмкость отдаёт скрытый PowerProfile (рефлексия; на части устройств недоступен).
      */
     private fun readBatteryMetrics(context: Context, percent: Int, charging: Boolean, full: Boolean): BatteryMetrics {
         val bm = runCatching { context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager }.getOrNull()
 
-        val currentMa = runCatching {
-            val raw = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE
-            if (raw == Int.MIN_VALUE) {
+        fun readCurrent(prop: Int): Int? = runCatching {
+            val raw = bm?.getIntProperty(prop) ?: Int.MIN_VALUE
+            if (raw == Int.MIN_VALUE || raw == 0) {
                 null
             } else {
                 val mag = abs(raw.toLong())
+                // Отсечка нереальных значений (шум драйвера)
+                if (mag < 5L || mag > 20_000_000L) return@runCatching null
                 val ma = (if (mag >= 10_000L) mag / 1000L else mag).toInt()
-                if (ma == 0) 0 else if (charging || full) ma else -ma
+                if (ma == 0) null else if (charging || full) ma else -ma
             }
         }.getOrNull()
+
+        val currentMa = readCurrent(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        val currentAvgMa = readCurrent(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
 
         val chargeNowMah = runCatching {
             val raw = bm?.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: Long.MIN_VALUE
@@ -160,6 +176,24 @@ object DeviceManager {
             null
         }
 
-        return BatteryMetrics(currentMa, chargeNowMah, fullEstimate, designMah)
+        return BatteryMetrics(currentMa, currentAvgMa, chargeNowMah, fullEstimate, designMah)
+    }
+
+    private fun healthLabel(health: Int): String = when (health) {
+        BatteryManager.BATTERY_HEALTH_GOOD -> "хорошее"
+        BatteryManager.BATTERY_HEALTH_OVERHEAT -> "перегрев"
+        BatteryManager.BATTERY_HEALTH_DEAD -> "изношена"
+        BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "перенапряжение"
+        BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "сбой"
+        BatteryManager.BATTERY_HEALTH_COLD -> "переохлаждение"
+        else -> "—"
+    }
+
+    private fun powerSourceLabel(plugged: Int): String = when (plugged) {
+        BatteryManager.BATTERY_PLUGGED_AC -> "сеть (AC)"
+        BatteryManager.BATTERY_PLUGGED_USB -> "USB"
+        BatteryManager.BATTERY_PLUGGED_WIRELESS -> "беспроводная"
+        BatteryManager.BATTERY_PLUGGED_DOCK -> "док"
+        else -> "не подключено"
     }
 }

@@ -133,8 +133,12 @@ private enum class GaugeMode { BATTERY, WARM_MEMORY }
 
 private data class BatteryLiveStats(
     val currentMa: Int?,
+    val currentAvgMa: Int?,
     val voltageMv: Int?,
-    val powerW: Float?
+    val powerW: Float?,
+    val powerSource: String,
+    val batteryHealth: String,
+    val batteryTechnology: String
 )
 
 private data class BatteryForecast(
@@ -163,26 +167,83 @@ private fun fmtUptime(): String {
 
 private fun readBatteryLiveStats(context: Context): BatteryLiveStats {
     val bm = runCatching { context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager }.getOrNull()
-    val rawCurrent = runCatching {
-        bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)?.takeIf { it != Int.MIN_VALUE && it != 0 }
+
+    fun readCurrent(prop: Int): Int? = runCatching {
+        val raw = bm?.getIntProperty(prop) ?: Int.MIN_VALUE
+        if (raw == Int.MIN_VALUE || raw == 0) null
+        else {
+            val mag = abs(raw.toLong())
+            // Отсечка нереальных значений (шум драйвера)
+            if (mag < 5L || mag > 20_000_000L) null
+            else {
+                val ma = (if (mag >= 10_000L) mag / 1000L else mag).toInt()
+                if (ma == 0) null else ma
+            }
+        }
     }.getOrNull()
-    val currentMa = rawCurrent?.let { if (abs(it) > 20_000) it / 1000 else it }
+
+    val rawNow = readCurrent(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+    val rawAvg = readCurrent(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
 
     val intent = runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
     val rawVolt = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }
     val voltageMv = rawVolt?.let { if (it < 100) it * 1000 else it }
+    val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+    val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+    val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+    val health = intent?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN)
+        ?: BatteryManager.BATTERY_HEALTH_UNKNOWN
+    val tech = intent?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)?.trim().orEmpty()
 
+    fun signed(ma: Int?): Int? {
+        if (ma == null || ma == 0) return null
+        val mag = abs(ma)
+        // На части устройств знак инвертирован — доверяем статусу зарядки.
+        return if (charging) mag else -mag
+    }
+    val currentMa = signed(rawNow)
+    val currentAvgMa = signed(rawAvg)
     val powerW = if (currentMa != null && voltageMv != null) {
         (abs(currentMa) * voltageMv) / 1_000_000f
     } else null
 
-    return BatteryLiveStats(currentMa, voltageMv, powerW)
+    val healthText = when (health) {
+        BatteryManager.BATTERY_HEALTH_GOOD -> "хорошее"
+        BatteryManager.BATTERY_HEALTH_OVERHEAT -> "перегрев"
+        BatteryManager.BATTERY_HEALTH_DEAD -> "изношена"
+        BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "перенапряжение"
+        BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "сбой"
+        BatteryManager.BATTERY_HEALTH_COLD -> "переохлаждение"
+        else -> "—"
+    }
+    val sourceText = when (plugged) {
+        BatteryManager.BATTERY_PLUGGED_AC -> "сеть (AC)"
+        BatteryManager.BATTERY_PLUGGED_USB -> "USB"
+        BatteryManager.BATTERY_PLUGGED_WIRELESS -> "беспроводная"
+        BatteryManager.BATTERY_PLUGGED_DOCK -> "док"
+        else -> "не подключено"
+    }
+
+    return BatteryLiveStats(
+        currentMa = currentMa,
+        currentAvgMa = currentAvgMa,
+        voltageMv = voltageMv,
+        powerW = powerW,
+        powerSource = sourceText,
+        batteryHealth = healthText,
+        batteryTechnology = if (tech.isBlank()) "—" else tech
+    )
 }
 
 /** Полная ёмкость АКБ: оценка по уровню, проектная PowerProfile или пересчёт из CHARGE_COUNTER. */
 private fun batteryFullCapacityMah(d: DeviceInfo): Double? {
     d.fullEstimateMah?.takeIf { it in 100..30_000 }?.let { return it.toDouble() }
     d.designMah?.takeIf { it in 100..30_000 }?.let { return it.toDouble() }
+    // Samsung S24 / S24+ / S24 Ultra (SM-S921/SM-S926/SM-S928) — fallback без root.
+    val model = d.modelCode.uppercase(Locale.US)
+    if (model.startsWith("SM-S921")) return 4000.0
+    if (model.startsWith("SM-S926")) return 4900.0
+    if (model.startsWith("SM-S928")) return 5000.0
     val now = d.chargeNowMah?.takeIf { it > 0 } ?: return null
     if (d.batteryPercent <= 0) return null
     return now * 100.0 / d.batteryPercent
@@ -204,13 +265,16 @@ private fun estimateChargeRemainingMs(
     }.getOrDefault(-1L)
     if (fromSystem in 1L..(48L * 3_600_000L)) return fromSystem
 
-    val currentMa = d.currentMa?.takeIf { it > 5 }?.toFloat()
-        ?: avgChargeMa?.takeIf { it > 5f }
+    val currentMa = d.currentAvgMa?.takeIf { it > 5 }?.toDouble()
+        ?: avgChargeMa?.takeIf { it > 5f }?.toDouble()
+        ?: d.currentMa?.takeIf { it > 5 }?.toDouble()
         ?: return null
     val fullMah = batteryFullCapacityMah(d) ?: return null
     val remainMah = fullMah * (100 - d.batteryPercent) / 100.0
     if (remainMah <= 0.0) return 0L
-    return (remainMah / currentMa * 3_600_000.0).toLong().coerceAtLeast(60_000L)
+    // запас ~10% (и больше ближе к 100%) на CV-фазу зарядки.
+    val tailFactor = if (d.batteryPercent >= 85) 1.15 else 1.10
+    return (remainMah / currentMa * 3_600_000.0 * tailFactor).toLong().coerceAtLeast(60_000L)
 }
 
 /** Время до полного разряда: остаток заряда делится на сглаженное потребление тока. */
@@ -220,6 +284,7 @@ private fun estimateDischargeRemainingMs(d: DeviceInfo, avgDischargeMa: Float?):
     val remainMah = d.chargeNowMah?.takeIf { it in 1..30_000 }?.toDouble()?.coerceAtMost(fullMah * 1.05)
         ?: (fullMah * d.batteryPercent / 100.0)
     val currentMa = avgDischargeMa?.takeIf { it > 5f }?.toDouble()
+        ?: d.currentAvgMa?.let { if (it < -5) -it.toDouble() else null }
         ?: d.currentMa?.let { if (it < -5) -it.toDouble() else null }
         ?: return null
     val ms = (remainMah / currentMa * 3_600_000.0).toLong()
@@ -786,28 +851,43 @@ fun DeviceScreen(onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
+        // скользящее среднее тока (мА) для устойчивого прогноза без root.
         var avgDischargeMa: Float? = null
         var avgChargeMa: Float? = null
+        var lastCharging: Boolean? = null
+        var samples = 0
         while (true) {
             val next = withContext(Dispatchers.IO) {
                 val dev = DeviceManager.read(context)
                 val live = readBatteryLiveStats(context)
-                val cur = dev.currentMa
-                if (dev.charging) avgDischargeMa = null
+                val chargingNow = dev.charging
+                if (lastCharging != null && lastCharging != chargingNow) {
+                    // смена режима: сбрасываем сглаживание, чтобы прогноз не врал.
+                    avgDischargeMa = null
+                    avgChargeMa = null
+                    samples = 0
+                }
+                lastCharging = chargingNow
+                // для прогноза берём CURRENT_AVERAGE (стабильнее на Samsung S24), иначе CURRENT_NOW.
+                val cur = dev.currentAvgMa ?: dev.currentMa
                 if (cur != null) {
                     if (cur < -5) {
-                        val mag = -cur.toFloat()
+                        val mag = (-cur).toFloat()
                         avgDischargeMa = avgDischargeMa?.let { it + (mag - it) * 0.20f } ?: mag
+                        avgChargeMa = null
                     } else if (cur > 5) {
                         avgChargeMa = avgChargeMa?.let { it + (cur - it) * 0.20f } ?: cur.toFloat()
+                        avgDischargeMa = null
                     }
                 }
-                val chargeMs = if (dev.charging) estimateChargeRemainingMs(context, dev, avgChargeMa) else null
-                val dischargeMs = if (!dev.charging) estimateDischargeRemainingMs(dev, avgDischargeMa) else null
+                samples += 1
+                val stable = samples >= 2
+                val chargeMs = if (chargingNow && stable) estimateChargeRemainingMs(context, dev, avgChargeMa) else null
+                val dischargeMs = if (!chargingNow && stable) estimateDischargeRemainingMs(dev, avgDischargeMa) else null
                 DeviceSample(dev, live, BatteryForecast(chargeMs, dischargeMs), fmtUptime())
             }
             sample = next
-            delay(2000)
+            delay(2500)
         }
     }
 
@@ -967,60 +1047,26 @@ fun DeviceScreen(onBack: () -> Unit) {
                             "—"
                         }
                         val live = s.live
-                        val currentText = live.currentMa?.let { "${if (it > 0) "+" else ""}$it мА" } ?: "—"
-                        val powerSub = when {
-                            live.powerW != null && live.voltageMv != null ->
-                                "${fmt1(live.powerW.toDouble())} Вт · ${fmt1(live.voltageMv / 1000.0)} В"
-                            live.voltageMv != null -> "${fmt1(live.voltageMv / 1000.0)} В"
-                            else -> "ток АКБ"
-                        }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CTitle(
-                                text = if (d.charging) "Батарея · заряжается" else "Батарея",
-                                color = AccentBattery,
-                                icon = DeviceIconType.BATTERY,
-                                charging = d.charging
-                            )
-                            Column(
-                                horizontalAlignment = Alignment.End,
-                                verticalArrangement = Arrangement.spacedBy(1.dp)
-                            ) {
-                                BasicText(
-                                    etaText,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    style = TextStyle(
-                                        color = if (d.charging) AccentBattery.copy(alpha = 0.95f) else Color(0xFFB9C6DE),
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.1.sp
-                                    )
-                                )
-                                BasicText(
-                                    "$percent%",
-                                    style = TextStyle(color = levelColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                )
+                        val shownCurrent = live.currentAvgMa ?: live.currentMa
+                        val currentText = shownCurrent?.let {
+                            val sign = if (it > 0) "+" else ""
+                            " мА"
+                        } ?: "—"
+                        val currentSub = when {
+                            live.powerW != null && live.voltageMv != null -> {
+                                val base = " Вт ·  мВ"
+                                if (live.currentAvgMa != null) " · усредн." else base
                             }
+                            live.voltageMv != null -> " мВ"
+                            live.currentAvgMa != null -> "усреднённый ток"
+                            live.currentMa != null -> "мгновенный ток"
+                            else -> "ток недоступен"
                         }
-                        BatteryGauge(
-                            percent = percent,
-                            accent = AccentBattery,
-                            levelColor = levelColor,
-                            charging = d.charging,
-                            timeState = flowTime,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(20.dp)
-                        )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             MiniStatChip(
                                 label = "ТОК / МОЩН.",
                                 value = currentText,
-                                sub = powerSub,
+                                sub = currentSub,
                                 accent = AccentBattery,
                                 modifier = Modifier.weight(1.15f)
                             )
@@ -1034,11 +1080,14 @@ fun DeviceScreen(onBack: () -> Unit) {
                             MiniStatChip(
                                 label = "ОСТАТОК РЕСУРСА",
                                 value = healthText,
-                                sub = "ёмкость АКБ",
+                                sub = " · ",
                                 accent = AccentBattery,
                                 modifier = Modifier.weight(1.0f)
                             )
                         }
+                        CRow("Источник питания", live.powerSource)
+                        CRow("Состояние АКБ", live.batteryHealth)
+                        CRow("Технология", live.batteryTechnology)
                     }
                     CCard(AccentNetwork) {
                         CTitle("Скорость интернета", AccentNetwork, icon = DeviceIconType.NETWORK)

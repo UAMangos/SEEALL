@@ -16,10 +16,18 @@ data class DeviceInfo(
     val charging: Boolean,
     /** Ток батареи в мА: «+» идёт зарядка, «−» идёт разряд. null, если система не отдаёт. */
     val currentMa: Int? = null,
+    /** Усреднённый ток батареи (CURRENT_AVERAGE), мА. Более стабильный для прогноза времени. */
+    val currentAvgMa: Int? = null,
     /** Текущий накопленный заряд (CHARGE_COUNTER), мАч. */
     val chargeNowMah: Int? = null,
     /** Расчётная полная ёмкость по уровню заряда, мАч. */
     val fullEstimateMah: Int? = null,
     /** Проектная ёмкость из PowerProfile, мАч. */
-    val designMah: Int? = null
+    val designMah: Int? = null,
+    /** Состояние здоровья АКБ по данным системы (EXTRA_HEALTH). */
+    val batteryHealth: String = "—",
+    /** Источник питания: USB/сеть/беспроводная/не подключено. */
+    val powerSource: String = "—",
+    /** Технология АКБ (обычно Li-ion). */
+    val batteryTechnology: String = "—"
 )
