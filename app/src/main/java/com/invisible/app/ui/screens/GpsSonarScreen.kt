@@ -338,7 +338,7 @@ private fun GpsContent() {
     // Фиксируем момент открытия экрана: любые старые кэшированные точки (до открытия) игнорируются
     val screenStartNanos = remember { android.os.SystemClock.elapsedRealtimeNanos() }
 
-    // Проверка только свежей живой спутниковой точки LocationManager.GPS_PROVIDER на подмену (без getLastKnownLocation)
+    // Проверка только свежей живой спутниковой точки LocationManager.GPS_PROVIDER на подмену
     fun inspectRawPoint(loc: Location) {
         if (loc.elapsedRealtimeNanos < screenStartNanos) return
         val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
@@ -347,6 +347,8 @@ private fun GpsContent() {
         if (verdict != GpsSpoofGuard.OK) {
             spoofLevel = verdict
             spoofSeenMs[0] = android.os.SystemClock.elapsedRealtime()
+            // Сразу выводим подменную спутниковую точку на карту и в карточку (в GpsFixStore её не пишем)
+            location = loc
         } else if (ageMs <= 10_000L) {
             // настоящая свежая спутниковая точка — подмена закончилась
             spoofLevel = 0
