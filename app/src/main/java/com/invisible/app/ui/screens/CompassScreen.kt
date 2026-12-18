@@ -1,8 +1,5 @@
 package com.invisible.app.ui.screens
 
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.SideEffect
-import com.invisible.app.compass.NorthTone
 import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
@@ -185,8 +182,6 @@ fun CompassScreen(
 
     val sensors = remember { CompassSensors(context) }
     val sound = remember { CompassSound() }
-    val northToneId by remember { SettingsRepository.compassNorthTone(context) }.collectAsState(initial = NorthTone.PULSE.id)
-    SideEffect { sound.northTone = NorthTone.fromId(northToneId) }
     DisposableEffect(sound) { onDispose { sound.release() } }
     LaunchedEffect(sound) { sound.play(CompassSound.Cue.ENTER) }
     val spoofed = spoofLevel != 0
