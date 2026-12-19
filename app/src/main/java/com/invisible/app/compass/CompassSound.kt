@@ -55,12 +55,12 @@ class CompassSound {
                 // а гармоники слышны отчётливо) + короткий «щелчок» атаки. Мягкий лимитер tanh не даёт клиппинга:
                 // выход строго меньше 1, при этом средняя громкость в разы выше прежней (пик 0.48 на одном тоне)
                 Cue.NORTH -> {
-                    val env = exp(-14.0 * t) * (t / 0.002).coerceAtMost(1.0)
-                    val f = 195.0 - 55.0 * x
+                    val env = exp(-6.5 * t) * (t / 0.002).coerceAtMost(1.0)
+                    val f = 440.0 + 220.0 * (1.0 - exp(-18.0 * t))
                     phase += 2 * PI * f / RATE
-                    val click = exp(-700.0 * t) * sin(2 * PI * 1800.0 * t) * 0.35
-                    val raw = (sin(phase) * 0.50 + sin(2 * phase) * 0.42 + sin(3 * phase) * 0.30) * env + click
-                    tanh(1.8 * raw) * 0.97
+                    val click = exp(-420.0 * t) * sin(2 * PI * 2200.0 * t) * 0.45
+                    val raw = (sin(phase) * 0.65 + sin(2 * phase) * 0.48 + sin(3 * phase) * 0.35) * env + click
+                    tanh(2.1 * raw) * 0.99
                 }
                 // два нисходящих тревожных сигнала
                 Cue.SPOOF -> {

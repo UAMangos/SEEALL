@@ -391,28 +391,7 @@ fun CompassScreen(
                     }
                     .fillMaxSize()
                     // тап по области 3D-Земли переключает зум; в других режимах и во время кроссфейда не работает
-                    .pointerInput(selected, expandedEarth) {
-                        // развёрнутый глобус: вращение пальцем с инерцией, щипок, двойной тап; одиночный тап его не сворачивает
-                        if (selected != CompassMode.ARROW || !expandedEarth) return@pointerInput
-                        detectGlobeGestures(
-                            onStart = { gfx.earth.beginDrag() },
-                            onDrag = { d -> gfx.earth.dragBy(d.x, d.y) },
-                            onZoom = { z -> gfx.earth.zoomBy(z) },
-                            onRotate = { r -> gfx.earth.rotateBy(r) },
-                            onEnd = { gfx.earth.endDrag() },
-                            onDoubleTap = { gfx.earth.toggleZoom() }
-                        )
-                    }
-                    .pointerInput(selected, expandedEarth) {
-                        if (selected != CompassMode.ARROW || expandedEarth) return@pointerInput
-                        detectTapGestures { p ->
-                            if (blend.value >= 1f && hitEarth(gfx, size.width.toFloat(), size.height.toFloat(), p.x, p.y)) {
-                                val atlas = openAtlas
-                                if (atlas != null) atlas() else expandedEarth = true
-                            }
-                        }
-                    }
-            ) {
+                                ) {
                 gfx.expand = expandAnim.value
                 @Suppress("UNUSED_VARIABLE")
                 val tick = engine.frame // подписка на кадр только в фазе отрисовки
@@ -427,36 +406,6 @@ fun CompassScreen(
             }
 
             // кнопка «К моей точке»: видна только на развёрнутом глобусе при проверенной точке; без звука и вибрации
-            if (selected == CompassMode.ARROW && trusted != null) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 4.dp, end = 6.dp)
-                        .graphicsLayer { alpha = expandAnim.value }
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(BgVoid.copy(alpha = 0.6f))
-                        .background(Cyan.copy(alpha = 0.14f))
-                        .border(1.2.dp, Cyan.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                        .then(
-                            if (expandedEarth) {
-                                Modifier.pointerInput(Unit) { detectTapGestures { gfx.earth.recenter() } }
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "К моей точке",
-                        maxLines = 1,
-                        softWrap = false,
-                        style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    )
-                }
-            }
-
-            // «Аврора»: появляются после схлопывания старого режима (вторая половина кроссфейда)
             if (selected.isLive) {
                 Box(
                     Modifier
@@ -1279,12 +1228,6 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     }
 
     // Земля в центре: выезжает при входе; север глобуса смотрит на настоящий север
-    val gk = ((e.intro01 - 0.15f) / 0.6f).coerceIn(0f, 1f)
-    val gr = r * mix(GLOBE_R, GLOBE_R_EXP, ex) * easeOutBack(gk)
-    if (gk > 0f) {
-        g.earth.drawGlobe(this, cx, cy, gr, e.arrowDeg, e.parX, e.parY, a * gk, u, ex * a * gk)
-    }
-    // на 1-м экране (циферблат) рисуем метки сторон света, при зуме Земли убираем торчащие палки по краям
     if (dialA > 0.004f) drawCardinalMarks(g, e, cx, cy, r, dialA)
 
     // стрелка у внешнего края, между Землёй и кольцом (от 0.80 r до острия COMET_TIP_R): точку на Земле не закрывает
@@ -1335,7 +1278,7 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     }
 
     // моя точка пульсирует поверх всего, что рисуется в центре
-    if (gk > 0f) g.earth.drawPin(this, cx, cy, gr, a * gk, u)
+
 
     // чипы гаснут при зуме; значки Солнца и Луны (без подписей) есть только на 2-м экране (expandedEarth): появляются,
     // когда Земля почти развёрнута, и сразу гаснут при возврате; на 1-м экране их нет вовсе
