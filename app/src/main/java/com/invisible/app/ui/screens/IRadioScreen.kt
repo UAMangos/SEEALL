@@ -99,7 +99,7 @@ fun IRadioScreen(
     val discovered = remember { mutableStateListOf<RadioStation>() }
 
     // Единый воспроизводимый список: дефолты + свои (URL) + любимые + найденные
-    val playable = remember(defaults, customStations, favorites, discovered) {
+    val playable = remember(defaults, customStations, favorites, discovered.toList()) {
         val all = ArrayList<RadioStation>()
         fun add(s: RadioStation) { if (all.none { it.id == s.id }) all.add(s) }
         defaults.forEach { add(RadioStation(it.name, it.url)) }
@@ -130,8 +130,14 @@ fun IRadioScreen(
     var showBrowser by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
     var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val isIdle = remember {
-        mutableStateOf(System.currentTimeMillis() - lastInteraction > 300_000L)
+    val isIdle = remember { mutableStateOf(false) }
+
+    // Режим простоя: 5 минут без касаний и без воспроизведения
+    LaunchedEffect(Unit) {
+        while (true) {
+            isIdle.value = System.currentTimeMillis() - lastInteraction > 300_000L
+            delay(1000)
+        }
     }
 
     // Синхронизация статусов плеера
@@ -181,11 +187,23 @@ fun IRadioScreen(
         lastInteraction = System.currentTimeMillis()
     }
 
+    // Станция из браузера попадает в playable только после рекомпозиции,
+    // поэтому запоминаем id и запускаем воспроизведение, когда она появится в списке.
+    var pendingPlayId by remember { mutableStateOf<String?>(null) }
+
     fun playFromBrowser(st: RadioStation) {
         if (playable.none { it.id == st.id }) discovered.add(st)
-        val idx = playable.indexOfFirst { it.id == st.id }
-        if (idx >= 0) selectAt(idx)
+        pendingPlayId = st.id
         showBrowser = false
+    }
+
+    LaunchedEffect(pendingPlayId, playable) {
+        val id = pendingPlayId ?: return@LaunchedEffect
+        val idx = playable.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            pendingPlayId = null
+            selectAt(idx)
+        }
     }
 
     fun toggleFavorite(st: RadioStation) {

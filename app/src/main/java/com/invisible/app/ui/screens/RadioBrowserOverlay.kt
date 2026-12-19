@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -39,6 +41,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -55,13 +58,14 @@ private val POPULAR: List<Pair<String, String>> = listOf(
     "KR" to "🇰🇷 Корея", "AU" to "🇦🇺 Австралия",
 )
 
-private val FLAG_MAP = mapOf(
-    "UA" to "🇺🇦", "PL" to "🇵🇱", "DE" to "🇩🇪", "GB" to "🇬🇧", "US" to "🇺🇸",
-    "JP" to "🇯🇵", "FR" to "🇫🇷", "IT" to "🇮🇹", "ES" to "🇪🇸", "CA" to "🇨🇦",
-    "BR" to "🇧🇷", "TR" to "🇹🇷", "KR" to "🇰🇷", "AU" to "🇦🇺",
-)
-
-fun flagFor(code: String): String = FLAG_MAP[code.uppercase()] ?: "🌍"
+/** Флаг по ISO-коду страны (региональные индикаторы Unicode); 🌍 для неверного кода. */
+fun flagFor(code: String): String {
+    val c = code.uppercase()
+    if (c.length != 2 || c.any { it !in 'A'..'Z' }) return "🌍"
+    val sb = StringBuilder(4)
+    for (ch in c) sb.appendCodePoint(0x1F1E6 + (ch - 'A'))
+    return sb.toString()
+}
 
 /**
  * Браузер станций Radio Browser: быстрый поиск, лента популярных стран,
@@ -84,25 +88,35 @@ fun RadioBrowserOverlay(
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var showCountries by remember { mutableStateOf(false) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
 
     fun load(q: String, code: String?) {
+        searchJob?.cancel() // устаревший ответ не должен перезаписать свежий
         loading = true
         message = null
-        scope.launch {
+        searchJob = scope.launch {
             val data = RadioBrowserApi.searchStations(
                 query = q.trim().ifBlank { null },
                 countryCode = code,
-            )
+            ).distinctBy { it.id } // одинаковые ключи в LazyColumn роняют приложение
             results = data
             loading = false
             if (data.isEmpty()) message = "Ничего не найдено (или нет интернета)."
         }
     }
 
+    // В режиме «Все» без запроса показываем актуальные «♥ Свои»
+    LaunchedEffect(favorites) {
+        if (query.isBlank() && countryCode == null) results = favorites
+    }
+
     // Дебаунс поиска/смены страны
     LaunchedEffect(query, countryCode) {
         delay(350)
         if (query.isBlank() && countryCode == null) {
+            searchJob?.cancel()
+            loading = false
+            message = null
             results = favorites
             return@LaunchedEffect
         }
@@ -113,6 +127,8 @@ fun RadioBrowserOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0B0A09))
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -232,8 +248,8 @@ private fun Chip(label: String, selected: Boolean = false, onClick: () -> Unit) 
     Box(
         modifier = Modifier
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
             .background(bg, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Text(label, color = if (selected) Cream else Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
     }
@@ -245,10 +261,11 @@ private fun CountryPickerDialog(onDismiss: () -> Unit, onPick: (String) -> Unit)
     var countries by remember { mutableStateOf<List<CountryInfo>>(emptyList()) }
     var filter by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        scope.launch { countries = RadioBrowserApi.countries() }
+        countries = RadioBrowserApi.countries()
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = Color(0xFF15120F),
         confirmButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
         title = { Text("Страна", color = Amber) },
         text = {
@@ -258,10 +275,22 @@ private fun CountryPickerDialog(onDismiss: () -> Unit, onPick: (String) -> Unit)
                     onValueChange = { filter = it },
                     singleLine = true,
                     textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
-                    modifier = Modifier.padding(bottom = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .background(Color(0x33FFFFFF), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    decorationBox = { inner ->
+                        if (filter.isEmpty()) Text("Найти страну…", color = Dim, fontSize = 13.sp)
+                        inner()
+                    },
                 )
+                if (countries.isEmpty()) Text("Загрузка списка стран…", color = Dim, fontSize = 12.sp)
                 LazyColumn(Modifier.height(320.dp)) {
-                    items(countries.filter { it.name.contains(filter, true) || it.code.contains(filter, true) }) { c ->
+                    items(
+                        countries.filter { it.name.contains(filter, true) || it.code.contains(filter, true) },
+                        key = { it.code },
+                    ) { c ->
                         Text(
                             "${flagFor(c.code)} ${c.name} (${c.code})",
                             color = Color.White,

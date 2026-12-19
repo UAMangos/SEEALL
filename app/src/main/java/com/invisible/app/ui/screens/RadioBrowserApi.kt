@@ -47,7 +47,7 @@ object RadioBrowserApi {
     private fun baseUrl(path: String): String = BASES.first() + path
 
     private fun httpGet(url: String): String? {
-        cache[url]?.let { return it }
+        synchronized(cache) { cache[url] }?.let { return it }
         val conn = try {
             (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -65,8 +65,10 @@ object RadioBrowserApi {
                 null
             } else {
                 val body = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-                if (cache.size >= CACHE_MAX) cache.clear()
-                cache[url] = body
+                synchronized(cache) {
+                    if (cache.size >= CACHE_MAX) cache.clear()
+                    cache[url] = body
+                }
                 body
             }
         } catch (_: Exception) {
@@ -128,7 +130,8 @@ object RadioBrowserApi {
             } catch (_: Exception) {
                 emptyList()
             }
-            countryCache = CachedCountries(list)
+            // пустой список (нет сети) не кэшируем, чтобы повторить запрос позже
+            if (list.isNotEmpty()) countryCache = CachedCountries(list)
             list
         }
     }
@@ -173,7 +176,7 @@ object RadioBrowserApi {
         Land("LI", "Лихтенштейн", 47.2, 9.5),
         Land("US", "США", 39.0, -98.0),
         Land("CA", "Канада", 56.0, -106.0),
-        Land("MX", "Меxico", 23.0, -102.0),
+        Land("MX", "Мексика", 23.0, -102.0),
         Land("BR", "Бразилия", -12.0, -54.0),
         Land("AR", "Аргентина", -35.0, -64.0),
         Land("CL", "Чили", -35.0, -71.0),

@@ -126,21 +126,16 @@ fun OrbitGlobeTuner(
                 detectTapGestures(onTap = { currentTap() })
             }
             .pointerInput(Unit) {
+                // Режим выбирается заново на КАЖДЫЙ жест в onDragStart:
+                // палец на шкале (диске) — настройка частоты, иначе — вращение глобуса.
                 var freqMode = false
-                var init = false
-                var accumX = 0f
-                var accumY = 0f
                 detectDragGestures(
-                    onDragStart = { },
+                    onDragStart = { offset ->
+                        freqMode = scene.inDisc(offset.x, offset.y)
+                        if (freqMode) currentFreqSeek(scene.freqFromX(offset.x))
+                    },
                     onDrag = { change, amount ->
                         change.consume()
-                        if (!init) {
-                            init = true
-                            freqMode = scene.inDisc(change.position.x, change.position.y)
-                            if (freqMode) currentFreqSeek(scene.freqFromX(change.position.x))
-                        }
-                        accumX += amount.x
-                        accumY += amount.y
                         if (freqMode) {
                             currentFreqSeek(scene.freqFromX(change.position.x))
                         } else {
@@ -150,18 +145,10 @@ fun OrbitGlobeTuner(
                                 (scene.dragTargetLat + amount.y * 0.006f).coerceIn(-1.4f, 1.4f)
                         }
                     },
-                    onDragEnd = {
-                        freqMode = false
-                        // быстрый горизонтальный флик (не по шкале) = смена станции
-                        if (!freqMode && abs(accumX) > size.width * 0.18f && abs(accumX) > abs(accumY) * 2f) {
-                            if (accumX < 0f) currentSwipe(1) else currentSwipe(-1)
-                        }
-                    },
-                    onDragCancel = {
-                        freqMode = false
-                        accumX = 0f
-                        accumY = 0f
-                    },
+                    // Смена станции свайпом — на карточке эфира и кнопками ⏮ / ⏭;
+                    // здесь горизонтальный drag только вращает планету.
+                    onDragEnd = { freqMode = false },
+                    onDragCancel = { freqMode = false },
                 )
             },
     ) {
