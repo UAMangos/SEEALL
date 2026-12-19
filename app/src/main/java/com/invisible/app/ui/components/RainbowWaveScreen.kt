@@ -23,7 +23,7 @@ import kotlin.math.min
  */
 private const val RAINBOW_AGSL = """
 uniform float2 iR;    // x = ширина, y = высота полосы (px)
-uniform float4 iA;    // x = фаза, y = сдвиг оттенка 0..1, z = пульсация 0..1, w = опорная высота волны (px)
+uniform float4 iA;    // x = фаза, y = сдвиг оттенка 0..1, z = всплеск яркости всей ленты на сильный удар (beatFlash) 0..1, w = опорная высота волны (px)
 uniform float4 iB;    // x = уровень музыки 0..1, y = «выброс» шлейфа на сильный удар 0..1, z = высокие частоты 0..1, w = «удар» (всплеск над средним) 0..1
 uniform float iOY;    // смещение полосы по вертикали (px), чтобы координаты волны были локальными
 
@@ -59,7 +59,7 @@ half4 main(float2 fc) {
         float br = (1.0 + 0.08 * sin(pn * 0.18)) * (1.0 + 0.10 * iB.x + 0.22 * iB.w);   // волна «дышит» в такт
         float sc = exp((0.026 + 0.030 * iB.y) * fn);              // шлейф «расходится» от центра, как в оригинале
         float wgt = 1.33 * exp(-(0.140 - 0.035 * iB.y) * fn) / (1.0 + 0.133 * fn);
-        float glow = 1.0 + 0.15 * iB.x + 0.35 * iB.w;                  // на бас ореол шире
+        float glow = 1.0 + 0.15 * iB.x + 0.35 * iB.w + 0.45 * iA.z;    // на бас и на удар ореол шире
         float sgC = 7.3 * sk * glow * (1.0 + 0.133 * fn);
         float sgG = 22.0 * sk * glow * (1.0 + 0.133 * fn);
 
@@ -77,7 +77,7 @@ half4 main(float2 fc) {
     float m1 = max(acc1.r, max(acc1.g, acc1.b));
     float3 acc = acc1 + acc2 * exp(-1.6 * m1);
 
-    acc *= 1.0 + 0.15 * iB.x + 0.50 * iB.w;           // на удар ярче
+    acc *= (1.0 + 0.15 * iB.x + 0.50 * iB.w) * (1.0 + 1.6 * iA.z);   // на удар ярче, а на сильный (beatFlash) вся лента коротко вспыхивает
 
     // тональная компрессия, оттенок сохраняется
     float m = max(acc.r, max(acc.g, acc.b)) + 1e-4;
@@ -89,6 +89,8 @@ half4 main(float2 fc) {
     float dd = pow(pow(abs(u), 4.0) + pow(abs(v), 4.0), 0.25);
     float tt = clamp((1.0 - dd) / 0.4, 0.0, 1.0);
     col *= tt * tt * (3.0 - 2.0 * tt);
+    // на пике вспышки цвет чуть уходит к белому (оттенок сохраняется): выразительный, но короткий всплеск
+    col += col * (0.35 * iA.z);
 
     // дизеринг: убирает ступеньки в мягких градиентах
     float dn = fract(52.9829189 * fract(dot(fc, float2(0.06711056, 0.00583715)))) - 0.5;
@@ -118,6 +120,9 @@ private class RainbowShaderHolder {
     var treb = 0f       // высокие частоты: ускорение радуги и вспышка насыщенности
     var punch = 0f      // всплеск над средним уровнем: волна «дышит» в такт, ореол и яркость
     var prev = 0f       // прошлое значение уровня: по резкому росту реагируем сразу, не дожидаясь накопления
+    var pPeak = 0.25f   // недавний пик уровня (для нормировки по dt, когда autoNormalize = true)
+    var tPeak = 0.15f   // недавний пик высоких (то же)
+    var flash = 0f      // всплеск яркости ленты на удар (beatFlash), 0..1
 
     fun ensure() {
         if (shader == null && !failed) {
@@ -143,6 +148,10 @@ private class RainbowShaderHolder {
  *  3) на сильный удар шлейф заметно вытягивается и расходится от центра.
  * [treble] - уровень высоких частот 0..1: радуга чуть быстрее сдвигается, а насыщенность на миг вспыхивает
  * (форму волны не трогает).
+ * [autoNormalize] - true: [pulse] и [treble] отдают СЫРОЙ уровень, а нормировку по недавнему пику экран делает сам, по dt кадра
+ * (пик спадает на 0,03 в секунду, одинаково на 60 и 120 Гц). false: лямбды уже нормированы (прежнее поведение).
+ * [beat] - необязательная вспышка удара 0..1 ([com.invisible.app.audio.MusicPulse.beatFlash]): на каждый реальный удар
+ * шлейф вытягивается, а вся лента коротко вспыхивает. Если [beat] = null, удар ищется по скачку уровня, как раньше.
  * Рассчитано на тёмный фон.
  */
 @Composable
@@ -151,6 +160,8 @@ fun RainbowWaveScreen(
     heightScale: Float = 1f,
     pulse: () -> Float = { 0f },
     treble: () -> Float = { 0f },
+    autoNormalize: Boolean = false,
+    beat: (() -> Float)? = null,
 ) {
     val clock = frameSeconds()          // общий кадровый таймер из GraphicsKit.kt
     val holder = remember { RainbowShaderHolder() }
@@ -170,20 +181,36 @@ fun RainbowWaveScreen(
         // ---- музыка. Форма волны течёт сама; музыка только мягко меняет параметры вокруг неё
         val dt = if (holder.lastT < 0f) 0.008f else (tNow - holder.lastT).coerceIn(0f, 0.05f)
         holder.lastT = tNow
-        val target = pulse().coerceIn(0f, 1f)
+        val target: Float
+        val trTarget: Float
+        if (autoNormalize) {
+            // пик спадает за секунду на 0,03: раньше было -0,0005 за кадр, и на 120 Гц нормировка «забывала» пик вдвое быстрее
+            val raw = pulse().coerceIn(0f, 1f)
+            holder.pPeak = max(0.25f, max(holder.pPeak - dt * 0.03f, raw))
+            target = raw / holder.pPeak
+            val rawT = treble().coerceIn(0f, 1f)
+            holder.tPeak = max(0.15f, max(holder.tPeak - dt * 0.03f, rawT))
+            trTarget = rawT / holder.tPeak
+        } else {
+            target = pulse().coerceIn(0f, 1f)
+            trTarget = treble().coerceIn(0f, 1f)
+        }
         // почти мгновенный рост (~15 мс), плавный спад (~250 мс): без опоздания и без дёрганья
         val rise = (target - holder.prev).coerceAtLeast(0f)
         holder.prev = target
         holder.level += (target - holder.level) * min(1f, dt * (if (target > holder.level) 70f else 4f))
         holder.slow += (target - holder.slow) * min(1f, dt * 1.5f)
         // высокие: быстрый подъём (~40 мс), спад ~200 мс
-        val trTarget = treble().coerceIn(0f, 1f)
         holder.treb += (trTarget - holder.treb) * min(1f, dt * (if (trTarget > holder.treb) 80f else 5f))
         // всплеск над средним: виден даже когда музыка играет ровно громко (иначе реакции не было бы заметно)
         val punchTarget = ((target - holder.slow * 0.9f) * 2.2f + rise * 3f).coerceIn(0f, 1f)
         holder.punch += (punchTarget - holder.punch) * min(1f, dt * (if (punchTarget > holder.punch) 90f else 6f))
         // сильный удар = резкий подъём над медленным средним, с порогом против шума
-        val kickTarget = ((target - holder.slow - 0.06f).coerceAtLeast(0f) * 5f).coerceAtMost(1f)
+        // с единым детектором ударов MusicPulse удар приходит готовым (beat), иначе ищем его по скачку уровня
+        val bf = beat?.invoke()?.coerceIn(0f, 1f) ?: 0f
+        val kickTarget = if (beat != null) bf
+            else ((target - holder.slow - 0.06f).coerceAtLeast(0f) * 5f).coerceAtMost(1f)
+        holder.flash = bf
         if (kickTarget > holder.kick) holder.kick += (kickTarget - holder.kick) * min(1f, dt * 60f)
         else holder.kick = max(0f, holder.kick - dt * 2.5f)
 
@@ -199,7 +226,7 @@ fun RainbowWaveScreen(
         if (sh != null && br != null && !holder.failed) {
             try {
                 sh.setFloatUniform("iR", w, band)
-                sh.setFloatUniform("iA", phase, hue, 0f, ref)
+                sh.setFloatUniform("iA", phase, hue, holder.flash, ref)
                 sh.setFloatUniform("iB", holder.level, holder.kick, holder.treb, holder.punch)
                 sh.setFloatUniform("iOY", top)
                 drawRect(brush = br, topLeft = Offset(0f, top), size = Size(w, band))

@@ -2,23 +2,10 @@ package com.invisible.app.ui.components
 
 import android.graphics.RuntimeShader
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -28,16 +15,8 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import com.invisible.app.audio.AudioEngine
 import com.invisible.app.audio.MusicPulse
-import com.invisible.app.ui.screens.VolumeButton
-import com.invisible.app.ui.theme.NeonCyan
-import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
@@ -46,13 +25,13 @@ import kotlin.math.min
 import kotlin.math.sin
 
 private const val VTAU = (2.0 * PI).toFloat()
-private const val VHIDE_MS = 3000L             // через сколько кнопка «Выход» скрывается
 private const val WAVE_SPEED = 2.8f            // скорость бега складок (рад/с; было 2.3)
 private const val LORENZ_SPEED = 0.32f         // скорость «странной» траектории центра вихря (аттрактор Лоренца)
 private const val V_SIZE = 0.45f               // радиус сферы в долях ширины экрана (было 0.36; 0.45 -> диаметр ~90% ширины)
 private const val V_EXTRA_CM = 1.0f              // на сколько сантиметров вихрь выше круга (всего; по половине сверху и снизу)
 private const val SPLASH_DIM = 0.16f               // лёгкое затемнение фона под вихрем на экране загрузки (0 — выключить)
-private const val V_REACH = 1.6f               // шейдер рисуется только в квадрате ±1,6 радиуса вокруг сферы (дальше он прозрачен)
+private const val V_REACH = 1.35f              // шейдер рисуется только в квадрате ±1,35 радиуса вокруг сферы (дальше он прозрачен; было 1,6: ~30% пикселей меньше, GPU холоднее)
+private const val RING_LIFE_S = 0.95f          // сколько живёт кольцо-ореол от удара, с
 
 /**
  * Шейдер «Неонового 3D-вихря»: каждый пиксель лицевой полусферы считается на GPU, поэтому поверхность сплошная и гладкая:
@@ -80,6 +59,7 @@ uniform float iB;     // медленная фаза «дыхательных» 
 uniform float iS;     // растяжение сферы по высоте (1 = круг; >1 = овал, ширина прежняя)
 uniform float4 iE;    // x = «вдох» от баса 0..1, y, z = не используются, w = аберрация 0..1
 uniform float iT;     // фаза закрутки слоёв 0..2π
+uniform float4 iRg;   // два кольца-ореола от ударов: x = прогресс кольца 1 (0..1, <0 = нет), y = его сила, z = прогресс кольца 2, w = его сила
 
 // высота рельефа: диагональные (~35°) S-образные параллельные складки + крупные медленные вмятины,
 // которые плавно уходят внутрь и возвращаются (фаза pb)
@@ -117,11 +97,24 @@ float2 rot2(float2 q, float a) {
     return float2(c * q.x - s * q.y, s * q.x + c * q.y);
 }
 
+// мягкое расширяющееся кольцо-ореол от удара: растёт от силуэта сферы наружу, тончает по яркости и расплывается
+half3 ringGlow(float pr, float st, float r0, half3 rc) {
+    if (pr < 0.0) {
+        return half3(0.0);
+    }
+    float e = 1.0 - (1.0 - pr) * (1.0 - pr);
+    float rr = 1.0 + 0.20 * e;
+    float wd = 0.020 + 0.045 * e;
+    float dd = (r0 - rr) / wd;
+    float a = exp(-dd * dd) * st * (1.0 - pr) * (1.0 - pr) * 0.60;
+    return rc * half(a);
+}
+
 half4 main(float2 fc) {
     float2 d0 = fc - iCR.xy;
     float2 p = float2(d0.x, d0.y / iS) / iCR.z;   // координаты считаются в растянутой системе: складки не сплющиваются
     float r0 = length(p);
-    if (r0 > 1.6) {
+    if (r0 > 1.35) {
         return half4(0.0);
     }
     float ph = iA.x;
@@ -221,9 +214,13 @@ half4 main(float2 fc) {
     float outer = exp(-max(r0 - 0.85, 0.0) * 6.0) * 0.04;
     half3 halo = pal(0.5 + 0.47 * p.x + iA.w) * half(outer);
 
-    half3 rgb = col + bokeh + halo;
+    // кольца-ореолы от ударов: цвет по экрану, слегка осветлён
+    half3 ringC = mix(pal(0.5 + 0.47 * p.x + iA.w), half3(1.0), half(0.35));
+    half3 rings = ringGlow(iRg.x, iRg.y, r0, ringC) + ringGlow(iRg.z, iRg.w, r0, ringC);
+
+    half3 rgb = col + bokeh + halo + rings;
     // плавное растворение к краю области рисования
-    half fade = half(1.0 - smoothstep(1.15, 1.6, r0));
+    half fade = half(1.0 - smoothstep(1.24, 1.35, r0));
     rgb = clamp(rgb, half3(0.0), half3(1.0)) * fade;
     // дизеринг ±0.5/255: убирает ступеньки 8-бит градиента, как зерно не виден (поставь 0.0 чтобы отключить)
     float dn = fract(52.9829189 * fract(dot(fc, float2(0.06711056, 0.00583715)))) - 0.5;
@@ -252,9 +249,11 @@ private class VortexState {
     var lPeak = 0.3f        // пик общей громкости
     var inhale = 0f         // сглажённый бас 0..1: вдох воронки
     var loud = 0f           // сглаженная громкость 0..1: скорость вращения
-    var bAvg = 0f           // медленное среднее баса: удар = резкий скачок над ним
-    var cool = 0f           // пауза между ударами, с
     var aber = 0f           // аберрация 0..1, затухает после удара
+    var seenSeq = MusicPulse.beatSeq   // последний обработанный номер удара из MusicPulse (единый быстрый детектор)
+    val ringAge = floatArrayOf(9f, 9f) // возраст двух колец-ореолов, с (>= RING_LIFE_S = кольца нет)
+    val ringStr = floatArrayOf(0f, 0f) // сила удара, породившего кольцо
+    var ringNext = 0                   // какое из двух колец перезапустить на следующем ударе
     var rotT = 0f           // время вращения (ускоряется громкостью)
     var twist = 0f          // фаза закрутки слоёв
 
@@ -264,9 +263,6 @@ private class VortexState {
     var lz = 20f
     var ox = 0f
     var oy = 0f
-
-    /** Кнопка «Выход» была видна в момент касания: только такое касание может её нажать. */
-    var armed = false
 
     // шейдер создаётся один раз; если не собрался или упал при рисовании, остаётся простой градиентный шар
     var shader: RuntimeShader? = null
@@ -288,76 +284,40 @@ private class VortexState {
 
 /**
  * Заставка «Неоновый 3D-вихрь»: сплошная светящаяся 3D-ткань с глубокими параллельными складками, нарисованная
- * попиксельным AGSL-шейдером. Идёт бесконечно, пока пользователь сам не выйдет:
- * кнопкой «Выход» или системным жестом «Назад». Кнопка через 3 с плавно гаснет и возвращается на 3 с от любого касания;
- * невидимая кнопка не нажимается (первое касание её только показывает). Сфера живёт сама: прикосновения её не вращают
- * и волн не вызывают, она плавно поворачивается сразу по трём осям.
+ * попиксельным AGSL-шейдером. Идёт, пока пользователь сам не выйдет: способ выхода (кнопка, тап или удержание) выбирается
+ * в «Настройки → Заставки» и обслуживается общим [ExitOverlay]; системный жест «Назад» работает всегда. Сфера живёт сама:
+ * прикосновения её не вращают. На каждый удар музыки ([MusicPulse.beatSeq]) вокруг неё расходится мягкое кольцо-ореол и
+ * вспыхивает хроматическая аберрация. Дрейф и приглушение для AMOLED даёт [AmoledGuard] внутри [ExitOverlay].
  */
 @Composable
 fun NeonVortexScreensaver(onExit: () -> Unit) {
-    BackHandler { onExit() }
     // пульсом управляет MainActivity по настройке «Настройки → Заставка → пульс»: здесь его принудительно не включаем
     val time = frameSeconds()
     val st = remember { VortexState() }
     val ydpi = LocalContext.current.resources.displayMetrics.ydpi   // физические пиксели на дюйм: для точного «сантиметра»
-    var touchTick by remember { mutableIntStateOf(0) }
-    var shown by remember { mutableStateOf(true) }
-    LaunchedEffect(touchTick) {
-        shown = true
-        delay(VHIDE_MS)
-        shown = false
-    }
-    val btnAlpha = animateFloatAsState(
-        targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(if (shown) 140 else 700),
-        label = "vortexExitAlpha"
-    )
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    // касание только показывает кнопку «Выход»; смотрим первыми и ничего не поглощаем, кнопка под пальцем остаётся рабочей
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    st.armed = btnAlpha.value > 0.6f
-                    touchTick++
+    ExitOverlay(onExit = onExit) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val cx = w * 0.5f
+                    val cy = h * 0.5f
+                    val rad = min(w, h) * V_SIZE          // радиус по ширине
+                    // вихрь выше на V_EXTRA_CM сантиметров (поровну вверх и вниз); ширина прежняя
+                    val ys = 1f + (V_EXTRA_CM * 0.5f * ydpi / 2.54f) / rad
+                    val fog = Brush.radialGradient(
+                        listOf(Color(0x28103CFF), Color(0x0C081C80), Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = rad * 1.9f
+                    )
+                    st.ensureShader()
+                    onDrawBehind {
+                        drawVortex(st, time.value, cx, cy, rad, ys, fog)
+                    }
                 }
-            }
-            .drawWithCache {
-                val w = size.width
-                val h = size.height
-                val cx = w * 0.5f
-                val cy = h * 0.5f
-                val rad = min(w, h) * V_SIZE          // радиус по ширине
-                // вихрь выше на V_EXTRA_CM сантиметров (поровну вверх и вниз); ширина прежняя
-                val ys = 1f + (V_EXTRA_CM * 0.5f * ydpi / 2.54f) / rad
-                val fog = Brush.radialGradient(
-                    listOf(Color(0x28103CFF), Color(0x0C081C80), Color.Transparent),
-                    center = Offset(cx, cy),
-                    radius = rad * 1.9f
-                )
-                st.ensureShader()
-                onDrawBehind {
-                    drawVortex(st, time.value, cx, cy, rad, ys, fog)
-                }
-            }
-    ) {
-        VolumeButton(
-            text = "Выход",
-            color = NeonCyan,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 36.dp)
-                .graphicsLayer { alpha = btnAlpha.value },
-            onClick = {
-                if (st.armed) {
-                    AudioEngine.back()
-                    onExit()
-                }
-            }
         )
     }
 }
@@ -443,14 +403,23 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
     st.lPeak = max(0.25f, max(st.lPeak - dt * 0.05f, loudRaw))
     st.loud += ((loudRaw / st.lPeak).coerceIn(0f, 1f) - st.loud) * min(1f, dt * 2.2f)
     st.rotT += dt * (1f + 0.9f * st.loud)
-    // 3) сильный удар: резкий скачок баса над его медленным средним даёт вспышку аберрации
-    st.bAvg += (bn - st.bAvg) * min(1f, dt * 1.3f)
-    st.cool = max(0f, st.cool - dt)
-    if (bn > 0.62f && bn - st.bAvg > 0.26f && st.cool <= 0f) {
-        st.aber = 1f
-        st.cool = 0.28f
+    // 3) реальный удар из единого детектора MusicPulse (beatSeq / beatStrength): хроматическая аберрация + кольцо-ореол.
+    //    При освобождении анализатора номер удара сбрасывается в 0: тогда просто пересинхронизируемся, без ложного удара
+    val seq = MusicPulse.beatSeq
+    if (seq != st.seenSeq) {
+        if (seq > st.seenSeq) {
+            val bs = MusicPulse.beatStrength
+            st.aber = max(st.aber, 0.55f + 0.45f * bs)
+            val k = st.ringNext
+            st.ringAge[k] = 0f
+            st.ringStr[k] = bs
+            st.ringNext = 1 - k
+        }
+        st.seenSeq = seq
     }
     st.aber *= exp(-dt * 5f)
+    st.ringAge[0] += dt
+    st.ringAge[1] += dt
     st.twist = (st.twist + dt * 0.45f * (1f + 0.6f * st.loud)) % VTAU
 
     val amp = 0.105f + 0.030f * pulse              // размах складок
@@ -491,6 +460,11 @@ private fun DrawScope.drawVortex(st: VortexState, t: Float, cx: Float, cy: Float
             sh.setFloatUniform("iM2", -cp * sy0, sp, cp * cy0)
             sh.setFloatUniform("iE", st.inhale, 0f, 0f, st.aber)
             sh.setFloatUniform("iT", st.twist)
+            sh.setFloatUniform(
+                "iRg",
+                if (st.ringAge[0] < RING_LIFE_S) st.ringAge[0] / RING_LIFE_S else -1f, st.ringStr[0],
+                if (st.ringAge[1] < RING_LIFE_S) st.ringAge[1] / RING_LIFE_S else -1f, st.ringStr[1]
+            )
             val reach = rad * V_REACH
             val reachY = reach * ys
             clipRect(px - reach, py - reachY, px + reach, py + reachY) {

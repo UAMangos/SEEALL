@@ -78,6 +78,13 @@ object MusicPulse {
     var beatStrength: Float = 0f
         private set
 
+    /**
+     * Короткая вспышка удара 0..1: на каждый новый [beatSeq] мгновенно прыгает до [beatStrength] и гаснет за ~150 мс.
+     * Считается в [tick] по реальному времени кадра (dt), поэтому одинакова на 60 и 120 Гц.
+     */
+    val beatFlash = mutableFloatStateOf(0f)
+    private var flashSeq = 0
+
     /** Слушать музыку через микрофон телефона вместо плеера приложения. Сохраняется между запусками. */
     val micEnabled = mutableStateOf(false)
     private var prefsLoaded = false
@@ -481,6 +488,15 @@ object MusicPulse {
         val dt = if (lastTickNs == 0L) 0.008f else ((now - lastTickNs) / 1e9f).coerceIn(0f, 0.05f)
         lastTickNs = now
 
+        // вспышка удара: экспоненциальный спад по dt, новый удар (рост beatSeq) поднимает её до силы удара
+        var flash = beatFlash.floatValue * exp(-dt / 0.14f)
+        val seq = beatSeq
+        if (seq != flashSeq) {
+            if (seq > flashSeq) flash = max(flash, beatStrength)
+            flashSeq = seq
+        }
+        beatFlash.floatValue = if (flash < 0.002f) 0f else flash.coerceIn(0f, 1f)
+
         // С микрофона «живой» режим только пока рядом есть звук; в тишине возвращается ровное дыхание.
         val live = isLive && (!micActive || (lastSignalNs != 0L && now - lastSignalNs < MIC_SILENCE_NS))
 
@@ -568,6 +584,8 @@ object MusicPulse {
         onsetStrength = 0f
         beatStrength = 0f
         beatSeq = 0
+        flashSeq = 0
+        beatFlash.floatValue = 0f
         level = 0f
         fluxAvg = 0f
         fluxPeak = 2f

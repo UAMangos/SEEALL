@@ -106,6 +106,7 @@ uniform float3 iCR;   // xy = центр шара в пикселях, z = ра�
 uniform float4 iP;    // x = время (с), y = пульс, z = плазма (созревание), w = ритм музыки
 uniform float3 iT;    // касание: xy = точка в единицах радиуса шара, z = сила 0..1
 uniform float2 iRot;  // cos и sin медленного поворота шара вокруг вертикали
+uniform float iBf;    // beatFlash из MusicPulse: вспышка реального удара 0..1 (быстрый подъём, спад ~150 мс); 0 = нет музыки
 
 const float HOT_K = 1.8;    // яркость горящей линии на острых гребнях складок (0 = выкл.)
 const float AURA_K = 0.30;  // мягкое свечение вокруг складок
@@ -382,7 +383,7 @@ half4 main(float2 fc) {
     float fz = 0.80 + 0.20 * sin(th * 41.0 + t * 1.7) * sin(th * 27.0 - t * 1.1);
     float gate = 0.20 + 0.80 * smoothstep(0.20, 0.60, 0.5 + 0.5 * sin(th * 4.0 + t * 0.21 + 1.5 * sin(th * 7.0 - t * 0.17)));
     float rimK = min(0.85, RIM_K * gate * (0.25 + 0.35 * nm2 + 1.00 * foldE + 0.90 * warmE) * (1.0 + 0.4 * wtop) * fz
-        * (0.6 + 0.4 * iP.z) * (0.9 + 0.2 * pu + 0.15 * dr));
+        * (0.6 + 0.4 * iP.z) * (0.9 + 0.2 * pu + 0.15 * dr) * (1.0 + 0.45 * iBf));
     float3 rimCol = mix(spec(gField(xE, t, 0.0)), warmCol, warmE * 0.60) + cWarm * (warmE * foldE * 0.15);
 
     float3 bodyIn = float3(0.0);
@@ -446,14 +447,15 @@ half4 main(float2 fc) {
         // тело волн вдвое ярче (гладкая светящаяся дымка), звёздная пыль — тонкое искрящееся напыление поверх
         float3 vol = (aF * (0.80 + 0.25 * nzF) + colF * (sF * 0.55)) + 0.70 * (aB * (0.80 + 0.25 * nzB) + colB * (sB * 0.55));
         // свет складок: гладкая горячая линия + искрящиеся зёрна на ней + мягкая аура вокруг
-        float3 volH = HOT_K * (hF * (0.85 + 0.9 * sF) + 0.55 * hB * (0.85 + 0.9 * sB))
-             + cAura * (AURA_K * (auF * (0.55 + 0.5 * sF) + 0.55 * auB * (0.55 + 0.5 * sB)))
-             + cW * (HOTW_K * (whF * (0.80 + 0.6 * sF) + 0.55 * whB * (0.80 + 0.6 * sB)));
+        // на удар (iBf): горящие линии гребней и аура вспыхивают, а белые «разряды» в точках пересечения листов бьют сильнее всего
+        float3 volH = (HOT_K * (1.0 + 0.55 * iBf)) * (hF * (0.85 + 0.9 * sF) + 0.55 * hB * (0.85 + 0.9 * sB))
+             + cAura * ((AURA_K * (1.0 + 1.2 * iBf)) * (auF * (0.55 + 0.5 * sF) + 0.55 * auB * (0.55 + 0.5 * sB)))
+             + cW * ((HOTW_K * (1.0 + 2.4 * iBf)) * (whF * (0.80 + 0.6 * sF) + 0.55 * whB * (0.80 + 0.6 * sB)));
         // v14: радиальная маска смягчена: тело в центре ~30%, гребни ~75% (светящиеся циановые линии проходят через центр)
         float cmask = mix(0.35, 1.0, smoothstep(0.12, 0.60, rp));
         float cmaskH = mix(0.75, 1.0, smoothstep(0.10, 0.50, rp));
         vol = vol * cmask + volH * cmaskH;
-        vol *= gain * (0.92 + 0.18 * pu + 0.20 * dr);
+        vol *= gain * (0.92 + 0.18 * pu + 0.20 * dr) * (1.0 + 0.30 * iBf);   // на удар вся плазма коротко ярче
         // пик яркости доходит до 1.0; пыль не выходит за круг (подрезаны «горбы» на левом краю)
         float clipOut = 1.0 - smoothstep(1.0, 1.045, r);
         float3 m0 = float3(1.0) - exp(-vol * 2.4);
@@ -558,13 +560,14 @@ class PlasmaBallHandle private constructor(
         private set
 
     fun draw(scope: DrawScope, t: Float, plasma: Float, pulse: Float, flame: Float, cx: Float, cy: Float,
-             radius: Float, touchX: Float, touchY: Float, touchK: Float) {
+             radius: Float, touchX: Float, touchY: Float, touchK: Float, beatFlash: Float = 0f) {
         if (failed) return
         try {
             shader.setFloatUniform("iCR", cx, cy, radius)
             shader.setFloatUniform("iP", t, pulse, plasma, flame)
             shader.setFloatUniform("iT", touchX, touchY, touchK)
             shader.setFloatUniform("iRot", cos(t * 0.11f), sin(t * 0.11f))
+            shader.setFloatUniform("iBf", beatFlash)
             // дальше 1,75 радиуса шейдер всё равно возвращает прозрачность: не гоняем GPU по остальному экрану
             val reach = radius * CLIP_RADII
             with(scope) {
@@ -665,7 +668,9 @@ fun PlasmaBallLayer(ball: PlasmaBallHandle, time: () -> Float, idle: Boolean, sk
             tky = (fs.ty - cy) / radius
         }
 
-        ball.draw(this, t, plasma, pulse, fs.v.coerceIn(0f, 1f), cx, cy, radius, tkx, tky, fs.ta)
+        // вспышка удара из MusicPulse (только на заставке по бездействию, где играет музыка главного экрана)
+        val bf = if (idle) MusicPulse.beatFlash.floatValue else 0f
+        ball.draw(this, t, plasma, pulse, fs.v.coerceIn(0f, 1f), cx, cy, radius, tkx, tky, fs.ta, bf)
 
         if (idle) return@Canvas
 

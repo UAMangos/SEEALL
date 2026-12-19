@@ -43,9 +43,9 @@ fun EffectScreensaver(id: String, onExit: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         when (id) {
             Screensavers.CRACK -> ExitOverlayCrack(onDone = {}, loop = true, onTap = onExit)
-            // вихрь бесконечный: выход только кнопкой «Выход» или жестом «Назад», тапы экран не закрывают
+            // вихрь и радужная волна выходят через общий ExitOverlay: способ (кнопка, тап, удержание) выбирается в
+            // «Настройки → Заставки», жест «Назад» работает всегда; по сроку «сколько показывать» их закрывает AppRoot
             Screensavers.VORTEX -> NeonVortexScreensaver(onExit = onExit)
-            // радужная волна тоже бесконечная: выход кнопкой «Выход» или жестом «Назад»
             Screensavers.RAINBOW -> RainbowWaveScreensaver(onExit = onExit)
             else -> Unit
         }

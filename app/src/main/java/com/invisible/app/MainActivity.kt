@@ -1,5 +1,7 @@
 package com.invisible.app
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,8 +30,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import com.invisible.app.audio.AudioEngine
 import com.invisible.app.audio.MusicPulse
+import com.invisible.app.data.datastore.ScreensaverSettings
 import com.invisible.app.data.datastore.Screensavers
 import com.invisible.app.data.datastore.SettingsRepository
+import com.invisible.app.ui.components.AmoledGuard
 import com.invisible.app.ui.components.PulseDriver
 import com.invisible.app.ui.navigation.AppNavGraph
 import com.invisible.app.ui.screens.EffectScreensaver
@@ -38,12 +43,18 @@ import com.invisible.app.ui.screens.isFullScreenSaver
 import com.invisible.app.ui.theme.BgVoid
 import com.invisible.app.ui.theme.InvisibleTheme
 import kotlinx.coroutines.delay
+import kotlin.math.max
 
-/** Через сколько без касаний главный экран уступает место заставке с музыкой. */
-private const val IDLE_TO_SPLASH_MS = 60_000L
-
-/** Через сколько без касаний (всего) приложение перестаёт держать экран включённым: он гаснет сам. */
+/**
+ * Через сколько без касаний (всего) приложение перестаёт держать экран включённым: он гаснет сам.
+ * Если заставки включены, срок автоматически продлевается так, чтобы не кончиться раньше запуска заставки
+ * (см. [IdleClock.screenOffMs]); а когда заставка идёт, экран держится на весь её срок («Настройки → Заставки → сколько показывать»).
+ * Через сколько заставка запускается, задаёт [ScreensaverSettings.startS].
+ */
 private const val SCREEN_OFF_MS = 120_000L
+
+/** Запас между запуском заставки и концом 120-секундного таймера, чтобы они не сработали в один момент. */
+private const val SAVER_MARGIN_MS = 5_000L
 
 /** Счётчик возвратов приложения на экран: по его изменению музыка запускается заново. */
 object AppLifecycle {
@@ -79,6 +90,19 @@ object IdleClock {
         holdScreenUntilMs = 0L
     }
 
+    /** Продлевает защиту не короче чем на [ms] от сейчас (не сокращает уже поставленную, например 5-минутную у IRadio). */
+    fun extendHold(ms: Long) {
+        holdScreenUntilMs = max(holdScreenUntilMs, SystemClock.elapsedRealtime() + ms)
+    }
+
+    /** Включена ли хотя бы одна заставка: если нет, таймер экрана остаётся прежним (120 с). Выставляет AppRoot. */
+    @Volatile
+    var saverEnabled: Boolean = false
+
+    /** Сколько держать экран без касаний: 120 с, а при включённых заставках не меньше «когда запускать» + запас. */
+    fun screenOffMs(): Long =
+        if (saverEnabled) max(SCREEN_OFF_MS, ScreensaverSettings.startMs() + SAVER_MARGIN_MS) else SCREEN_OFF_MS
+
     fun holdRemainingMs(): Long = (holdScreenUntilMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
 }
 
@@ -112,7 +136,24 @@ class MainActivity : ComponentActivity() {
         IdleClock.touch()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         handler.removeCallbacks(releaseScreen)
-        handler.postDelayed(releaseScreen, SCREEN_OFF_MS)
+        handler.postDelayed(releaseScreen, IdleClock.screenOffMs())
+    }
+
+    /**
+     * Заставка пошла: ставим «не гасить экран» и сразу прогоняем [releaseScreen]. Пока [IdleClock.holdScreenUntilMs]
+     * не вышел, он сам переносится на конец защиты, поэтому 120-секундный таймер экран раньше срока не погасит.
+     */
+    fun holdAwake() {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        handler.removeCallbacks(releaseScreen)
+        handler.post(releaseScreen)
+    }
+
+    /** Срок заставки вышел: снимаем защиту, экран гаснет по обычным настройкам системы (флаг снимает [releaseScreen]). */
+    fun releaseAwake() {
+        IdleClock.releaseHold()
+        handler.removeCallbacks(releaseScreen)
+        handler.post(releaseScreen)
     }
 
     override fun onUserInteraction() {
@@ -165,6 +206,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         AudioEngine.init(applicationContext)
         AudioEngine.warmUp()
+        ScreensaverSettings.load(applicationContext)
 
         setContent {
             InvisibleTheme {
@@ -181,6 +223,16 @@ class MainActivity : ComponentActivity() {
 
 private enum class Stage { Splash, Main }
 
+/** Ищет MainActivity под обёртками контекста (Compose отдаёт ContextWrapper). */
+private fun Context.findMainActivity(): MainActivity? {
+    var c: Context? = this
+    while (c is ContextWrapper) {
+        if (c is MainActivity) return c
+        c = c.baseContext
+    }
+    return null
+}
+
 @Composable
 fun AppRoot() {
     var stage by remember { mutableStateOf(Stage.Splash) }
@@ -191,6 +243,11 @@ fun AppRoot() {
     val enabledFlow = remember { SettingsRepository.enabledScreensavers(context) }
     val enabledIds by enabledFlow.collectAsState(initial = listOf(Screensavers.PLASMA))
     var saverId by remember { mutableStateOf(Screensavers.PLASMA) }
+    val activity = remember(context) { context.findMainActivity() }
+    remember { ScreensaverSettings.load(context) }
+    // после окончания срока заставка не запускается снова, пока пользователь не коснётся экрана (время касания, на котором остановились)
+    val blockedTouchMs = remember { longArrayOf(-1L) }
+    SideEffect { IdleClock.saverEnabled = enabledIds.isNotEmpty() }
     val pulseFlow = remember { SettingsRepository.isPulseEnabled(context) }
     val pulseOn by pulseFlow.collectAsState(initial = false)
 
@@ -204,11 +261,14 @@ fun AppRoot() {
 
             Stage.Main -> {
                 // минута без касаний на главном экране: включаем следующую заставку из выбранных
+                // «когда запускать» берётся из настроек при каждой проверке: смена значения действует сразу
                 LaunchedEffect(idle, enabledIds) {
                     if (!idle && enabledIds.isNotEmpty()) {
                         while (true) {
                             delay(1000L)
-                            if (IdleClock.onHome && IdleClock.idleMs() >= IDLE_TO_SPLASH_MS) {
+                            if (IdleClock.onHome && IdleClock.idleMs() >= ScreensaverSettings.startMs() &&
+                                IdleClock.lastTouchMs != blockedTouchMs[0]
+                            ) {
                                 val next = Screensavers.pickNext(context, enabledIds)
                                 if (next != null) {
                                     saverId = next
@@ -217,6 +277,20 @@ fun AppRoot() {
                                 break
                             }
                         }
+                    }
+                }
+                // «сколько показывать»: на весь срок экран не гаснет (120-секундный таймер откладывается), потом заставка
+                // закрывается сама и экран гаснет по системным настройкам. «Разбитый экран» живёт по-прежнему, без таймеров.
+                // Возврат в приложение (resumeCount) заново ставит защиту: onPause её снимает.
+                LaunchedEffect(idle, saverId, AppLifecycle.resumeCount) {
+                    if (idle && saverId != Screensavers.CRACK) {
+                        val duration = ScreensaverSettings.durationMs()
+                        IdleClock.extendHold(duration + 1_000L)
+                        activity?.holdAwake()
+                        delay(duration)
+                        blockedTouchMs[0] = IdleClock.lastTouchMs
+                        idle = false
+                        activity?.releaseAwake()
                     }
                 }
                 // кнопка ▶ в настройках: запуск заставки сразу, не дожидаясь простоя
@@ -232,13 +306,15 @@ fun AppRoot() {
                 }
                 val leaveSaver = {
                     IdleClock.touch()
+                    IdleClock.releaseHold()
                     idle = false
                 }
                 if (idle && isFullScreenSaver(saverId)) {
                     // по бездействию играет музыка главного экрана, а не музыка заставки
                     LaunchedEffect(Unit) { AudioEngine.playHomeMusic() }
                     Box(Modifier.fillMaxSize().background(BgVoid)) {
-                        SplashScreen(idle = true, onFinished = leaveSaver)
+                        // защита AMOLED: микро-дрейф и приглушение после нескольких минут
+                        AmoledGuard { SplashScreen(idle = true, onFinished = leaveSaver) }
                     }
                 } else {
                     // пульс: у плазменного шара свой ритм, у разбитого экрана пульса нет по замыслу
