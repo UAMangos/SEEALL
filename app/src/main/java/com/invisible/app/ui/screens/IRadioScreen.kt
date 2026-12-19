@@ -1,8 +1,10 @@
 package com.invisible.app.ui.screens
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.telephony.TelephonyManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -96,6 +98,18 @@ private val RADIO_DEFAULTS = listOf(
     RadioStation("SomaFM Drone Zone", "https://ice1.somafm.com/dronezone-128-mp3", countryCode = "US", country = "USA"),
     RadioStation("SomaFM Chill", "https://ice2.somafm.com/chill-128-mp3", countryCode = "US", country = "USA"),
 )
+
+/** Страна устройства: сеть или SIM (без разрешений), запасной вариант - регион системы. */
+private fun phoneCountry(context: Context): String {
+    try {
+        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        val net = tm?.networkCountryIso.orEmpty()
+        val c = if (net.length == 2) net else tm?.simCountryIso.orEmpty()
+        if (c.length == 2) return c.uppercase()
+    } catch (_: Exception) {
+    }
+    return Locale.getDefault().country.uppercase()
+}
 
 private fun mergeStations(base: List<RadioStation>, add: List<RadioStation>): List<RadioStation> {
     val seen = HashSet<String>()
@@ -213,7 +227,7 @@ fun IRadioScreen(
 
     // стартовый каталог: станции страны телефона и общий топ
     LaunchedEffect(Unit) {
-        val cc = Locale.getDefault().country.uppercase()
+        val cc = phoneCountry(context)
         val local = if (cc.isNotBlank()) RadioBrowserApi.searchStations(countryCode = cc, limit = 40) else emptyList()
         val top = RadioBrowserApi.searchStations(limit = 30)
         loaded = mergeStations(local, top)
@@ -232,6 +246,16 @@ fun IRadioScreen(
     var countryLoading by remember { mutableStateOf(false) }
     var userSpot by remember { mutableStateOf<RadioUserSpot?>(null) }
     LaunchedEffect(earth) { earth.loadTextures(context) }
+    // как только известно место пользователя (GPS или страна), подтягиваем станции его страны
+    LaunchedEffect(userSpot?.code) {
+        val c = userSpot?.code.orEmpty().uppercase()
+        if (c.length != 2) return@LaunchedEffect
+        val local = RadioBrowserApi.searchStations(countryCode = c, limit = 40)
+        if (local.isNotEmpty()) {
+            loaded = mergeStations(local, loaded)
+            if (!touched) current = local[0]
+        }
+    }
     LaunchedEffect(earth) {
         while (true) {
             val s = CompassAstro.subsolar(System.currentTimeMillis())
@@ -358,6 +382,7 @@ fun IRadioScreen(
             // 10 секунд без касаний и смены станции: COUNTRY плавно возвращается в FOCUS
             if (countryLayer.update(dt, mode == RadioMode.COUNTRY)) leaveCountry()
             overlay.applyCamera(earth)
+            earth.atmosphere = 0.70f + 0.30f * overlay.glow()
             frame.longValue = ns
         }
         while (true) withFrameNanos(onFrame)

@@ -1277,9 +1277,6 @@ class EarthGlobe {
         return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
     }
 
-    private val orthodromePath = android.graphics.Path()
-
-    /** Тонкая светящаяся неоновая дуга большого круга от точки пользователя до цели. */
     fun drawOrthodrome(
         ds: DrawScope,
         cx: Float,
@@ -1293,7 +1290,6 @@ class EarthGlobe {
     ) {
         val rz = if (lastRad > 3f) lastRad else rad * userZoom
         if (rz < 3f) return
-        
         val la1 = Math.toRadians(lat1Deg)
         val lo1 = Math.toRadians(lon1Deg)
         val la2 = Math.toRadians(lat2Deg)
@@ -1316,8 +1312,7 @@ class EarthGlobe {
         val by0 = basis[3].toDouble(); val by1 = basis[4].toDouble(); val by2 = basis[5].toDouble()
         val bz0 = basis[6].toDouble(); val bz1 = basis[7].toDouble(); val bz2 = basis[8].toDouble()
 
-        val path = this.orthodromePath
-        path.reset()
+        val path = android.graphics.Path()
         var penDown = false
         val steps = 80
         var p1x = Float.NaN; var p1y = Float.NaN
@@ -1354,9 +1349,21 @@ class EarthGlobe {
         }
 
         val cPath = path.asComposePath()
-        ds.drawPath(cPath, Color(0xFF00F5D4).copy(alpha = 0.28f), style = Stroke(width = 5.5f * u, cap = StrokeCap.Round))
-        ds.drawPath(cPath, Color(0xFF38F9D7), style = Stroke(width = 1.7f * u, cap = StrokeCap.Round))
-        if (!p1x.isNaN()) ds.drawCircle(Color(0xFF38F9D7), radius = 4.2f * u, center = Offset(p1x, p1y))
-        if (!p2x.isNaN()) ds.drawCircle(Color(0xFFFF6B4A), radius = 4.8f * u, center = Offset(p2x, p2y))
+        ds.drawPath(
+            path = cPath,
+            color = Color(0xFF00F5D4).copy(alpha = 0.28f),
+            style = Stroke(width = 5.5f * u, cap = StrokeCap.Round)
+        )
+        ds.drawPath(
+            path = cPath,
+            color = Color(0xFF38F9D7),
+            style = Stroke(width = 1.7f * u, cap = StrokeCap.Round)
+        )
+        if (!p1x.isNaN()) {
+            ds.drawCircle(color = Color(0xFF38F9D7), radius = 4.2f * u, center = Offset(p1x, p1y))
+        }
+        if (!p2x.isNaN()) {
+            ds.drawCircle(color = Color(0xFFFF6B4A), radius = 4.8f * u, center = Offset(p2x, p2y))
+        }
     }
 }

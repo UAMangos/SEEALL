@@ -18,9 +18,9 @@ private const val RG_DEG2RAD = 0.017453292f
 private const val RG_TWO_PI = 6.2831855f
 
 /** Покачивание камеры вокруг текущей станции, градусы (0 = глобус просто вращается без привязки к станции). */
-private const val RG_SWAY_DEG = 32f
+private const val RG_SWAY_DEG = 0f
 private const val RG_SWAY_PERIOD_S = 42f
-private const val RG_FREE_SPIN_DPS = 3f
+private const val RG_FREE_SPIN_DPS = 0f
 private const val RG_GLIDE_TAU_S = 0.8f
 private const val RG_REST_LAT = 18f
 private const val RG_MAX_DOTS = 400
@@ -223,7 +223,10 @@ class RadioGlobeOverlay {
     }
 
     /** Множитель радиуса шара: очень мягкое дыхание (до ~2.4%). */
-    fun globeScale(): Float = 1f + 0.010f * breath + 0.014f * kick
+    fun globeScale(): Float = 1f
+
+    /** Сила ореола атмосферы 0..1: только от музыки (бас и бочка), без звука 0. */
+    fun glow(): Float = (0.55f * breath + 0.9f * kick).coerceIn(0f, 1f)
 
     /** Множитель ореола и вышки: 1 + не больше 0.35. */
     private fun haloScale(): Float = 1f + minOf(0.35f, 0.10f * breath + 0.25f * kick)
@@ -237,7 +240,7 @@ class RadioGlobeOverlay {
         focusAmt += ((if (focus) 1f else 0f) - focusAmt) * (1f - exp(-dt / 0.30f))
         if (focus && focusAmt > 0.999f) focusAmt = 1f
         if (!focus && focusAmt < 0.001f) focusAmt = 0f
-        val bassIn = if (playing) bass.coerceIn(0f, 1f) else 0.18f + 0.10f * sin(idleT * 1.4f)
+        val bassIn = if (playing) bass.coerceIn(0f, 1f) else 0f
         breath += (bassIn - breath) * (1f - exp(-dt / 1.2f))
 
         if (lastBeatSeq < 0) lastBeatSeq = beatSeq
@@ -304,15 +307,24 @@ class RadioGlobeOverlay {
         if (rad < 8f) return
         val o = tmp
 
-        // точки станций списка
+        // точки станций списка; в FOCUS каждая вырастает в маленькую неоновую вышку
+        val fe = focusEase()
         for (i in 0 until n) {
             earth.project(ex[i], ey[i], ez[i], cx, cy, o)
             val vz = o[2]
             if (vz < 0.10f) continue
             val a = ((vz - 0.10f) * 2.5f).coerceIn(0f, 1f)
             val c = Offset(o[0], o[1])
-            ds.drawCircle(color = RgCyan.copy(alpha = 0.22f * a), radius = 3.6f * u, center = c)
-            ds.drawCircle(color = RgCyan.copy(alpha = 0.85f * a), radius = 1.4f * u, center = c)
+            ds.drawCircle(color = RgCyan.copy(alpha = 0.25f * a), radius = 6.5f * u, center = c)
+            ds.drawCircle(color = RgCyan.copy(alpha = 0.95f * a), radius = 2.4f * u, center = c)
+            if (fe > 0.05f) {
+                val hh = 15f * u * fe
+                val tp = Offset(o[0] + o[3] * hh * 0.6f, o[1] - (o[4] * 0.6f + 0.55f * vz + 0.25f) * hh)
+                ds.drawLine(color = RgCyan.copy(alpha = 0.30f * a * fe), start = c, end = tp, strokeWidth = 4.5f * u, cap = StrokeCap.Round)
+                ds.drawLine(color = RgWhite.copy(alpha = 0.85f * a * fe), start = c, end = tp, strokeWidth = 1.2f * u, cap = StrokeCap.Round)
+                ds.drawCircle(color = RgCyan.copy(alpha = 0.35f * a * fe), radius = 5.5f * u, center = tp)
+                ds.drawCircle(color = RgWhite.copy(alpha = a * fe), radius = 1.8f * u, center = tp)
+            }
         }
 
         if (!hasActive) return

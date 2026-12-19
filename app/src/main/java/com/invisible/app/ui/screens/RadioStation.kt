@@ -99,9 +99,13 @@ data class RadioStation(
             .put("countrycode", s.countryCode)
             .put("state", s.state)
             .put("bitrate", s.bitrate)
-            .put("lat", s.lat ?: Double.NaN)
-            .put("lon", s.lon ?: Double.NaN)
             .put("uuid", s.uuid)
+            .also { o ->
+                val la = s.lat
+                val lo = s.lon
+                if (la != null && la.isFinite()) o.put("lat", la)
+                if (lo != null && lo.isFinite()) o.put("lon", lo)
+            }
             .toString()
 
         fun arrayToJson(list: List<RadioStation>): String {
