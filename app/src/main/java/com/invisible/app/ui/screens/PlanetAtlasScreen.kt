@@ -364,6 +364,14 @@ DateTimeFormatter.ofPattern("HH:mm:ss  \u00B7  dd.MM.yyyy")
 }
 val targetLat = sel?.lat ?: customCoords?.first
 val targetLon = sel?.lon ?: customCoords?.second
+val myCoordsOneLine = remember(myLat, myLon) {
+    String.format(
+        Locale.US,
+        "%.3f\u00B0 %s, %.3f\u00B0 %s",
+        abs(myLat), if (myLat >= 0) "с. ш." else "ю. ш.",
+        abs(myLon), if (myLon >= 0) "в. д." else "з. д."
+    )
+}
 Box(
 Modifier
 .fillMaxSize()
@@ -712,12 +720,8 @@ modifier = Modifier.fillMaxWidth(),
 horizontalArrangement = Arrangement.SpaceBetween
 ) {
 Text(
-text = "Местное время: $timeStr",
+text = "Местное время: $timeStr  |  Расстояние: $distStr",
 style = TextStyle(color = Color.White.copy(alpha = 0.90f), fontSize = 13.sp)
-)
-Text(
-text = "Расстояние: $distStr",
-style = TextStyle(color = NeonGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 )
 }
 Spacer(Modifier.height(2.dp))

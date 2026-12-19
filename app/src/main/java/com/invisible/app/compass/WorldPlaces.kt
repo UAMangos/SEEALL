@@ -160,6 +160,7 @@ object WorldPlaces {
     // Формат: русское | английское | широта | долгота | часовой пояс | синонимы через «;»
     private const val CITIES = """
 Киев|Kyiv|50.4501|30.5234|Europe/Kyiv|Kiev;Київ
+Борисполь|Boryspil|50.3501|30.9504|Europe/Kyiv|
 Харьков|Kharkiv|49.9935|36.2304|Europe/Kyiv|Kharkov;Харків
 Одесса|Odesa|46.4825|30.7233|Europe/Kyiv|Odessa;Одеса
 Днепр|Dnipro|48.4647|35.0462|Europe/Kyiv|Dnepr;Dnipropetrovsk;Днепропетровск;Дніпро
@@ -313,6 +314,7 @@ object WorldPlaces {
 Атланта|Atlanta|33.7490|-84.3880|America/New_York|
 Анкоридж|Anchorage|61.2181|-149.9003|America/Anchorage|
 Гонолулу|Honolulu|21.3069|-157.8583|Pacific/Honolulu|
+Донегол|Donegal|54.6500|-8.1100|Europe/Dublin|Donegal;Доногал
 Торонто|Toronto|43.6532|-79.3832|America/Toronto|
 Монреаль|Montreal|45.5017|-73.5673|America/Toronto|
 Ванкувер|Vancouver|49.2827|-123.1207|America/Vancouver|
@@ -351,6 +353,7 @@ object WorldPlaces {
 Франция|France|46.6|2.5|Europe/Paris|
 Великобритания|United Kingdom|54.0|-2.5|Europe/London|UK;Британия;Англия;England;Great Britain
 Ирландия|Ireland|53.2|-8.0|Europe/Dublin|
+Донегол|Donegal|54.6500|-8.1100|Europe/Dublin|
 Испания|Spain|40.0|-3.7|Europe/Madrid|España
 Португалия|Portugal|39.6|-8.0|Europe/Lisbon|
 Италия|Italy|42.8|12.5|Europe/Rome|Italia
