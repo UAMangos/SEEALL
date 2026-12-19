@@ -36,7 +36,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -70,92 +73,86 @@ fun SettingsScreen(onBack: () -> Unit) {
     if (page == 1) {
         ScreensaverPage(onBack = { page = 0 })
     } else {
-        ScreenScaffold(title = "Настройки", onBack = onBack, accent = NeonCyan) {
-            Volume3DSection(accent = NeonCyan) {
-                Neon3DButton(
-                    color = NeonCyan,
-                    onClick = {
-                        AudioEngine.click()
-                        page = 1
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    depth = 8.dp,
-                    cornerRadius = 16.dp,
-                    verticalPadding = 14.dp,
-                    fillWidth = true
-                ) {
-                    Text(
-                        text = "Заставки",
-                        style = BodyStyle.copy(color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    )
-                }
+        ScreenScaffold(title = "__Настройки__", onBack = onBack, accent = NeonCyan) {
+            Neon3DButton(
+                color = NeonCyan,
+                onClick = {
+                    AudioEngine.click()
+                    page = 1
+                },
+                modifier = Modifier.fillMaxWidth(),
+                depth = 8.dp,
+                cornerRadius = 16.dp,
+                verticalPadding = 14.dp,
+                fillWidth = true
+            ) {
+                Text(
+                    text = "__заставки__",
+                    style = BodyStyle.copy(color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                )
             }
         }
     }
 }
 
 @Composable
-private fun Volume3DSection(
+private fun PhoneLike3DCard(
     accent: Color,
     itemSpacing: Dp = 8.dp,
-    verticalPadding: Dp = 11.dp,
+    verticalPadding: Dp = 12.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val outerShape = RoundedCornerShape(22.dp)
-    val innerShape = RoundedCornerShape(20.dp)
+    val depth = 6.dp
+    val corner = 18.dp
+    val shape = RoundedCornerShape(corner)
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 16.dp,
-                shape = outerShape,
-                ambientColor = accent.copy(alpha = 0.30f),
-                spotColor = Color.Black.copy(alpha = 0.90f)
-            )
-            .clip(outerShape)
+            .padding(bottom = depth)
+            .drawBehind {
+                val dPx = depth.toPx()
+                val rPx = corner.toPx()
+                drawRoundRect(
+                    color = accent.copy(alpha = 0.24f),
+                    topLeft = Offset(0f, dPx),
+                    size = Size(size.width, size.height),
+                    cornerRadius = CornerRadius(rPx, rPx)
+                )
+                drawRoundRect(
+                    color = Color(0xFF0A0F1A),
+                    topLeft = Offset(0f, dPx * 0.72f),
+                    size = Size(size.width, size.height),
+                    cornerRadius = CornerRadius(rPx, rPx)
+                )
+            }
+            .clip(shape)
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        accent.copy(alpha = 0.35f),
-                        Color(0xFF070A12),
-                        Color(0xFF030509)
+                        Color(0xFF283552),
+                        Color(0xFF1D273E),
+                        Color(0xFF161E31)
                     )
                 )
             )
-            .padding(start = 1.5.dp, end = 1.5.dp, top = 1.dp, bottom = 6.dp)
+            .border(
+                width = 1.2.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.34f),
+                        accent.copy(alpha = 0.55f),
+                        Color(0xFF26314A)
+                    )
+                ),
+                shape = shape
+            )
+            .padding(horizontal = 14.dp, vertical = verticalPadding)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(innerShape)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF212B40),
-                            Color(0xFF141B29),
-                            Color(0xFF0D121D)
-                        )
-                    )
-                )
-                .border(
-                    width = 1.2.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.32f),
-                            accent.copy(alpha = 0.45f),
-                            Color.Black.copy(alpha = 0.70f)
-                        )
-                    ),
-                    shape = innerShape
-                )
-                .padding(horizontal = 14.dp, vertical = verticalPadding)
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(itemSpacing),
-                content = content
-            )
-        }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(itemSpacing),
+            content = content
+        )
     }
 }
 
@@ -172,9 +169,9 @@ private fun ScreensaverPage(onBack: () -> Unit) {
         }
     }
 
-    ScreenScaffold(title = "Заставки", onBack = onBack, accent = NeonCyan) {
-        SectionTitle("Заставки")
-        Volume3DSection(accent = NeonCyan, itemSpacing = 8.dp) {
+    ScreenScaffold(title = "__Заставки__", onBack = onBack, accent = NeonCyan) {
+        SectionTitle("__Заставки__")
+        PhoneLike3DCard(accent = NeonCyan, itemSpacing = 8.dp) {
             Screensavers.all.forEach { info ->
                 ScreensaverRow(info) {
                     if (info.id != Screensavers.CRACK) AudioEngine.click()
@@ -182,7 +179,7 @@ private fun ScreensaverPage(onBack: () -> Unit) {
                 }
             }
             if (enabledIds.isEmpty()) {
-                HintText("Сейчас выбрано ноль заставок: включите хотя бы одну тумблером.")
+                HintText("__Сейчас выбрано ноль заставок: включите хотя бы одну тумблером.__")
             }
         }
         EffectsLaunchCard()
@@ -221,12 +218,15 @@ verticalArrangement = Arrangement.spacedBy(1.dp)
 Text(
 text = info.title,
 style = BodyStyle.copy(
-color = Color.White,
+color = Color(0xFFEAF0FA),
 fontSize = 15.sp,
 fontWeight = FontWeight.SemiBold
 )
 )
-Text(text = info.description, style = CaptionStyle.copy(fontSize = 12.sp))
+Text(
+text = info.description,
+style = CaptionStyle.copy(color = Color(0xFFA7B4CC), fontSize = 12.sp)
+)
 }
 Spacer(Modifier.width(8.dp))
 PlayChip(onPlay)
@@ -253,9 +253,9 @@ onCheckedChange = onCheckedChange,
 colors = SwitchDefaults.colors(
 checkedThumbColor = Color.White,
 checkedTrackColor = accent,
-uncheckedThumbColor = Color(0xFFAAAAAA),
-uncheckedTrackColor = Color(0xFF232736),
-uncheckedBorderColor = Color(0xFF4C536B)
+uncheckedThumbColor = Color(0xFFD0D7E6),
+uncheckedTrackColor = Color(0xFF323E59),
+uncheckedBorderColor = Color(0xFF5D6C8F)
 )
 )
 }
@@ -269,14 +269,14 @@ onCheckedChange: (Boolean) -> Unit
 Row(
 modifier = Modifier
 .fillMaxWidth()
-.height(38.dp),
+.height(36.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
 Text(
 text = title,
 modifier = Modifier.weight(1f),
 style = BodyStyle.copy(
-color = Color.White,
+color = Color(0xFFEAF0FA),
 fontSize = 15.sp,
 fontWeight = FontWeight.SemiBold
 )
@@ -337,14 +337,14 @@ MusicPulse.setMicEnabled(context, false)
 }
 }
 SectionTitle("Запуск эффектов")
-Volume3DSection(accent = NeonGreen, itemSpacing = 2.dp, verticalPadding = 8.dp) {
+PhoneLike3DCard(accent = NeonGreen, itemSpacing = 2.dp, verticalPadding = 8.dp) {
 EffectToggleRow(
 title = "В такт музыки",
 checked = musicBeatOn,
 accent = NeonCyan,
 onCheckedChange = toggleMusic
 )
-HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 EffectToggleRow(
 title = "В такт через микрофон",
 checked = micBeatOn,
