@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -80,7 +81,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     depth = 8.dp,
                     cornerRadius = 16.dp,
-                    verticalPadding = 15.dp,
+                    verticalPadding = 14.dp,
                     fillWidth = true
                 ) {
                     Text(
@@ -96,46 +97,64 @@ fun SettingsScreen(onBack: () -> Unit) {
 @Composable
 private fun Volume3DSection(
     accent: Color,
+    itemSpacing: Dp = 8.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val outerShape = RoundedCornerShape(22.dp)
+    val innerShape = RoundedCornerShape(20.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .shadow(
-                elevation = 14.dp,
-                shape = shape,
-                ambientColor = accent.copy(alpha = 0.25f),
-                spotColor = Color.Black.copy(alpha = 0.85f)
+                elevation = 16.dp,
+                shape = outerShape,
+                ambientColor = accent.copy(alpha = 0.30f),
+                spotColor = Color.Black.copy(alpha = 0.90f)
             )
-            .clip(shape)
+            .clip(outerShape)
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF1A2233),
-                        Color(0xFF101521),
-                        Color(0xFF0A0D15)
+                        accent.copy(alpha = 0.35f),
+                        Color(0xFF070A12),
+                        Color(0xFF030509)
                     )
                 )
             )
-            .border(
-                width = 1.5.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        accent.copy(alpha = 0.72f),
-                        accent.copy(alpha = 0.22f),
-                        Color.Black.copy(alpha = 0.85f)
-                    )
-                ),
-                shape = shape
-            )
-            .padding(14.dp)
+            .padding(start = 1.5.dp, end = 1.5.dp, top = 1.dp, bottom = 6.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            content = content
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(innerShape)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF212B40),
+                            Color(0xFF141B29),
+                            Color(0xFF0D121D)
+                        )
+                    )
+                )
+                .border(
+                    width = 1.2.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.32f),
+                            accent.copy(alpha = 0.45f),
+                            Color.Black.copy(alpha = 0.70f)
+                        )
+                    ),
+                    shape = innerShape
+                )
+                .padding(horizontal = 14.dp, vertical = 11.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(itemSpacing),
+                content = content
+            )
+        }
     }
 }
 
@@ -154,7 +173,7 @@ private fun ScreensaverPage(onBack: () -> Unit) {
 
     ScreenScaffold(title = "Заставки", onBack = onBack, accent = NeonCyan) {
         SectionTitle("Заставки")
-        Volume3DSection(accent = NeonCyan) {
+        Volume3DSection(accent = NeonCyan, itemSpacing = 8.dp) {
             Screensavers.all.forEach { info ->
                 ScreensaverRow(info) {
                     if (info.id != Screensavers.CRACK) AudioEngine.click()
@@ -174,40 +193,38 @@ private fun PlayChip(onClick: () -> Unit) {
     Neon3DButton(
         color = NeonCyan,
         onClick = onClick,
-        depth = 5.dp,
-        cornerRadius = 11.dp,
-        horizontalPadding = 12.dp,
-        verticalPadding = 6.dp
+        depth = 4.dp,
+        cornerRadius = 10.dp,
+        horizontalPadding = 11.dp,
+        verticalPadding = 5.dp
     ) {
-        Text(text = "\u25B6", style = BodyStyle.copy(color = Color.White, fontSize = 14.sp))
+        Text(text = "\u25B6", style = BodyStyle.copy(color = Color.White, fontSize = 13.sp))
     }
 }
 
 @Composable
 private fun ScreensaverRow(info: ScreensaverInfo, onPlay: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val flow = remember(info.id) { SettingsRepository.isScreensaverEnabled(context, info.id) }
-    val enabled by flow.collectAsState(initial = info.enabledByDefault)
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = info.title,
-                style = BodyStyle.copy(
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            )
-        Text(text = "\u25B6", style = BodyStyle.copy(color = Color.White, fontSize = 14.sp))
-Text(text = info.description, style = CaptionStyle.copy(fontSize = 13.sp))
+val scope = rememberCoroutineScope()
+val flow = remember(info.id) { SettingsRepository.isScreensaverEnabled(context, info.id) }
+val enabled by flow.collectAsState(initial = info.enabledByDefault)
+Row(
+modifier = Modifier.fillMaxWidth(),
+verticalAlignment = Alignment.CenterVertically
+) {
+Column(
+modifier = Modifier.weight(1f),
+verticalArrangement = Arrangement.spacedBy(1.dp)
+) {
+Text(
+text = info.title,
+style = BodyStyle.copy(
+color = Color.White,
+fontSize = 15.sp,
+fontWeight = FontWeight.SemiBold
+)
+)
+Text(text = info.description, style = CaptionStyle.copy(fontSize = 12.sp))
 }
 Spacer(Modifier.width(8.dp))
 PlayChip(onPlay)
@@ -245,7 +262,6 @@ private fun EffectToggleRow(
 title: String,
 checked: Boolean,
 accent: Color,
-bold: Boolean = false,
 onCheckedChange: (Boolean) -> Unit
 ) {
 Row(
@@ -257,11 +273,11 @@ text = title,
 modifier = Modifier.weight(1f),
 style = BodyStyle.copy(
 color = Color.White,
-fontSize = 16.sp,
-fontWeight = if (bold) FontWeight.Bold else FontWeight.SemiBold
+fontSize = 15.sp,
+fontWeight = FontWeight.SemiBold
 )
 )
-Spacer(Modifier.width(10.dp))
+Spacer(Modifier.width(8.dp))
 NeonSwitch(checked = checked, accent = accent, onCheckedChange = onCheckedChange)
 }
 }
@@ -329,7 +345,7 @@ MusicPulse.setMicEnabled(context, false)
 }
 }
 SectionTitle("Запуск эффектов")
-Volume3DSection(accent = NeonGreen) {
+Volume3DSection(accent = NeonGreen, itemSpacing = 4.dp) {
 EffectToggleRow(
 title = "В такт музыки",
 checked = musicBeatOn,
@@ -343,15 +359,8 @@ checked = micBeatOn,
 accent = NeonGreen,
 onCheckedChange = toggleMic
 )
-HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-EffectToggleRow(
-title = "Включить все эффекты",
-checked = allEffectsOn,
-accent = NeonGreen,
-bold = true,
-onCheckedChange = toggleAll
-)
 if (pulseEnabled && !granted) {
+Spacer(Modifier.height(2.dp))
 HintText("Нужен доступ к звуку: без него заставка не слышит ритм.")
 Neon3DButton(
 color = NeonCyan,
@@ -360,32 +369,32 @@ AudioEngine.click()
 launcher.launch(Manifest.permission.RECORD_AUDIO)
 },
 modifier = Modifier.fillMaxWidth(),
-depth = 6.dp,
-cornerRadius = 14.dp,
-verticalPadding = 11.dp,
+depth = 5.dp,
+cornerRadius = 12.dp,
+verticalPadding = 8.dp,
 fillWidth = true
 ) {
 Text(
 text = "Разрешить",
-style = BodyStyle.copy(color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+style = BodyStyle.copy(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
 )
 }
 }
-Spacer(Modifier.height(2.dp))
+Spacer(Modifier.height(4.dp))
 val actionColor = if (allEffectsOn) Color(0xFFFF3B5C) else NeonGreen
-val actionLabel = if (allEffectsOn) "Выключить" else "Включить"
+val actionLabel = if (allEffectsOn) "выключить все эффекты" else "включить все эффекты"
 Neon3DButton(
 color = actionColor,
 onClick = { toggleAll(!allEffectsOn) },
 modifier = Modifier.fillMaxWidth(),
-depth = 8.dp,
-cornerRadius = 15.dp,
-verticalPadding = 13.dp,
+depth = 5.dp,
+cornerRadius = 13.dp,
+verticalPadding = 9.dp,
 fillWidth = true
 ) {
 Text(
 text = actionLabel,
-style = BodyStyle.copy(color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+style = BodyStyle.copy(color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
 )
 }
 }
