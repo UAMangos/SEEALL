@@ -191,6 +191,12 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                         NeonTile("Compass", "азимут · север", COMPASS_KIND, phaseState, 0.30f, side) { onNavigate("compass") }
                         NeonTile("IRadio", "эфир · станции", IRADIO_KIND, phaseState, 0.70f, side) { onNavigate("iradio") }
                     }
+                    Row(
+                        modifier = Modifier.drumBend(4, scrollState, rowStepPx),
+                        horizontalArrangement = Arrangement.spacedBy(gap)
+                    ) {
+                        NeonTile("Планета", "атлас · города мира", ATLAS_KIND, phaseState, 0.50f, side) { onNavigate("atlas") }
+                    }
                 }
             }
 
@@ -328,6 +334,9 @@ private const val COMPASS_KIND = 6
 /** Индекс значка плитки IRadio (интернет-радио) в drawTileIcon. */
 private const val IRADIO_KIND = 7
 
+/** Индекс значка плитки «Планета» (3D-глобус, атлас мира) в drawTileIcon. */
+private const val ATLAS_KIND = 8
+
 @Composable
 private fun NeonTile(
     title: String,
@@ -398,6 +407,7 @@ private fun NeonTile(
                         when (kind) {
                             COMPASS_KIND -> 3
                             IRADIO_KIND -> 5
+                            ATLAS_KIND -> 2
                             else -> kind
                         }
                     )
@@ -833,6 +843,29 @@ private fun DrawScope.drawTileIcon(kind: Int, color: Color, c: Offset, s: Float,
                     style = arcStroke
                 )
             }
+        }
+        ATLAS_KIND -> { // Планета: глобус с меридианами, параллелями и орбитальным кольцом
+            val r = s * 0.60f
+            drawCircle(color, r, c, style = Stroke(sw))
+            // меридианы: центральный и овал
+            drawOval(color, Offset(c.x - r * 0.45f, c.y - r), Size(r * 0.9f, r * 2f), style = Stroke(sw * 0.8f))
+            drawLine(color, Offset(c.x, c.y - r), Offset(c.x, c.y + r), sw * 0.8f, cap = cap)
+            // экватор и две параллели
+            drawLine(color, Offset(c.x - r, c.y), Offset(c.x + r, c.y), sw * 0.8f, cap = cap)
+            val dy = r * 0.5f
+            val dx = kotlin.math.sqrt(r * r - dy * dy)
+            drawLine(color, Offset(c.x - dx, c.y - dy), Offset(c.x + dx, c.y - dy), sw * 0.7f, cap = cap)
+            drawLine(color, Offset(c.x - dx, c.y + dy), Offset(c.x + dx, c.y + dy), sw * 0.7f, cap = cap)
+            // орбитальное кольцо: нижняя дуга спереди глобуса
+            drawArc(
+                color = color,
+                startAngle = 200f,
+                sweepAngle = 140f,
+                useCenter = false,
+                topLeft = Offset(c.x - r * 1.28f, c.y - r * 0.34f),
+                size = Size(r * 2.56f, r * 0.68f),
+                style = Stroke(sw * 0.8f, cap = cap)
+            )
         }
         else -> { // вышка
             val top = Offset(c.x, c.y - s * 0.55f)

@@ -124,7 +124,7 @@ import kotlin.math.sin
 private enum class CompassMode(val id: String, val title: String, val description: String) {
     ARROW(
         "arrow", "Стрелка",
-        "3D-Земля с днём и ночью в реальном времени, ваша точка пульсирует. Стрелка-комета; Солнце и Луна за кольцом."
+        "3D-Земля с днём и ночью в реальном времени, ваша точка пульсирует. Стрелка-комета; Солнце и Луна за кольцом. Тап по Земле открывает «Планету» с поиском городов."
     ),
     AURORA(
         "aurora", "Аврора",
@@ -146,7 +146,8 @@ fun CompassScreen(
     onBack: () -> Unit,
     lastLocation: CompassLocation? = null,
     gnssCourse: CompassGnssCourse? = null,
-    onMagneticAnomaly: ((Float) -> Unit)? = null
+    onMagneticAnomaly: ((Float) -> Unit)? = null,
+    onOpenAtlas: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -155,6 +156,8 @@ fun CompassScreen(
     val textMeasurer = rememberTextMeasurer()
 
     val anomalyCallback by rememberUpdatedState(onMagneticAnomaly)
+    // тап по Земле: большой глобус теперь живёт на отдельном экране «Планета»; без колбэка работает прежний разворот
+    val openAtlas by rememberUpdatedState(onOpenAtlas)
 
     // true, пока выбран режим «Аврора»: у неё своя вибрация, тики сторон света отключены
     val liveMode = remember { mutableStateOf(false) }
@@ -404,7 +407,8 @@ fun CompassScreen(
                         if (selected != CompassMode.ARROW || expandedEarth) return@pointerInput
                         detectTapGestures { p ->
                             if (blend.value >= 1f && hitEarth(gfx, size.width.toFloat(), size.height.toFloat(), p.x, p.y)) {
-                                expandedEarth = true
+                                val atlas = openAtlas
+                                if (atlas != null) atlas() else expandedEarth = true
                             }
                         }
                     }

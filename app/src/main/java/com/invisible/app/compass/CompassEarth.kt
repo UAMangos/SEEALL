@@ -250,6 +250,9 @@ half4 main(float2 fc) {
 
 private val PinColor = Color(0xFFFF4FD8)
 
+/** Маячок найденного места на «Планете». */
+private val MarkerColor = Color(0xFF39F0FF)
+
 /**
  * 3D-Земля для режима «Стрелка». Шейдер, BitmapShader, кисть, Path и Stroke создаются один раз;
  * в кадре только float-вычисления и setFloatUniform. Если картинок в res/drawable-nodpi нет, текстуры
@@ -310,6 +313,18 @@ class EarthGlobe {
 
     /** true, пока идёт плавный возврат вида к точке пользователя (кнопка "К моей точке"). */
     private var recentering = false
+
+    // ---- Атлас мира: перелёт к найденному месту и маячок ----
+    private var flying = false
+    private var flyLat = 0.0
+    private var flyLon = 0.0
+    private var hasMarker = false
+    private var mLat = 0.0
+    private var mLon = 0.0
+    private var mEx = 0f
+    private var mEy = 0f
+    private var mEz = 1f
+    private var markFade = 0f
 
     /** Эффективный курс глобуса: по нему стоит север глобуса на экране (в ручном режиме это замороженный курс). */
     val effectiveHeading: Float get() = lastHeading
@@ -453,6 +468,7 @@ class EarthGlobe {
         lastHeading = effHeading
         stepBasis(effHeading, parX * (1f - lockK), parY * (1f - lockK))
         pinFade += ((if (hasTarget) 1f else 0f) - pinFade) * (1f - exp(-dt / 0.5f))
+        markFade += ((if (hasMarker) 1f else 0f) - markFade) * (1f - exp(-dt / 0.3f))
 
         // ручной зум увеличивает шар вокруг его центра; со звёздами или зумом всё рисуется строго внутри Canvas
         val rz = rad * userZoom
@@ -572,9 +588,105 @@ class EarthGlobe {
         ds.drawCircle(Color.White.copy(alpha = 0.95f * vis), 1.9f * u, p)
     }
 
+    /**
+     * Атлас: плавно довернуть вид к точке ([lat], [lon]) и приблизить до [zoom] (1x..потолок); ставит маячок.
+     * Работает при manualEnabled. Касание пальцем прерывает перелёт.
+     */
+    fun flyTo(lat: Double, lon: Double, zoom: Float) {
+        if (!lat.isFinite() || !lon.isFinite()) return
+        flyLat = lat.coerceIn(-GLOBE_MAX_LAT, GLOBE_MAX_LAT)
+        flyLon = wrapLonD(lon)
+        flying = true
+        recentering = false
+        velLat = 0f
+        velLon = 0f
+        zoomGoal = zoom.coerceIn(1f, maxZoom())
+        setMarker(lat, lon)
+    }
+
+    /** Светящийся маячок в точке; null — убрать. */
+    fun setMarker(lat: Double?, lon: Double?) {
+        if (lat == null || lon == null || !lat.isFinite() || !lon.isFinite()) {
+            hasMarker = false
+            return
+        }
+        mLat = lat.coerceIn(-89.0, 89.0)
+        mLon = wrapLonD(lon)
+        val la = (mLat * D2R_D).toFloat()
+        val lo = (mLon * D2R_D).toFloat()
+        mEx = cos(la) * cos(lo)
+        mEy = cos(la) * sin(lo)
+        mEz = sin(la)
+        hasMarker = true
+    }
+
+    fun clearMarker() {
+        hasMarker = false
+    }
+
+    /** Маячок поиска: расходящиеся кольца, ядро и луч вверх. Рисовать после [drawGlobe]. */
+    fun drawMarker(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float, u: Float) {
+        if (userZoom > 1.001f) {
+            ds.clipRect(0f, 0f, ds.size.width, ds.size.height) { markerBody(ds, cx, cy, rad * userZoom, alpha, u) }
+        } else {
+            markerBody(ds, cx, cy, rad, alpha, u)
+        }
+    }
+
+    private fun markerBody(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float, u: Float) {
+        if (rad < 3f || markFade < 0.01f) return
+        val nz: Float
+        val pX: Float
+        val pY: Float
+        if (userZoom > 1.001f && mercatorZ >= PIN_DOUBLE_Z) {
+            // большой зум: те же формулы в Double, что у тайлов и метки «моя точка»
+            val rr = rad.toDouble()
+            val cLat = centerLat * D2R_D
+            val ct = cos(cLat)
+            val st = sin(cLat)
+            val pla = mLat * D2R_D
+            val cPla = cos(pla)
+            val y0 = -sin(pla)
+            val dl = wrapLonD(mLon - centerLon) * D2R_D
+            val z0 = cPla * cos(dl)
+            val sx = cPla * sin(dl) * rr
+            val sy = (y0 * ct + z0 * st) * rr
+            val rho = -lastHeading.toDouble() * D2R_D
+            val sr = sin(rho)
+            val cr = cos(rho)
+            nz = (-y0 * st + z0 * ct).toFloat()
+            pX = (cx + sx * cr - sy * sr).toFloat()
+            pY = (cy + sx * sr + sy * cr).toFloat()
+        } else {
+            val nx = mEx * basis[0] + mEy * basis[1] + mEz * basis[2]
+            val ny = mEx * basis[3] + mEy * basis[4] + mEz * basis[5]
+            nz = mEx * basis[6] + mEy * basis[7] + mEz * basis[8]
+            pX = cx + rad * nx
+            pY = cy + rad * ny
+        }
+        val t = ((nz - 0.03f) / 0.19f).coerceIn(0f, 1f)
+        val vis = markFade * t * t * (3f - 2f * t) * alpha
+        if (vis < 0.01f) return
+        ensureStrokes(u)
+        val p = Offset(pX, pY)
+        val top = Offset(pX, pY - 26f * u)
+        for (i in 0..2) {
+            val ph = (time * 0.7f + i / 3f) % 1f
+            val k = 1f - ph
+            ds.drawCircle(MarkerColor.copy(alpha = 0.8f * k * k * vis), (4f + 30f * ph) * u, p, style = ringStroke)
+        }
+        ds.drawLine(MarkerColor.copy(alpha = 0.9f * vis), p, top, strokeWidth = 2f * u)
+        ds.drawCircle(MarkerColor.copy(alpha = 0.25f * vis), 11f * u, p)
+        ds.drawCircle(MarkerColor.copy(alpha = vis), 5f * u, p)
+        ds.drawCircle(Color.White.copy(alpha = 0.95f * vis), 2.2f * u, p)
+        ds.drawCircle(MarkerColor.copy(alpha = 0.35f * vis), 8f * u, top)
+        ds.drawCircle(Color.White.copy(alpha = vis), 3.2f * u, top)
+    }
+
     /** К моей точке: плавно offLat/offLon -> 0, зум -> 1x, север сверху; инерция гасится, глобус остаётся развёрнутым. Без звука. */
     fun recenter() {
         if (!manualEnabled || !hasTarget) return
+        flying = false
         recentering = true
         velLat = 0f
         velLon = 0f
@@ -600,6 +712,7 @@ class EarthGlobe {
     /** Начало жеста: прежняя инерция гасится. */
     fun beginDrag() {
         dragging = true
+        flying = false
         recentering = false
         velLat = 0f
         velLon = 0f
@@ -689,6 +802,17 @@ class EarthGlobe {
             if (zoomGoal > zCap) zoomGoal = zCap
             userZoom = exp(lnF(userZoom) + (lnF(zoomGoal.coerceAtLeast(1f)) - lnF(userZoom)) * (1f - exp(-dt / 0.14f)))
             if (userZoom > zCap) userZoom = zCap
+            if (flying && !dragging) {
+                // перелёт к найденному месту: смещение довода экспоненциально стремится к цели (по кратчайшей дуге долготы)
+                val kf = 1f - exp(-dt / 0.32f)
+                val goalLat = (flyLat - viewLat).coerceIn(-GLOBE_MAX_LAT - viewLat, GLOBE_MAX_LAT - viewLat)
+                val goalLon = wrapLonD(flyLon - viewLon)
+                offLat += (goalLat - offLat) * kf
+                offLon = wrapLonD(offLon + wrapLonD(goalLon - offLon) * kf)
+                velLat = 0f
+                velLon = 0f
+                if (abs(goalLat - offLat) < 0.03 && abs(wrapLonD(goalLon - offLon)) < 0.03) flying = false
+            }
             if (recentering && !dragging) {
                 val kr = 1f - exp(-dt / 0.28f)
                 offLat -= offLat * kr
@@ -714,6 +838,7 @@ class EarthGlobe {
             velLat = 0f
             velLon = 0f
             dragging = false
+            flying = false
             zoomGoal = 1f
             userZoom = exp(lnF(userZoom) * (1f - k))
             if (abs(userZoom - 1f) < 0.002f) userZoom = 1f

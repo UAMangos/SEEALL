@@ -6,6 +6,7 @@ import android.media.AudioTrack
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
+import kotlin.math.tanh
 
 private const val RATE = 44_100
 private const val LENGTH = RATE / 2 // полсекунды
@@ -50,11 +51,16 @@ class CompassSound {
                     phase2 += 2 * PI * f * 1.5 / RATE
                     (sin(phase) + 0.4 * sin(phase2)) * sin(PI * x) * 0.20
                 }
-                // глубокий тактильный пульс без высоких частот
+                // маяк Севера: основной тон + 2-я и 3-я гармоники (динамик телефона плохо играет ниже ~300 Гц,
+                // а гармоники слышны отчётливо) + короткий «щелчок» атаки. Мягкий лимитер tanh не даёт клиппинга:
+                // выход строго меньше 1, при этом средняя громкость в разы выше прежней (пик 0.48 на одном тоне)
                 Cue.NORTH -> {
-                    val env = exp(-22.0 * t) * (t / 0.003).coerceAtMost(1.0)
+                    val env = exp(-14.0 * t) * (t / 0.002).coerceAtMost(1.0)
                     val f = 195.0 - 55.0 * x
-                    sin(2 * PI * f * t) * env * 0.48
+                    phase += 2 * PI * f / RATE
+                    val click = exp(-700.0 * t) * sin(2 * PI * 1800.0 * t) * 0.35
+                    val raw = (sin(phase) * 0.50 + sin(2 * phase) * 0.42 + sin(3 * phase) * 0.30) * env + click
+                    tanh(1.8 * raw) * 0.97
                 }
                 // два нисходящих тревожных сигнала
                 Cue.SPOOF -> {
@@ -83,6 +89,8 @@ class CompassSound {
             .setBufferSizeInBytes(LENGTH * 2)
             .build()
         track.write(data, 0, LENGTH)
+        // сигнал Севера играет на полной громкости потока
+        if (cue == Cue.NORTH) track.setVolume(AudioTrack.getMaxVolume())
         return track
     }
 }
