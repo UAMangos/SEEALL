@@ -817,6 +817,39 @@ class EarthGlobe {
         lastDragNs = now
     }
 
+    /**
+     * Радио: вращение "схватил и тащишь". Новый центр вида - точка, которая до сдвига была под экранной точкой
+     * (центр - сдвиг), поэтому поверхность идёт ровно за пальцем и по широте, и по долготе, на любом зуме и широте.
+     */
+    fun dragGrab(dxPx: Float, dyPx: Float) {
+        if (!manualEnabled || lastRad < 8f) return
+        val k = 1f / lastRad
+        var vx = -dxPx * k
+        var vy = dyPx * k
+        val r2 = vx * vx + vy * vy
+        if (r2 > 0.9f) {
+            val sc = kotlin.math.sqrt(0.9f / r2)
+            vx *= sc
+            vy *= sc
+        }
+        val vz = kotlin.math.sqrt(1f - vx * vx - vy * vy)
+        val px = vx * basis[0] + vy * basis[3] + vz * basis[6]
+        val py = vx * basis[1] + vy * basis[4] + vz * basis[7]
+        val pz = vx * basis[2] + vy * basis[5] + vz * basis[8]
+        val newLat = Math.toDegrees(Math.asin(pz.toDouble().coerceIn(-1.0, 1.0)))
+        val newLon = Math.toDegrees(Math.atan2(py.toDouble(), px.toDouble()))
+        val dLat = newLat - centerLat
+        val dLon = wrapLonD(newLon - centerLon)
+        applyOffset(dLat, dLon)
+        val now = System.nanoTime()
+        if (lastDragNs != 0L) {
+            val dtd = ((now - lastDragNs) / 1_000_000_000f).coerceIn(0.004f, 0.1f)
+            velLat = mixF(velLat, (dLat / dtd).toFloat(), 0.5f).coerceIn(-400f, 400f)
+            velLon = mixF(velLon, (dLon / dtd).toFloat(), 0.5f).coerceIn(-400f, 400f)
+        }
+        lastDragNs = now
+    }
+
     /** Щипок: [factor] > 1 приближает. Масштаб ограничен от 1x до потолка [maxZoom]. */
     fun zoomBy(factor: Float) {
         if (!manualEnabled || !factor.isFinite() || factor <= 0f) return

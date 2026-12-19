@@ -23,6 +23,9 @@ data class RadioStation(
 
     val isHttps: Boolean get() = url.startsWith("https://")
 
+    /** Частота FM, только если она написана в названии станции (например "Europa Plus 106.2"); иначе null. */
+    val frequencyText: String? get() = parseFrequency(name)
+
     /** Город/регион для отображения (state — регион/область). */
     val locationText: String
         get() = listOfNotNull(country.ifBlank { null }, state.ifBlank { null })
@@ -32,6 +35,14 @@ data class RadioStation(
     val bitrateText: String get() = if (bitrate > 0) "$bitrate kbps" else "—"
 
     companion object {
+        private val FREQ_RE = Regex("(?<![\\d.,])((?:8[7-9]|9\\d|10[0-8])[.,]\\d{1,2})(?!\\d)")
+
+        /** "106.2 МГц" из текста названия или null. */
+        fun parseFrequency(name: String): String? {
+            val m = FREQ_RE.find(name) ?: return null
+            return m.groupValues[1].replace(',', '.') + " МГц"
+        }
+
         /** http:// и https:// (http проигрывается через network_security_config). */
         fun isValid(url: String?): Boolean =
             !url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))

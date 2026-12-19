@@ -164,6 +164,9 @@ class RadioSignalLayer {
     private var jagT = 0f
     private var rng = 0x2545F491
 
+    /** Множитель высоты над поверхностью: 1/зум, чтобы дуга и вышки не уезжали за экран при приближении. */
+    private var hz = 1f
+
     // ---- результат последнего draw для плавающих подписей ----
     private val labelXs = FloatArray(2)
     private val labelYs = FloatArray(2)
@@ -353,6 +356,7 @@ class RadioSignalLayer {
         if (alpha <= 0.01f || !hasSt) return
         if (earth.projectedRadius < 8f) return
         ensureStrokes(u)
+        hz = 1f / earth.userZoom.coerceAtLeast(1f)
 
         if (hasArc) {
             projectArc(earth, cx, cy, u)
@@ -373,12 +377,12 @@ class RadioSignalLayer {
         val o = tmp
         for (i in 0..SG_SEG) {
             val t = tt[i]
-            var r = baseR[i]
+            var r = 1f + (baseR[i] - 1f) * hz
             if (playK > 0.001f) {
                 val w = sin(SG_TWO_PI * (4.5f * t - 1.1f * time)) * 0.7f + sin(SG_TWO_PI * (9f * t - 1.7f * time)) * 0.3f
-                r += playK * amp * env[i] * w
+                r += playK * amp * hz * env[i] * w
             }
-            if (bufK > 0.001f) r += bufK * 0.028f * env[i] * jag[i]
+            if (bufK > 0.001f) r += bufK * 0.028f * hz * env[i] * jag[i]
             earth.project(nx[i] * r, ny[i] * r, nz[i] * r, cx, cy, o)
             px[i] = o[0]
             py[i] = o[1]
@@ -487,7 +491,8 @@ class RadioSignalLayer {
         val bxp = o[0]
         val byp = o[1]
         val fade = ((bvz + 0.02f) * 6f).coerceIn(0f, 1f) * alpha
-        earth.project(vx * (1f + SG_TOWER_H), vy * (1f + SG_TOWER_H), vz * (1f + SG_TOWER_H), cx, cy, o)
+        val th = 1f + SG_TOWER_H * hz
+        earth.project(vx * th, vy * th, vz * th, cx, cy, o)
         val tx = o[0]
         val ty = o[1]
         if (o[2] < 0f && o[3] * o[3] + o[4] * o[4] < 1f) return

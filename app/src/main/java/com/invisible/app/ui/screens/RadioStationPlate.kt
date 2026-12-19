@@ -181,7 +181,9 @@ private fun PlateSlot(label: String, st: RadioStation?, alpha: Float, modifier: 
                 textAlign = TextAlign.Center
             )
             if (big) {
-                val sub = hint ?: st.locationText.ifBlank { st.bitrateText }
+                val sub = hint ?: listOfNotNull(st.frequencyText, st.locationText.ifBlank { null })
+                    .joinToString(" · ")
+                    .ifBlank { st.bitrateText }
                 Text(
                     text = sub,
                     color = RadioDim,

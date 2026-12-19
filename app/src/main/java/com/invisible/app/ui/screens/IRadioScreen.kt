@@ -438,7 +438,10 @@ fun IRadioScreen(
 
     val isFav = favorites.any { it.id == current.id }
     val stationLabel = remember(current) {
-        (radioFlag(current.countryCode) + " " + current.state.ifBlank { current.name }).trim().take(26)
+        val base = current.state.ifBlank { current.name }
+        val fq = current.frequencyText
+        val full = if (fq != null && !base.contains(fq.substringBefore(' '))) "$base · $fq" else base
+        (radioFlag(current.countryCode) + " " + full).trim().take(32)
     }
     val userLabel = remember(userSpot) { (radioFlag(userSpot?.code ?: "") + " Вы").trim() }
 
@@ -458,19 +461,11 @@ fun IRadioScreen(
                             }
                         }
                     } else {
-                        // FOCUS и COUNTRY: вращение и зум пальцем, только если касание началось внутри круга глобуса;
+                        // FOCUS и COUNTRY: вращение и зум пальцем из любой точки экрана (кнопки сверху забирают свои касания);
                         // короткий одиночный тап без сдвига выбирает страну или вышку станции
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             countryLayer.touch()
-                            if (!overlay.hitGlobe(down.position.x, down.position.y)) {
-                                // мимо шара: события не перехватываем, просто ждём отпускания
-                                do {
-                                    val miss = awaitPointerEvent()
-                                    countryLayer.touch()
-                                } while (miss.changes.any { it.pressed })
-                                return@awaitEachGesture
-                            }
                             earth.beginDrag()
                             down.consume()
                             var moved = 0f
@@ -490,13 +485,15 @@ fun IRadioScreen(
                                 }
                                 if (pan != Offset.Zero) {
                                     moved += pan.getDistance()
-                                    earth.dragBy(pan.x, pan.y)
+                                    earth.dragGrab(pan.x, pan.y)
                                 }
                                 lastMs = ev.changes[0].uptimeMillis
                                 ev.changes.forEach { if (it.positionChanged()) it.consume() }
                             } while (ev.changes.any { it.pressed })
                             earth.endDrag()
-                            if (!multi && moved < viewConfiguration.touchSlop && lastMs - down.uptimeMillis < 350L) {
+                            if (!multi && moved < viewConfiguration.touchSlop && lastMs - down.uptimeMillis < 350L &&
+                                overlay.hitGlobe(down.position.x, down.position.y)
+                            ) {
                                 onGlobeTap(down.position)
                             }
                         }

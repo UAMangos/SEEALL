@@ -1,0 +1,260 @@
+package com.invisible.app.ui.screens
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Страна из /json/countries. */
+data class CountryInfo(val code: String, val name: String)
+
+/** Результат определения ближайшей страны офлайн-таблицей. */
+data class NearestCountry(val code: String, val name: String, val lat: Double, val lon: Double)
+
+/**
+ * Клиент открытого API Radio Browser (только HttpURLConnection, без зависимостей).
+ * Базовые адреса перебираются по очереди; ответы кэшируются в памяти.
+ */
+object RadioBrowserApi {
+
+    private val BASES = listOf(
+        "https://de1.api.radio-browser.info",
+        "https://de2.api.radio-browser.info",
+        "https://fi1.api.radio-browser.info",
+    )
+
+    private const val UA = "SEEALL/1.0"
+    private const val TIMEOUT_MS = 8000
+    private const val COMMON = "&hidebroken=true&order=votes&reverse=true"
+
+    // кэш в памяти: url -> json (ограничен по размеру)
+    private val cache = LinkedHashMap<String, String>(64)
+    private const val CACHE_MAX = 96
+
+    private data class CachedCountries(val list: List<CountryInfo>)
+
+    private var countryCache: CachedCountries? = null
+
+    private fun baseUrl(path: String): String = BASES.first() + path
+
+    private fun httpGet(url: String): String? {
+        synchronized(cache) { cache[url] }?.let { return it }
+        val conn = try {
+            (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Accept", "application/json")
+                connectTimeout = TIMEOUT_MS
+                readTimeout = TIMEOUT_MS
+            }
+        } catch (_: Exception) {
+            return null
+        }
+        return try {
+            val code = conn.responseCode
+            if (code != HttpURLConnection.HTTP_OK) {
+                null
+            } else {
+                val body = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+                synchronized(cache) {
+                    if (cache.size >= CACHE_MAX) cache.clear()
+                    cache[url] = body
+                }
+                body
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun get(path: String): String? = withContext(Dispatchers.IO) {
+        val primary = baseUrl(path)
+        val order = ArrayList<String>()
+        order.add(primary)
+        for (b in BASES) {
+            val u = b + path
+            if (u != primary && u !in order) order.add(u)
+        }
+        for (u in order) {
+            val body = httpGet(u)
+            if (body != null) return@withContext body
+        }
+        null
+    }
+
+    // ─── Поиск станций ───
+
+    /** Размер страницы выдачи и шаг «Загрузить ещё». */
+    const val PAGE = 200
+
+    /**
+     * Поиск по названию/городу/стране и/или коду страны. Без параметров — «Топ мира» по голосам.
+     * offset — для подгрузки следующих страниц. https-потоки идут первыми (порядок по голосам внутри групп).
+     */
+    suspend fun searchStations(
+        query: String? = null,
+        countryCode: String? = null,
+        countryName: String? = null,
+        limit: Int = PAGE,
+        offset: Int = 0,
+    ): List<RadioStation> = withContext(Dispatchers.IO) {
+        val params = StringBuilder()
+        if (!countryCode.isNullOrBlank()) params.append("&countrycodeexact=").append(encode(countryCode))
+        if (!countryName.isNullOrBlank()) params.append("&country=").append(encode(countryName))
+        if (!query.isNullOrBlank()) params.append("&name=").append(encode(query))
+        if (params.length == 0) params.append("&name=")
+        val path = "/json/stations/search?hidebroken=true&order=votes&reverse=true" +
+            "&limit=$limit&offset=$offset" + params.toString()
+        val raw = get(path) ?: return@withContext emptyList()
+        RadioStation.fromJsonArray(raw).sortedBy { if (it.isHttps) 0 else 1 }
+    }
+
+    /** Все страны из API (кэшируется). */
+    suspend fun countries(): List<CountryInfo> = withContext(Dispatchers.IO) {
+        countryCache?.list ?: run {
+            val raw = get("/json/countries") ?: return@withContext emptyList<CountryInfo>()
+            val list = try {
+                val arr = JSONArray(raw)
+                val out = ArrayList<CountryInfo>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val code = o.optString("iso_3166_1").uppercase()
+                    if (code.length != 2) continue
+                    out.add(CountryInfo(code, o.optString("name").ifBlank { code }))
+                }
+                out
+            } catch (_: Exception) {
+                emptyList()
+            }
+            // пустой список (нет сети) не кэшируем, чтобы повторить запрос позже
+            if (list.isNotEmpty()) countryCache = CachedCountries(list)
+            list
+        }
+    }
+
+    // ─── Офлайн-таблица центров ~190 стран для «Найти рядом с прицелом» ───
+    // Формат: "КОД широта долгота [радиус_км]". Радиус — только у крупных стран
+    // (по умолчанию 150), чтобы точка в глубине большой страны не «уходила» к соседу.
+
+    private const val LAND_DATA = """
+AL 41 20;AD 42.5 1.5;AT 47.5 14;BY 53.7 28;BE 50.5 4.5;BA 44 17.8;BG 42.7 25.5;HR 45.1 15.2;CY 35 33;
+CZ 49.8 15.5;DK 56 10;EE 58.6 25;FI 64 26 400;FR 46.6 2.5 350;DE 51 10.4 250;GR 39 22;HU 47 19.5;
+IS 65 -18 200;IE 53.2 -8;IT 42.8 12.5 300;XK 42.6 20.9;LV 57 25;LI 47.1 9.55;LT 55.3 23.9;LU 49.8 6.1;
+MT 35.9 14.4;MD 47.2 28.5;MC 43.7 7.4;ME 42.7 19.3;NL 52.2 5.3;MK 41.6 21.7;NO 62 10 450;PL 52 19.4 250;
+PT 39.6 -8;RO 45.9 25 250;RU 60 90 2800;SM 43.9 12.5;RS 44 21;SK 48.7 19.7;SI 46.1 14.8;ES 40 -3.7 400;
+SE 62 15 450;CH 46.8 8.2;UA 49 32 450;GB 54 -2.5 300;VA 41.9 12.45;
+AF 33.9 67.7 400;AM 40.2 45;AZ 40.4 47.7;BH 26 50.5;BD 23.7 90.3;BT 27.5 90.4;BN 4.5 114.7;KH 12.6 105;
+CN 35 103 1700;GE 42.3 43.4;IN 22 79 1100;ID -2 118 1500;IR 32.4 53.7 700;IQ 33 44 300;IL 31.5 35;
+JP 36.2 138.2 500;JO 31 36.5;KZ 48 67 1100;KW 29.3 47.5;KG 41.2 74.8;LA 18.2 103.9;LB 33.9 35.9;
+MY 4.2 102 400;MV 3.2 73.2;MN 46.9 103.8 700;MM 21.9 96 400;NP 28.4 84.1;KP 40 127.2;OM 21.5 55.9;
+PK 30.4 69.3 500;PS 31.9 35.2;PH 12.9 122.5 400;QA 25.3 51.2;SA 24 45 800;SG 1.35 103.8;KR 36.5 127.8;
+LK 7.9 80.7;SY 35 38.5;TW 23.7 121;TJ 38.9 71;TH 15.9 101 400;TL -8.8 125.7;TR 39 35 500;TM 39 59.6 300;
+AE 24 54;UZ 41.4 64.6 400;VN 16 107.8 500;YE 15.5 48 300;HK 22.3 114.2;MO 22.2 113.5;
+DZ 28 2.6 900;AO -11.2 17.9 500;BJ 9.3 2.3;BW -22.3 24.7 300;BF 12.2 -1.6;BI -3.4 29.9;CM 5.7 12.7 300;
+CV 16 -24;CF 6.6 20.9 300;TD 15.5 18.7 600;KM -11.9 43.9;CG -0.2 15.8 300;CD -2.9 23.7 800;CI 7.5 -5.5;
+DJ 11.8 42.6;EG 26.8 30.8 500;GQ 1.6 10.5;ER 15.2 39.8;SZ -26.5 31.5;ET 9.1 40.5 500;GA -0.8 11.6;
+GM 13.4 -15.3;GH 7.9 -1;GN 9.9 -9.7;GW 11.8 -15.2;KE 0 37.9 300;LS -29.6 28.2;LR 6.4 -9.4;LY 27 17 800;
+MG -18.8 46.9 400;MW -13.3 34.3;ML 17.6 -4 600;MR 20.3 -10.9 500;MU -20.3 57.6;MA 31.8 -7.1 350;
+MZ -18.7 35.5 500;NA -22 17 400;NE 17.6 8.1 600;NG 9.1 8.7 450;RW -1.9 29.9;ST 0.2 6.6;SN 14.5 -14.5;
+SC -4.7 55.5;SL 8.5 -11.8;SO 5.2 46.2 500;ZA -29 24 600;SS 7.3 30 400;SD 15.6 30 700;TZ -6.4 34.9 500;
+TG 8.6 0.8;TN 33.9 9.5;UG 1.4 32.3;ZM -13.1 27.8 400;ZW -19 29.2;
+AG 17.1 -61.8;AR -34 -64 1000;BS 25 -77.4;BB 13.2 -59.5;BZ 17.2 -88.5;BO -16.3 -63.6 500;BR -10 -53 1800;
+CA 58 -100 2300;CL -35 -71 1200;CO 4.6 -74 500;CR 9.7 -83.8;CU 21.5 -79.5 300;DM 15.4 -61.4;DO 18.7 -70.2;
+EC -1.8 -78.2;SV 13.8 -88.9;GD 12.1 -61.7;GT 15.8 -90.2;GY 4.9 -58.9;HT 19 -72.3;HN 15.2 -86.2;JM 18.1 -77.3;
+MX 23.6 -102.5 900;NI 12.9 -85.2;PA 8.5 -80.8;PY -23.4 -58.4;PE -9.2 -75 600;PR 18.2 -66.5;KN 17.4 -62.8;
+LC 13.9 -61;VC 13.2 -61.2;SR 4 -56;TT 10.7 -61.2;US 39.8 -98.6 2000;UY -32.5 -55.8;VE 7 -66 500;
+AU -25.7 134 1700;FJ -17.7 178;KI 1.9 -157;NZ -41 173 500;PG -6.3 147 400;WS -13.8 -172;SB -9.6 160;
+TO -21.2 -175;VU -15.4 167;NC -21.3 165.5;PF -17.7 -149.4;GU 13.4 144.8;GL 72 -40 1000;FO 62 -6.8;
+AW 12.5 -70;BM 32.3 -64.8;KY 19.3 -81.2;GI 36.1 -5.35;IM 54.2 -4.5;JE 49.2 -2.1;GP 16.2 -61.6;MQ 14.6 -61;
+RE -21.1 55.5;AX 60.2 20
+"""
+
+    private class Land(val code: String, val lat: Double, val lon: Double, val radiusKm: Double)
+
+    private val LAND: List<Land> = LAND_DATA.split(';').mapNotNull { rec ->
+        val p = rec.trim().split(' ')
+        if (p.size < 3) null
+        else Land(p[0], p[1].toDouble(), p[2].toDouble(), if (p.size > 3) p[3].toDouble() else 150.0)
+    }
+
+    private val BY_CODE: Map<String, Land> = LAND.associateBy { it.code }
+
+    private const val EARTH_R_KM = 6371.0
+
+    /** Название страны по ISO-коду на языке системы (без таблицы названий). */
+    fun countryName(code: String): String {
+        val n = Locale("", code.uppercase()).getDisplayCountry(Locale.getDefault())
+        return if (n.isBlank() || n.equals(code, true)) code.uppercase() else n
+    }
+
+    /** Ближайшая страна по lat/lon: расстояние до центра минус 0.7 радиуса страны. */
+    fun nearestCountry(lat: Double?, lon: Double?): NearestCountry? {
+        if (lat == null || lon == null) return null
+        var best: Land? = null
+        var bestScore = Double.MAX_VALUE
+        for (l in LAND) {
+            val score = haversineKm(lat, lon, l.lat, l.lon) - 0.7 * l.radiusKm
+            if (score < bestScore) {
+                bestScore = score
+                best = l
+            }
+        }
+        val b = best ?: return null
+        return NearestCountry(b.code, countryName(b.code), b.lat, b.lon)
+    }
+
+    /** Центр страны по коду (для маркера станции без координат). */
+    fun centerOf(code: String?): NearestCountry? {
+        if (code.isNullOrBlank()) return null
+        val l = BY_CODE[code.uppercase()] ?: return null
+        return NearestCountry(l.code, countryName(l.code), l.lat, l.lon)
+    }
+
+    /** Условный радиус страны из таблицы, км (150, если страны нет в таблице). */
+    fun radiusKmOf(code: String?): Double {
+        if (code.isNullOrBlank()) return 150.0
+        return BY_CODE[code.uppercase()]?.radiusKm ?: 150.0
+    }
+
+    /** Расстояние между двумя точками, км (для сортировки «Рядом»). */
+    fun distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double =
+        haversineKm(lat1, lon1, lat2, lon2)
+
+    private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val p1 = Math.toRadians(lat1)
+        val p2 = Math.toRadians(lat2)
+        val dp = p2 - p1
+        val dl = Math.toRadians(lon2 - lon1)
+        val a = sin(dp / 2).pow(2) + cos(p1) * cos(p2) * sin(dl / 2).pow(2)
+        return 2 * EARTH_R_KM * asin(min(1.0, sqrt(a)))
+    }
+
+    private fun encode(s: String): String =
+        java.net.URLEncoder.encode(s, "UTF-8")
+}
+
+/**
+ * Точка станции на глобусе: свои координаты, иначе центр страны с детерминированным
+ * разбросом ±1.5° (чтобы маркеры одной страны не слипались). null — привязать не к чему.
+ */
+fun RadioStation.mapLatLon(): Pair<Float, Float>? {
+    val la = lat
+    val lo = lon
+    if (la != null && lo != null && (la != 0.0 || lo != 0.0)) return la.toFloat() to lo.toFloat()
+    val c = RadioBrowserApi.centerOf(countryCode) ?: return null
+    val h = id.hashCode()
+    val jLat = (((h and 0xFF) / 255f) - 0.5f) * 3f
+    val jLon = ((((h shr 8) and 0xFF) / 255f) - 0.5f) * 3f
+    return (c.lat + jLat).toFloat() to (c.lon + jLon).toFloat()
+}
