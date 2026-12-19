@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,12 +48,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -61,6 +59,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,49 +87,74 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.acos
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlinx.coroutines.delay
 
 private val Accent = NeonAmber
 private val Cyan = NeonCyan
-private val PanelBg = Color(0xD80B0F1A)
+private val PanelBg = Color(0xDC0B101C)
 
-private const val ZOOM_CITY = 2.6f
-private const val ZOOM_COUNTRY = 1.7f
+private const val ZOOM_город = 2.6f
+private const val ZOOM_страна = 1.7f
 
 private val CAPITAL_HINTS = mapOf(
-    "украина" to "Киев",
+    "__украина__" to "__Киев__",
     "ukraine" to "Kyiv",
-    "великобритания" to "Лондон",
-    "англия" to "Лондон",
+    "__великобритания__" to "__Лондон__",
+    "__англия__" to "__Лондон__",
     "uk" to "London",
     "united kingdom" to "London",
     "england" to "London",
-    "германия" to "Берлин",
+    "__германия__" to "__Берлин__",
     "germany" to "Berlin",
-    "франция" to "Париж",
+    "__франция__" to "__Париж__",
     "france" to "Paris",
-    "польша" to "Варшава",
+    "__польша__" to "__Варшава__",
     "poland" to "Warsaw",
-    "италия" to "Рим",
+    "__италия__" to "__Рим__",
     "italy" to "Rome",
-    "испания" to "Мадрид",
+    "__испания__" to "__Мадрид__",
     "spain" to "Madrid",
-    "сша" to "Вашингтон",
+    "__сша__" to "__Вашингтон__",
     "usa" to "Washington",
     "united states" to "Washington",
-    "япония" to "Токио",
+    "__япония__" to "__Токио__",
     "japan" to "Tokyo",
-    "канада" to "Оттава",
+    "__канада__" to "__Оттава__",
     "canada" to "Ottawa",
-    "бразилия" to "Бразилиа",
+    "__бразилия__" to "__Бразилиа__",
     "brazil" to "Brasilia",
-    "турция" to "Анкара",
+    "__турция__" to "__Анкара__",
     "turkey" to "Ankara"
 )
+
+private val CITY_COUNTRY_HINTS = mapOf(
+    "киев" to "Украина", "kyiv" to "Украина",
+    "харьков" to "Украина", "kharkiv" to "Украина",
+    "одесса" to "Украина", "odesa" to "Украина",
+    "днепр" to "Украина", "dnipro" to "Украина",
+    "львов" to "Украина", "lviv" to "Украина",
+    "лондон" to "Великобритания", "london" to "Великобритания",
+    "манчестер" to "Великобритания", "manchester" to "Великобритания",
+    "берлин" to "Германия", "berlin" to "Германия",
+    "мюнхен" to "Германия", "munich" to "Германия",
+    "париж" to "Франция", "paris" to "Франция",
+    "варшава" to "Польша", "warsaw" to "Польша",
+    "краков" to "Польша", "krakow" to "Польша",
+    "рим" to "Италия", "rome" to "Италия",
+    "милан" to "Италия", "milan" to "Италия",
+    "мадрид" to "Испания", "madrid" to "Испания",
+    "барселона" to "Испания", "barcelona" to "Испания",
+    "токио" to "Япония", "tokyo" to "Япония",
+    "осака" to "Япония", "osaka" to "Япония",
+    "нью-йорк" to "США", "new york" to "США"
+)
+
+private fun countryHintFor(place: Place): String? {
+    if (place.isCountry) return null
+    return CITY_COUNTRY_HINTS[place.ru.lowercase(Locale.ROOT)]
+        ?: CITY_COUNTRY_HINTS[place.en.lowercase(Locale.ROOT)]
+}
 
 private fun capitalHintFor(query: String): String? {
     val q = query.trim().lowercase(Locale.ROOT)
@@ -155,89 +179,105 @@ private fun parseCoordinates(raw: String): Pair<Double, Double>? {
         if (s.endsWith(negChar) || s.startsWith(negChar)) {
             sign = -1.0
             s = s.trim(negChar)
-} else if (s.endsWith(posChar) || s.startsWith(posChar)) {
-s = s.trim(posChar)
+        } else if (s.endsWith(posChar) || s.startsWith(posChar)) {
+            s = s.trim(posChar)
+        }
+        val num = s.toDoubleOrNull() ?: return null
+        return if (num < 0) num else num * sign
+    }
+
+    val lat = parsePart(tokens[0], 'N', 'S') ?: return null
+    val lon = parsePart(tokens[1], 'E', 'W') ?: return null
+    if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
+    return lat to lon
 }
-val num = s.toDoubleOrNull() ?: return null
-return if (num < 0) num else num * sign
-}
-val lat = parsePart(tokens[0], 'N', 'S') ?: return null
-val lon = parsePart(tokens[1], 'E', 'W') ?: return null
-if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
-return lat to lon
-}
+
 private fun isPartialCoordinateInput(raw: String): Boolean {
-val trimmed = raw.trim()
-if (trimmed.isEmpty()) return false
-if (parseCoordinates(trimmed) != null) return false
-val firstToken = trimmed.split(Regex("[,;\\s]+")).firstOrNull()?.trim('N', 'S', 'n', 's', '\u00B0')
-val num = firstToken?.toDoubleOrNull() ?: return false
-return num in -90.0..90.0
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return false
+    if (parseCoordinates(trimmed) != null) return false
+    val firstToken = trimmed.split(Regex("[,;\\s]+")).firstOrNull()?.trim('N', 'S', 'n', 's', '\u00B0')
+    val num = firstToken?.toDoubleOrNull() ?: return false
+    return num in -90.0..90.0
 }
+
 @Composable
 fun PlanetAtlasScreen(onBack: () -> Unit) {
-val context = LocalContext.current
-val u = LocalDensity.current.density
-val focus = LocalFocusManager.current
-val keyboard = LocalSoftwareKeyboardController.current
-val earth = remember { EarthGlobe().also { it.manualEnabled = false } }
-LaunchedEffect(earth) { earth.loadTextures(context) }
-LaunchedEffect(earth) {
-while (true) {
-val s = CompassAstro.subsolar(System.currentTimeMillis())
-earth.setSun(s.latDeg, s.lonDeg)
-delay(5_000)
-}
-}
-val frame = remember { mutableLongStateOf(0L) }
-LaunchedEffect(Unit) {
-while (true) withFrameNanos { frame.longValue = it }
-}
-val gps = remember { CompassGps(context) }
-val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-gps.start()
-}
-LaunchedEffect(Unit) {
-if (!gps.hasPermission()) {
-askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-}
-}
-val owner = LocalLifecycleOwner.current
-DisposableEffect(owner, gps) {
-val observer = LifecycleEventObserver { _, event ->
-when (event) {
-Lifecycle.Event.ON_RESUME -> gps.start()
-Lifecycle.Event.ON_PAUSE -> gps.stop()
-else -> Unit
-}
-}
-owner.lifecycle.addObserver(observer)
-onDispose {
-owner.lifecycle.removeObserver(observer)
-gps.stop()
-}
-}
-val me: CompassLocation? = gps.location
-val myLat = me?.latitude ?: 50.4501
-val myLon = me?.longitude ?: 30.5234
-var fullscreen by remember { mutableStateOf(false) }
-var query by remember { mutableStateOf("") }
-var selected by remember { mutableStateOf<Place?>(null) }
-var customCoords by remember { mutableStateOf<Pair<Double, Double>?>(null) }
-var orthodromeEnabled by remember { mutableStateOf(false) }
-var searchFocused by remember { mutableStateOf(false) }
-// Отслеживаем текущую ориентацию камеры, чтобы дуга ортодромии идеально повторяла вращение и зум глобуса
-var camLat by remember { mutableStateOf(myLat) }
-var camLon by remember { mutableStateOf(myLon) }
-var camZoom by remember { mutableStateOf(1f) }
-LaunchedEffect(me?.latitude, me?.longitude, fullscreen) {
-earth.setTarget(myLat, myLon)
-earth.manualEnabled = fullscreen
+    val context = LocalContext.current
+    val u = LocalDensity.current.density
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    val earth = remember { EarthGlobe().also { it.manualEnabled = false } }
+    LaunchedEffect(earth) { earth.loadTextures(context) }
+    LaunchedEffect(earth) {
+        while (true) {
+            val s = CompassAstro.subsolar(System.currentTimeMillis())
+            earth.setSun(s.latDeg, s.lonDeg)
+            delay(5_000)
+        }
+    }
+
+    val gps = remember { CompassGps(context) }
+    val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        gps.start()
+    }
+    LaunchedEffect(Unit) {
+        if (!gps.hasPermission()) {
+            askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        }
+    }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner, gps) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> gps.start()
+                Lifecycle.Event.ON_PAUSE -> gps.stop()
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            gps.stop()
+        }
+    }
+
+    val me: CompassLocation? = gps.location
+    val myLat = me?.latitude ?: 50.4501
+    val myLon = me?.longitude ?: 30.5234
+
+    var fullscreen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<Place?>(null) }
+    var customCoords by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var orthodromeEnabled by remember { mutableStateOf(false) }
+    var searchFocused by remember { mutableStateOf(false) }
+
+    val frame = remember { mutableLongStateOf(0L) }
+    var spinLon by remember { mutableFloatStateOf(myLon.toFloat()) }
+    LaunchedEffect(fullscreen, myLon) {
+        spinLon = myLon.toFloat()
+        earth.manualEnabled = fullscreen
+        if (fullscreen) {
+            earth.setTarget(myLat, myLon)
+            earth.recenter()
+        } else {
+            earth.setTarget(null, null)
+        }
+    }
+    LaunchedEffect(fullscreen, myLat, myLon) {
+        var prevNs = 0L
+        while (true) {
+            withFrameNanos { ns ->
+                val dt = if (prevNs == 0L) 0.016f else ((ns - prevNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                prevNs = ns
 if (!fullscreen) {
-earth.recenter()
-camLat = myLat
-camLon = myLon
-camZoom = 1f
+spinLon = ((spinLon + 12f * dt + 540f) % 360f) - 180f
+earth.setExternalView(myLat.toFloat(), spinLon)
+}
+frame.longValue = ns
+}
 }
 }
 val fs = remember { Animatable(0f) }
@@ -252,7 +292,17 @@ val parsedCoords = remember(query) { parseCoordinates(query) }
 val partialCoord = remember(query) { isPartialCoordinateInput(query) }
 val suggestions = remember(query) {
 if (query.isBlank() || parsedCoords != null || partialCoord) emptyList()
-else WorldPlaces.search(query, 7)
+else WorldPlaces.search(query, 8)
+}
+val inlineGrayHint = remember(query, capitalHint, suggestions, partialCoord) {
+if (partialCoord) {
+"долгота, напр. -0.1278"
+} else if (capitalHint != null) {
+capitalHint
+} else {
+val first = suggestions.firstOrNull()
+if (first != null) countryHintFor(first) else null
+}
 }
 val sel = selected
 val showSuggestions = fullscreen && searchFocused && query.isNotBlank() && suggestions.isNotEmpty() &&
@@ -268,11 +318,7 @@ customCoords = null
 query = target.ru
 focus.clearFocus()
 keyboard?.hide()
-val z = if (target.isCountry) ZOOM_COUNTRY else ZOOM_CITY
-earth.flyTo(target.lat, target.lon, z)
-camLat = target.lat
-camLon = target.lon
-camZoom = z
+earth.flyTo(target.lat, target.lon, if (target.isCountry) ZOOM_страна else ZOOM_город)
 }
 fun chooseCoords(coords: Pair<Double, Double>) {
 customCoords = coords
@@ -280,10 +326,7 @@ selected = null
 query = WorldPlaces.formatCoords(coords.first, coords.second)
 focus.clearFocus()
 keyboard?.hide()
-earth.flyTo(coords.first, coords.second, ZOOM_CITY)
-camLat = coords.first
-camLon = coords.second
-camZoom = ZOOM_CITY
+earth.flyTo(coords.first, coords.second, ZOOM_город)
 }
 fun submitSearch() {
 val c = parseCoordinates(query)
@@ -314,9 +357,13 @@ nowMs = System.currentTimeMillis()
 delay(1_000)
 }
 }
+val myDateTime = remember(nowMs) {
+DateTimeFormatter.ofPattern("HH:mm:ss  \u00B7  dd.MM.yyyy")
+.withZone(ZoneId.systemDefault())
+.format(Instant.ofEpochMilli(nowMs))
+}
 val targetLat = sel?.lat ?: customCoords?.first
 val targetLon = sel?.lon ?: customCoords?.second
-val orthoPath = remember { Path() }
 Box(
 Modifier
 .fillMaxSize()
@@ -328,22 +375,11 @@ Modifier
 .pointerInput(earth) {
 detectGlobeGestures(
 onStart = { earth.beginDrag() },
-onDrag = { d ->
-earth.dragBy(d.x, d.y)
-val degPerPx = 0.28f / camZoom.coerceAtLeast(0.8f)
-camLon = ((camLon - d.x * degPerPx + 540.0) % 360.0) - 180.0
-camLat = (camLat + d.y * degPerPx).coerceIn(-85.0, 85.0)
-},
-onZoom = { z ->
-earth.zoomBy(z)
-camZoom = (camZoom * z).coerceIn(0.85f, 4.5f)
-},
+onDrag = { d -> earth.dragBy(d.x, d.y) },
+onZoom = { z -> earth.zoomBy(z) },
 onRotate = { r -> earth.rotateBy(r) },
 onEnd = { earth.endDrag() },
-onDoubleTap = {
-earth.toggleZoom()
-camZoom = if (camZoom > 1.5f) 1f else 2.4f
-}
+onDoubleTap = { earth.toggleZoom() }
 )
 }
 } else {
@@ -357,25 +393,14 @@ val h = size.height
 val f = fs.value
 val rad = lerpF(minOf(w * 0.44f, h * 0.34f), minOf(w * 0.47f, h * 0.41f), f)
 val cx = w / 2f
-val cy = lerpF(h * 0.45f, h * 0.50f, f)
+val cy = lerpF(h * 0.44f, h * 0.50f, f)
 earth.drawGlobe(this, cx, cy, rad, 0f, 0f, 0f, 1f, u, 1f)
 if (fullscreen) {
 earth.drawMarker(this, cx, cy, rad, 1f, u)
-}
 earth.drawPin(this, cx, cy, rad, 1f, u)
-if (fullscreen && orthodromeEnabled && targetLat != null && targetLon != null) {
-drawOrthodromeArc(
-path = orthoPath,
-cx = cx,
-cy = cy,
-radius = rad * camZoom,
-lat1Deg = myLat,
-lon1Deg = myLon,
-lat2Deg = targetLat,
-lon2Deg = targetLon,
-viewLatDeg = camLat,
-viewLonDeg = camLon
-)
+if (orthodromeEnabled && targetLat != null && targetLon != null) {
+earth.drawOrthodrome(this, cx, cy, rad, myLat, myLon, targetLat, targetLon, u)
+}
 }
 }
 Column(
@@ -386,7 +411,6 @@ modifier = Modifier
 .padding(16.dp)
 ) {
 if (!fullscreen) {
-// Главный экран раздела: только кнопка возврата "Назад" (без слова "Планета", без поиска и без лишних кнопок)
 Row(
 modifier = Modifier.fillMaxWidth(),
 verticalAlignment = Alignment.CenterVertically
@@ -401,26 +425,47 @@ onBack()
 )
 }
 Spacer(Modifier.weight(1f))
-// Сразу под глобусом: координаты вашей точки, текущее время и кнопка перехода в полноэкранный режим
-val myTime = remember(nowMs) {
-DateTimeFormatter.ofPattern("HH:mm:ss  \u00B7  dd.MM.yyyy")
-.withZone(ZoneId.systemDefault())
-.format(Instant.ofEpochMilli(nowMs))
-}
+val cardShape = RoundedCornerShape(18.dp)
 Column(
 modifier = Modifier
 .fillMaxWidth()
-.padding(bottom = 8.dp),
+.padding(horizontal = 6.dp, vertical = 6.dp)
+.clip(cardShape)
+.background(
+Brush.verticalGradient(
+listOf(Color(0xD9101829), Color(0xE6090D16))
+)
+)
+.border(
+width = 1.2.dp,
+brush = Brush.horizontalGradient(
+listOf(Cyan.copy(alpha = 0.65f), NeonAmber.copy(alpha = 0.55f), NeonGreen.copy(alpha = 0.65f))
+),
+shape = cardShape
+)
+.padding(horizontal = 16.dp, vertical = 12.dp),
 horizontalAlignment = Alignment.CenterHorizontally,
 verticalArrangement = Arrangement.spacedBy(6.dp)
 ) {
 Text(
 text = WorldPlaces.formatCoords(myLat, myLon),
-style = TextStyle(color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+style = TextStyle(
+color = Cyan,
+fontSize = 17.sp,
+fontWeight = FontWeight.Bold,
+fontFamily = FontFamily.Monospace,
+letterSpacing = 0.8.sp
+)
 )
 Text(
-text = myTime,
-style = TextStyle(color = Color.White.copy(alpha = 0.88f), fontSize = 14.sp)
+text = myDateTime,
+style = TextStyle(
+color = NeonAmber,
+fontSize = 15.sp,
+fontWeight = FontWeight.SemiBold,
+fontFamily = FontFamily.Monospace,
+letterSpacing = 0.6.sp
+)
 )
 Spacer(Modifier.height(4.dp))
 Neon3DButton(
@@ -435,17 +480,16 @@ horizontalPadding = 22.dp,
 verticalPadding = 10.dp
 ) {
 Text(
-text = "Полный экран",
+text = "Расширенный режим",
 style = TextStyle(color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
 )
 }
 }
 } else {
-// Полноэкранный режим: выход, умный поиск с серой подсказкой столицы/координат и кнопка "К моей точке"
 Row(
 modifier = Modifier.fillMaxWidth(),
 verticalAlignment = Alignment.CenterVertically,
-horizontalArrangement = Arrangement.spacedBy(8.dp)
+horizontalArrangement = Arrangement.SpaceBetween
 ) {
 Neon3DButton(
 color = Cyan,
@@ -458,47 +502,67 @@ focus.clearFocus()
 depth = 5.dp,
 cornerRadius = 12.dp,
 horizontalPadding = 11.dp,
-verticalPadding = 8.dp
+verticalPadding = 7.dp
 ) {
 Text(
-text = "\u2190",
-style = TextStyle(color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+text = "\u2190 Назад",
+style = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 )
 }
+Text(
+text = myDateTime,
+style = TextStyle(
+color = NeonAmber,
+fontSize = 13.sp,
+fontWeight = FontWeight.SemiBold,
+fontFamily = FontFamily.Monospace
+)
+)
+Neon3DButton(
+color = NeonGreen,
+onClick = {
+AudioEngine.click()
+clearSelection()
+earth.recenter()
+},
+depth = 5.dp,
+cornerRadius = 12.dp,
+horizontalPadding = 10.dp,
+verticalPadding = 7.dp
+) {
+Text(
+text = "К моей точке",
+style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+)
+}
+}
+Spacer(Modifier.height(8.dp))
 val shape = RoundedCornerShape(14.dp)
 Row(
 modifier = Modifier
-.weight(1f)
+.fillMaxWidth()
 .clip(shape)
-.background(Color(0xCC0A0F1A))
-.border(1.dp, Cyan.copy(alpha = 0.55f), shape)
+.background(Color(0xD90A0F1A))
+.border(1.dp, Cyan.copy(alpha = 0.6f), shape)
 .padding(horizontal = 12.dp, vertical = 10.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
 if (query.isEmpty()) {
 Text(
-text = "Страна, город или ",
+text = "Город, страна или 51.50, -0.12",
 style = TextStyle(color = Color.White.copy(alpha = 0.42f), fontSize = 13.sp),
 maxLines = 1,
 overflow = TextOverflow.Ellipsis
 )
-} else if (capitalHint != null) {
+} else if (inlineGrayHint != null) {
 Row(verticalAlignment = Alignment.CenterVertically) {
 Text(query, style = TextStyle(color = Color.Transparent, fontSize = 14.sp), maxLines = 1)
 Text(
-text = "  \u00B7  ",
-style = TextStyle(color = Color.White.copy(alpha = 0.42f), fontSize = 13.sp),
-maxLines = 1
-)
-}
-} else if (partialCoord) {
-Row(verticalAlignment = Alignment.CenterVertically) {
-Text(query, style = TextStyle(color = Color.Transparent, fontSize = 14.sp), maxLines = 1)
-Text(
-text = "  \u00B7  долгота, напр. ",
-style = TextStyle(color = Color.White.copy(alpha = 0.42f), fontSize = 12.sp),
-maxLines = 1
+text = "  \u00B7  $inlineGrayHint",
+style = TextStyle(color = Color.White.copy(alpha = 0.45f), fontSize = 13.sp),
+maxLines = 1,
+overflow = TextOverflow.Ellipsis
 )
 }
 }
@@ -525,37 +589,15 @@ modifier = Modifier
 )
 }
 }
-Neon3DButton(
-color = NeonGreen,
-onClick = {
-AudioEngine.click()
-clearSelection()
-earth.recenter()
-camLat = myLat
-camLon = myLon
-camZoom = 1f
-},
-depth = 5.dp,
-cornerRadius = 12.dp,
-horizontalPadding = 10.dp,
-verticalPadding = 8.dp
-) {
-Text(
-text = "К моей точке",
-style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-)
-}
-}
-// Интерактивная кнопка перехода, когда введены валидные координаты
 if (parsedCoords != null && customCoords != parsedCoords) {
-val shape = RoundedCornerShape(12.dp)
+val cShape = RoundedCornerShape(12.dp)
 Row(
 modifier = Modifier
 .padding(top = 6.dp)
 .fillMaxWidth()
-.clip(shape)
+.clip(cShape)
 .background(PanelBg)
-.border(1.dp, NeonGreen.copy(alpha = 0.55f), shape)
+.border(1.dp, NeonGreen.copy(alpha = 0.6f), cShape)
 .clickable {
 AudioEngine.click()
 chooseCoords(parsedCoords)
@@ -564,24 +606,27 @@ chooseCoords(parsedCoords)
 verticalAlignment = Alignment.CenterVertically
 ) {
 Text(
-text = "Перейти к точке: ",
+text = "Перейти к точке: ${WorldPlaces.formatCoords(parsedCoords.first, parsedCoords.second)}",
 style = TextStyle(color = NeonGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 )
 }
 }
-// Выпадающие подсказки стран и городов
 if (showSuggestions) {
-val shape = RoundedCornerShape(12.dp)
+val sShape = RoundedCornerShape(12.dp)
 Column(
 modifier = Modifier
 .padding(top = 6.dp)
 .fillMaxWidth()
-.clip(shape)
+.clip(sShape)
 .background(PanelBg)
-.border(1.dp, Cyan.copy(alpha = 0.35f), shape)
+.border(1.dp, Cyan.copy(alpha = 0.4f), sShape)
 ) {
 for (p in suggestions) {
-val cap = if (p.isCountry) capitalHintFor(p.ru) ?: capitalHintFor(p.en) else null
+val subHint = if (p.isCountry) {
+capitalHintFor(p.ru) ?: capitalHintFor(p.en)
+} else {
+countryHintFor(p)
+}
 Row(
 modifier = Modifier
 .fillMaxWidth()
@@ -595,14 +640,14 @@ verticalAlignment = Alignment.CenterVertically
 Text(
 text = p.title,
 modifier = Modifier.weight(1f),
-style = TextStyle(color = Color.White, fontSize = 14.sp),
+style = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium),
 maxLines = 1,
 overflow = TextOverflow.Ellipsis
 )
-if (cap != null) {
+if (subHint != null) {
 Text(
-text = "  \u00B7  ",
-style = TextStyle(color = Color.White.copy(alpha = 0.45f), fontSize = 12.sp)
+text = "$subHint  \u00B7  ",
+style = TextStyle(color = Color.White.copy(alpha = 0.50f), fontSize = 12.sp)
 )
 }
 Text(
@@ -614,13 +659,12 @@ style = TextStyle(color = if (p.isCountry) Accent else Cyan, fontSize = 11.sp)
 }
 }
 Spacer(Modifier.weight(1f))
-// Нижняя карточка в полноэкранном режиме: координаты, время в стране, расстояние и кнопка "Провести ортодромию"
 if (targetLat != null && targetLon != null) {
 val km = WorldPlaces.distanceKm(myLat, myLon, targetLat, targetLon)
 val distStr = if (km < 1.0) "0 км" else String.format(Locale.forLanguageTag("ru-RU"), "%,d км", km.roundToInt())
 val timeStr = if (sel != null) {
 val cl = WorldPlaces.clock(sel, nowMs)
-"  \u00B7  "
+"${cl.time}  \u00B7  ${cl.date}"
 } else {
 val offsetHours = (targetLon / 15.0).roundToInt().coerceIn(-12, 14)
 DateTimeFormatter.ofPattern("HH:mm:ss  \u00B7  dd.MM")
@@ -628,13 +672,13 @@ DateTimeFormatter.ofPattern("HH:mm:ss  \u00B7  dd.MM")
 .format(Instant.ofEpochMilli(nowMs))
 }
 val titleStr = sel?.title ?: "Координаты"
-val shape = RoundedCornerShape(16.dp)
+val bShape = RoundedCornerShape(16.dp)
 Column(
 modifier = Modifier
 .fillMaxWidth()
-.clip(shape)
+.clip(bShape)
 .background(PanelBg)
-.border(1.dp, Cyan.copy(alpha = 0.5f), shape)
+.border(1.dp, Cyan.copy(alpha = 0.55f), bShape)
 .padding(horizontal = 14.dp, vertical = 12.dp),
 verticalArrangement = Arrangement.spacedBy(5.dp)
 ) {
@@ -655,19 +699,24 @@ modifier = Modifier
 )
 }
 Text(
-text = "Координаты: ",
-style = TextStyle(color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+text = "Координаты: ${WorldPlaces.formatCoords(targetLat, targetLon)}",
+style = TextStyle(
+color = Cyan,
+fontSize = 13.sp,
+fontWeight = FontWeight.Medium,
+fontFamily = FontFamily.Monospace
+)
 )
 Row(
 modifier = Modifier.fillMaxWidth(),
 horizontalArrangement = Arrangement.SpaceBetween
 ) {
 Text(
-text = "Местное время: ",
-style = TextStyle(color = Color.White.copy(alpha = 0.88f), fontSize = 13.sp)
+text = "Местное время: $timeStr",
+style = TextStyle(color = Color.White.copy(alpha = 0.90f), fontSize = 13.sp)
 )
 Text(
-text = "Расстояние: ",
+text = "Расстояние: $distStr",
 style = TextStyle(color = NeonGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 )
 }
@@ -694,86 +743,6 @@ style = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight
 }
 }
 }
-}
-private fun DrawScope.drawOrthodromeArc(
-path: Path,
-cx: Float,
-cy: Float,
-radius: Float,
-lat1Deg: Double,
-lon1Deg: Double,
-lat2Deg: Double,
-lon2Deg: Double,
-viewLatDeg: Double,
-viewLonDeg: Double
-) {
-val la1 = Math.toRadians(lat1Deg)
-val lo1 = Math.toRadians(lon1Deg)
-val la2 = Math.toRadians(lat2Deg)
-val lo2 = Math.toRadians(lon2Deg)
-val x1 = cos(la1) * cos(lo1)
-val y1 = cos(la1) * sin(lo1)
-val z1 = sin(la1)
-val x2 = cos(la2) * cos(lo2)
-val y2 = cos(la2) * sin(lo2)
-val z2 = sin(la2)
-val dot = (x1 * x2 + y1 * y2 + z1 * z2).coerceIn(-1.0, 1.0)
-val omega = acos(dot)
-if (omega < 1e-4) return
-val sinOmega = sin(omega)
-val vLat = Math.toRadians(viewLatDeg)
-val vLon = Math.toRadians(viewLonDeg)
-val bzx = cos(vLat) * cos(vLon)
-val bzy = cos(vLat) * sin(vLon)
-val bzz = sin(vLat)
-val bxx = -sin(vLon)
-val bxy = cos(vLon)
-val bxz = 0.0
-val byx = -sin(vLat) * cos(vLon)
-val byy = -sin(vLat) * sin(vLon)
-val byz = cos(vLat)
-path.reset()
-var penDown = false
-val steps = 72
-var p1Screen: Offset? = null
-var p2Screen: Offset? = null
-for (i in 0..steps) {
-val t = i.toDouble() / steps
-val k1 = sin((1.0 - t) * omega) / sinOmega
-val k2 = sin(t * omega) / sinOmega
-val px = k1 * x1 + k2 * x2
-val py = k1 * y1 + k2 * y2
-val pz = k1 * z1 + k2 * z2
-val zCam = px * bzx + py * bzy + pz * bzz
-val xCam = px * bxx + py * bxy + pz * bxz
-val yCam = px * byx + py * byy + pz * byz
-val sx = (cx + xCam * radius).toFloat()
-val sy = (cy - yCam * radius).toFloat()
-if (i == 0 && zCam > -0.05) p1Screen = Offset(sx, sy)
-if (i == steps && zCam > -0.05) p2Screen = Offset(sx, sy)
-if (zCam >= -0.02) {
-if (!penDown) {
-path.moveTo(sx, sy)
-penDown = true
-} else {
-path.lineTo(sx, sy)
-}
-} else {
-penDown = false
-}
-}
-drawPath(
-path = path,
-color = Color(0xFF00F5D4).copy(alpha = 0.28f),
-style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
-)
-drawPath(
-path = path,
-color = Color(0xFF38F9D7),
-style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
-)
-p1Screen?.let { drawCircle(color = Color(0xFF38F9D7), radius = 4.5.dp.toPx(), center = it) }
-p2Screen?.let { drawCircle(color = Color(0xFFFF6B4A), radius = 5.dp.toPx(), center = it) }
 }
 private fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 private suspend fun PointerInputScope.detectGlobeGestures(

@@ -98,6 +98,7 @@ fun SettingsScreen(onBack: () -> Unit) {
 private fun Volume3DSection(
     accent: Color,
     itemSpacing: Dp = 8.dp,
+    verticalPadding: Dp = 11.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val outerShape = RoundedCornerShape(22.dp)
@@ -147,7 +148,7 @@ private fun Volume3DSection(
                     ),
                     shape = innerShape
                 )
-                .padding(horizontal = 14.dp, vertical = 11.dp)
+                .padding(horizontal = 14.dp, vertical = verticalPadding)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -205,15 +206,16 @@ private fun PlayChip(onClick: () -> Unit) {
 @Composable
 private fun ScreensaverRow(info: ScreensaverInfo, onPlay: () -> Unit) {
     val context = LocalContext.current
-val scope = rememberCoroutineScope()
-val flow = remember(info.id) { SettingsRepository.isScreensaverEnabled(context, info.id) }
-val enabled by flow.collectAsState(initial = info.enabledByDefault)
-Row(
-modifier = Modifier.fillMaxWidth(),
-verticalAlignment = Alignment.CenterVertically
-) {
-Column(
-modifier = Modifier.weight(1f),
+    val scope = rememberCoroutineScope()
+    val flow = remember(info.id) { SettingsRepository.isScreensaverEnabled(context, info.id) }
+    val enabled by flow.collectAsState(initial = info.enabledByDefault)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
 verticalArrangement = Arrangement.spacedBy(1.dp)
 ) {
 Text(
@@ -265,7 +267,9 @@ accent: Color,
 onCheckedChange: (Boolean) -> Unit
 ) {
 Row(
-modifier = Modifier.fillMaxWidth(),
+modifier = Modifier
+.fillMaxWidth()
+.height(38.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
 Text(
@@ -312,7 +316,6 @@ onDispose { lifecycle?.removeObserver(observer) }
 }
 val musicBeatOn = pulseEnabled && !micOn
 val micBeatOn = pulseEnabled && micOn
-val allEffectsOn = pulseEnabled && micOn
 val toggleMusic: (Boolean) -> Unit = { value ->
 AudioEngine.click()
 if (value) {
@@ -333,19 +336,8 @@ if (!granted) launcher.launch(Manifest.permission.RECORD_AUDIO)
 MusicPulse.setMicEnabled(context, false)
 }
 }
-val toggleAll: (Boolean) -> Unit = { value ->
-AudioEngine.click()
-if (value) {
-scope.launch { SettingsRepository.setPulseEnabled(context, true) }
-MusicPulse.setMicEnabled(context, true)
-if (!granted) launcher.launch(Manifest.permission.RECORD_AUDIO)
-} else {
-scope.launch { SettingsRepository.setPulseEnabled(context, false) }
-MusicPulse.setMicEnabled(context, false)
-}
-}
 SectionTitle("Запуск эффектов")
-Volume3DSection(accent = NeonGreen, itemSpacing = 4.dp) {
+Volume3DSection(accent = NeonGreen, itemSpacing = 2.dp, verticalPadding = 8.dp) {
 EffectToggleRow(
 title = "В такт музыки",
 checked = musicBeatOn,
@@ -379,23 +371,6 @@ text = "Разрешить",
 style = BodyStyle.copy(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
 )
 }
-}
-Spacer(Modifier.height(4.dp))
-val actionColor = if (allEffectsOn) Color(0xFFFF3B5C) else NeonGreen
-val actionLabel = if (allEffectsOn) "выключить все эффекты" else "включить все эффекты"
-Neon3DButton(
-color = actionColor,
-onClick = { toggleAll(!allEffectsOn) },
-modifier = Modifier.fillMaxWidth(),
-depth = 5.dp,
-cornerRadius = 13.dp,
-verticalPadding = 9.dp,
-fillWidth = true
-) {
-Text(
-text = actionLabel,
-style = BodyStyle.copy(color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-)
 }
 }
 }

@@ -124,7 +124,7 @@ import kotlin.math.sin
 private enum class CompassMode(val id: String, val title: String, val description: String) {
     ARROW(
         "arrow", "Стрелка",
-        "3D-Земля с днём и ночью в реальном времени, ваша точка пульсирует. Стрелка-комета; Солнце и Луна за кольцом. Тап по Земле открывает «Планету» с поиском городов."
+        "3D-Земля с днём и ночью в реальном времени, ваша точка пульсирует. Стрелка-комета; Солнце и Луна за кольцом."
     ),
     AURORA(
         "aurora", "Аврора",
@@ -1228,6 +1228,11 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
     }
 
     // Земля в центре: выезжает при входе; север глобуса смотрит на настоящий север
+    val gk = ((e.intro01 - 0.15f) / 0.6f).coerceIn(0f, 1f)
+    val gr = r * mix(GLOBE_R, GLOBE_R_EXP, ex) * easeOutBack(gk)
+    if (gk > 0f) {
+        g.earth.drawGlobe(this, cx, cy, gr, e.arrowDeg, e.parX, e.parY, a * gk, u, ex * a * gk)
+    }
     if (dialA > 0.004f) drawCardinalMarks(g, e, cx, cy, r, dialA)
 
     // стрелка у внешнего края, между Землёй и кольцом (от 0.80 r до острия COMET_TIP_R): точку на Земле не закрывает
@@ -1256,7 +1261,7 @@ private fun DrawScope.drawArrowMode(g: Gfx, e: CompassEngine, a: Float) {
                 drawPath(g.path2, Color.Black.al(0.18f * dialA))
             }
         }
-
+    if (gk > 0f) g.earth.drawPin(this, cx, cy, gr, a * gk, u)
         translate(left = nx, top = ny) {
             rotate(degrees = needle, pivot = c) {
                 drawPath(g.path, Accent.al(0.14f * dialA), style = g.glowWide)

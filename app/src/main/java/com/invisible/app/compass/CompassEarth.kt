@@ -1,5 +1,7 @@
 package com.invisible.app.compass
 
+import androidx.compose.ui.graphics.StrokeCap
+
 import android.content.Context
 import android.content.res.Resources
 import android.graphics.Bitmap
@@ -13,6 +15,7 @@ import android.graphics.Shader
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -1212,5 +1215,95 @@ class EarthGlobe {
             }
         }
         return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    fun drawOrthodrome(
+        ds: DrawScope,
+        cx: Float,
+        cy: Float,
+        rad: Float,
+        lat1Deg: Double,
+        lon1Deg: Double,
+        lat2Deg: Double,
+        lon2Deg: Double,
+        u: Float
+    ) {
+        val rz = if (lastRad > 3f) lastRad else rad * userZoom
+        if (rz < 3f) return
+        val la1 = Math.toRadians(lat1Deg)
+        val lo1 = Math.toRadians(lon1Deg)
+        val la2 = Math.toRadians(lat2Deg)
+        val lo2 = Math.toRadians(lon2Deg)
+
+        val x1 = cos(la1) * cos(lo1)
+        val y1 = cos(la1) * sin(lo1)
+        val z1 = sin(la1)
+
+        val x2 = cos(la2) * cos(lo2)
+        val y2 = cos(la2) * sin(lo2)
+        val z2 = sin(la2)
+
+        val dot = (x1 * x2 + y1 * y2 + z1 * z2).coerceIn(-1.0, 1.0)
+        val omega = kotlin.math.acos(dot)
+        if (omega < 1e-4) return
+        val sinOmega = sin(omega)
+
+        val bx0 = basis[0].toDouble(); val bx1 = basis[1].toDouble(); val bx2 = basis[2].toDouble()
+        val by0 = basis[3].toDouble(); val by1 = basis[4].toDouble(); val by2 = basis[5].toDouble()
+        val bz0 = basis[6].toDouble(); val bz1 = basis[7].toDouble(); val bz2 = basis[8].toDouble()
+
+        val path = android.graphics.Path()
+        var penDown = false
+        val steps = 80
+        var p1x = Float.NaN; var p1y = Float.NaN
+        var p2x = Float.NaN; var p2y = Float.NaN
+
+        for (i in 0..steps) {
+            val t = i.toDouble() / steps
+            val k1 = sin((1.0 - t) * omega) / sinOmega
+            val k2 = sin(t * omega) / sinOmega
+            val px = k1 * x1 + k2 * x2
+            val py = k1 * y1 + k2 * y2
+            val pz = k1 * z1 + k2 * z2
+
+            val vx = px * bx0 + py * bx1 + pz * bx2
+            val vy = px * by0 + py * by1 + pz * by2
+            val vz = px * bz0 + py * bz1 + pz * bz2
+
+            val sx = (cx + vx * rz).toFloat()
+            val sy = (cy - vy * rz).toFloat()
+
+            if (i == 0 && vz > -0.02) { p1x = sx; p1y = sy }
+            if (i == steps && vz > -0.02) { p2x = sx; p2y = sy }
+
+            if (vz >= -0.01) {
+                if (!penDown) {
+                    path.moveTo(sx, sy)
+                    penDown = true
+                } else {
+                    path.lineTo(sx, sy)
+                }
+            } else {
+                penDown = false
+            }
+        }
+
+        val cPath = path.asComposePath()
+        ds.drawPath(
+            path = cPath,
+            color = Color(0xFF00F5D4).copy(alpha = 0.28f),
+            style = Stroke(width = 5.5f * u, cap = StrokeCap.Round)
+        )
+        ds.drawPath(
+            path = cPath,
+            color = Color(0xFF38F9D7),
+            style = Stroke(width = 1.7f * u, cap = StrokeCap.Round)
+        )
+        if (!p1x.isNaN()) {
+            ds.drawCircle(color = Color(0xFF38F9D7), radius = 4.2f * u, center = Offset(p1x, p1y))
+        }
+        if (!p2x.isNaN()) {
+            ds.drawCircle(color = Color(0xFFFF6B4A), radius = 4.8f * u, center = Offset(p2x, p2y))
+        }
     }
 }
