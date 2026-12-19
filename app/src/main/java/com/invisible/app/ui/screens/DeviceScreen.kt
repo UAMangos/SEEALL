@@ -176,7 +176,7 @@ private fun readBatteryLiveStats(context: Context): BatteryLiveStats {
             // Отсечка нереальных значений (шум драйвера)
             if (mag < 5L || mag > 20_000_000L) null
             else {
-                val ma = (if (mag >= 10_000L) mag / 1000L else mag).toInt()
+                val ma = (if (mag >= 5_000L) mag / 1000L else mag).toInt()
                 if (ma == 0) null else ma
             }
         }
@@ -1050,14 +1050,14 @@ fun DeviceScreen(onBack: () -> Unit) {
                         val shownCurrent = live.currentAvgMa ?: live.currentMa
                         val currentText = shownCurrent?.let {
                             val sign = if (it > 0) "+" else ""
-                            " мА"
+                            "$sign$it мА"
                         } ?: "—"
                         val currentSub = when {
                             live.powerW != null && live.voltageMv != null -> {
-                                val base = " Вт ·  мВ"
-                                if (live.currentAvgMa != null) " · усредн." else base
+                                val base = "${String.format(Locale.US, "%.1f", live.powerW)} Вт \u00B7 ${live.voltageMv} мВ"
+                                if (live.currentAvgMa != null) "$base \u00B7 усредн." else base
                             }
-                            live.voltageMv != null -> " мВ"
+                            live.voltageMv != null -> "${live.voltageMv} мВ"
                             live.currentAvgMa != null -> "усреднённый ток"
                             live.currentMa != null -> "мгновенный ток"
                             else -> "ток недоступен"
