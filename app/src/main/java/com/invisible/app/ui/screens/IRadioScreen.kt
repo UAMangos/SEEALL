@@ -250,6 +250,14 @@ fun IRadioScreen(
         currentPoint?.let { globeLat = it.first; globeLon = it.second }
     }
 
+    // Режим сцены (СССР / ORBIT / HYPERION) — запоминается между запусками
+    var radioMode by remember { mutableStateOf(RadioModeStore.load(context)) }
+    fun setMode(m: RadioMode) {
+        radioMode = m
+        RadioModeStore.save(context, m)
+        lastInteraction = System.currentTimeMillis()
+    }
+
     // Маркеры на глобусе: станции списка + результаты последнего поиска в браузере (до 150)
     var browserResults by remember { mutableStateOf<List<RadioStation>>(emptyList()) }
     val markerStations = remember(playable, browserResults) {
@@ -270,7 +278,32 @@ fun IRadioScreen(
             .fillMaxSize()
             .background(Color(0xFF080706))
     ) {
-        OrbitGlobeTuner(
+        if (radioMode != RadioMode.ORBIT) {
+            RadioModeScene(
+                mode = radioMode,
+                state = RadioSceneState(
+                    stationName = currentStation.name,
+                    freqMhz = tunedFreq,
+                    index = safeIndex,
+                    count = playable.size,
+                    isPlaying = isPlaying,
+                    isBuffering = isBuffering,
+                    status = playerStatus,
+                ),
+                beatFlash = MusicPulse.beatFlash.floatValue,
+                onFreqSeek = { f ->
+                    tunedFreq = f
+                    val n = playable.size
+                    if (n > 0) scrubIndex = (((f - 88f) / 20f) * n).toInt().coerceIn(0, n - 1)
+                    lastInteraction = System.currentTimeMillis()
+                },
+                onTap = {
+                    isFullscreen = !isFullscreen
+                    lastInteraction = System.currentTimeMillis()
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else OrbitGlobeTuner(
             modifier = Modifier.fillMaxSize(),
             freqMhz = tunedFreq,
             stationLatDeg = globeLat,
@@ -312,7 +345,9 @@ fun IRadioScreen(
                 OrbitTopHudBar(
                     stationCount = playable.size,
                     micActive = MusicPulse.micEnabled.value,
-                    coordsText = orbitCoordsText(reticleLat.toFloat(), reticleLon.toFloat()),
+                    coordsText = if (radioMode == RadioMode.ORBIT) orbitCoordsText(reticleLat.toFloat(), reticleLon.toFloat())
+                                 else orbitCoordsText(globeLat, globeLon),
+                    title = radioMode.hudTitle,
                     onBack = onBackPress,
                     onMicTap = {
                         MusicPulse.setMicEnabled(context, !MusicPulse.micEnabled.value)
@@ -323,6 +358,9 @@ fun IRadioScreen(
                     beatFlash = MusicPulse.beatFlash.floatValue,
                     onOpenBrowser = { showBrowser = true },
                 )
+
+                Spacer(modifier = Modifier.height(6.dp))
+                RadioModeSwitcher(mode = radioMode, onSelect = ::setMode)
 
                 Spacer(modifier = Modifier.weight(1f))
 
