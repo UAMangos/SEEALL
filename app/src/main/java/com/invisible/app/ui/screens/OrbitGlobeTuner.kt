@@ -66,6 +66,10 @@ const val ORBIT_CITY_BERLIN = 4
  * @param onToggleFullscreen одиночный тап
  * @param onFreqSeek         провод пальцем по шкале частот — сдвиг луча (88..108 MHz)
  * @param onReticleCoords    координаты центра глобуса (прицела) для «Найти рядом»
+ * @param markerLat          широты маркеров станций (длина массива = число маркеров, максимум 150)
+ * @param markerLon          долготы маркеров станций
+ * @param markerActive       индекс активного маркера (текущая станция) или -1
+ * @param onMarkerTap        тап по маркеру: индекс станции
  */
 @Composable
 fun OrbitGlobeTuner(
@@ -80,6 +84,10 @@ fun OrbitGlobeTuner(
     onToggleFullscreen: () -> Unit,
     onFreqSeek: (Float) -> Unit = {},
     onReticleCoords: (lat: Double, lon: Double) -> Unit = { _, _ -> },
+    markerLat: FloatArray = EMPTY_MARKERS,
+    markerLon: FloatArray = EMPTY_MARKERS,
+    markerActive: Int = -1,
+    onMarkerTap: (index: Int) -> Unit = {},
 ) {
     val scene = remember { Scene() }
 
@@ -90,12 +98,18 @@ fun OrbitGlobeTuner(
         scene.inCity = activeCity
         scene.inBeat = beatFlash
         scene.inLabel = waveLabel
+        scene.inMarkerActive = markerActive
+        // XYZ маркеров пересчитываются только при смене самих массивов (не каждый кадр)
+        if (scene.mkSrcLat !== markerLat || scene.mkSrcLon !== markerLon) {
+            scene.loadMarkers(markerLat, markerLon)
+        }
     }
 
     val currentTap by rememberUpdatedState(onToggleFullscreen)
     val currentSwipe by rememberUpdatedState(onSwipeStation)
     val currentFreqSeek by rememberUpdatedState(onFreqSeek)
     val currentReticle by rememberUpdatedState(onReticleCoords)
+    val currentMarkerTap by rememberUpdatedState(onMarkerTap)
 
     LaunchedEffect(scene) {
         val last = LongArray(1)
@@ -123,7 +137,10 @@ fun OrbitGlobeTuner(
         modifier = modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { currentTap() })
+                detectTapGestures(onTap = { off ->
+                    val hit = scene.hitMarker(off.x, off.y)
+                    if (hit >= 0) currentMarkerTap(hit) else currentTap()
+                })
             }
             .pointerInput(Unit) {
                 // Режим выбирается заново на КАЖДЫЙ жест в onDragStart:
@@ -140,9 +157,9 @@ fun OrbitGlobeTuner(
                             currentFreqSeek(scene.freqFromX(change.position.x))
                         } else {
                             // Свободное 3D-вращение: долгота + широта, без возврата
-                            scene.dragTargetLon += amount.x * 0.006f
-                            scene.dragTargetLat =
-                                (scene.dragTargetLat + amount.y * 0.006f).coerceIn(-1.4f, 1.4f)
+                            // «схватил и тянешь»: поверхность едет за пальцем (градусы на пиксель)
+                            scene.dragTargetLon -= amount.x * DRAG_DEG_PER_PX
+                            scene.dragTargetLat += amount.y * DRAG_DEG_PER_PX
                         }
                     },
                     // Смена станции свайпом — на карточке эфира и кнопками ⏮ / ⏭;
@@ -165,6 +182,9 @@ private suspend fun withFrameNanosCompat(onFrame: (Long) -> Unit) {
 private const val TWO_PI = 6.2831855f
 private const val PI_F = 3.1415927f
 private const val DEG2RAD = 0.017453292f
+private const val DRAG_DEG_PER_PX = 0.30f
+private const val MAX_MARKERS = 150
+private val EMPTY_MARKERS = FloatArray(0)
 private const val FREQ_MIN = 88f
 private const val FREQ_MAX = 108f
 private const val ANG_LOW = 165f * DEG2RAD   // 88 MHz — слева
@@ -416,8 +436,58 @@ private class Scene {
     var inCity = 0
     var inBeat = 0f
     var inLabel: String = "WORLD SERVICE"
-    var dragTargetLon = 0f
-    var dragTargetLat = 0f
+    var dragTargetLon = 0f   // градусы
+    var dragTargetLat = 0f   // градусы
+    private var lastInLat = Float.NaN
+    private var lastInLon = Float.NaN
+
+    // маркеры станций (всё выделено один раз)
+    var inMarkerActive = -1
+    var mkSrcLat: FloatArray? = null
+    var mkSrcLon: FloatArray? = null
+    var mkN = 0
+    val mkXYZ = FloatArray(MAX_MARKERS * 3)
+    val mkSx = FloatArray(MAX_MARKERS)
+    val mkSy = FloatArray(MAX_MARKERS)
+    val mkVis = FloatArray(MAX_MARKERS)
+
+    fun loadMarkers(lat: FloatArray, lon: FloatArray) {
+        mkSrcLat = lat
+        mkSrcLon = lon
+        val n = min(min(lat.size, lon.size), MAX_MARKERS)
+        mkN = n
+        for (i in 0 until n) {
+            val la = lat[i] * DEG2RAD
+            val lo = lon[i] * DEG2RAD
+            val cl = cos(la)
+            mkXYZ[i * 3] = cl * sin(lo)
+            mkXYZ[i * 3 + 1] = sin(la)
+            mkXYZ[i * 3 + 2] = cl * cos(lo)
+            mkVis[i] = 0f
+        }
+    }
+
+    /** Ближайший к точке касания видимый маркер (радиус ~24 dp) или -1. */
+    fun hitMarker(x: Float, y: Float): Int {
+        var best = -1
+        var bestD = (24f * u) * (24f * u)
+        for (i in 0 until mkN) {
+            if (mkVis[i] < 0.3f) continue
+            val dx = mkSx[i] - x
+            val dy = mkSy[i] - y
+            val d = dx * dx + dy * dy
+            if (d < bestD) {
+                bestD = d
+                best = i
+            }
+        }
+        return best
+    }
+
+    private fun wrap180(a: Float): Float {
+        val r = (a + 180f) % 360f
+        return (if (r < 0f) r + 360f else r) - 180f
+    }
     // координаты центра глобуса (прицела), считаются в step (не в draw)
     var retLat = 0.0
     var retLon = 0.0
@@ -515,6 +585,17 @@ private class Scene {
             val tf0 = ((inFreq - FREQ_MIN) / (FREQ_MAX - FREQ_MIN)).coerceIn(0f, 1f)
             needle = ANG_LOW - (ANG_LOW - ANG_HIGH) * tf0
         }
+        // новая станция — глобус возвращается к ней (ручной поворот сбрасывается плавно)
+        if (inLat != lastInLat || inLon != lastInLon) {
+            if (!lastInLat.isNaN()) {
+                val w = rotDragLon - wrap180(rotDragLon) // чтобы не крутить лишние обороты назад
+                rotDragLon -= w
+                dragTargetLon = 0f
+                dragTargetLat = 0f
+            }
+            lastInLat = inLat
+            lastInLon = inLon
+        }
         val k = 1f - exp(-dt * 3.0f)
         val dl = ((inLon - lonDeg + 540f) % 360f) - 180f
         lonDeg += dl * k
@@ -524,10 +605,12 @@ private class Scene {
         rotDragLon += (dragTargetLon - rotDragLon) * (1f - exp(-dt * 10f))
         rotDragLat += (dragTargetLat - rotDragLat) * (1f - exp(-dt * 10f))
 
-        // прицел: координаты центра вида (по lonDeg/latDeg, без sway — стабильно)
-        retLat = latDeg.toDouble()
-        retLon = lonDeg.toDouble()
-        if (retLon > 180.0) retLon -= 360.0 else if (retLon < -180.0) retLon += 360.0
+        // широта вида с учётом ручного поворота не выходит за ±85°
+        dragTargetLat = dragTargetLat.coerceIn(-85f - latDeg, 85f - latDeg)
+
+        // прицел = реальный центр видимой полусферы: база + ручной поворот (без sway — стабильно)
+        retLat = (latDeg + rotDragLat).coerceIn(-90f, 90f).toDouble()
+        retLon = wrap180(lonDeg + rotDragLon).toDouble()
 
         val tf = ((inFreq - FREQ_MIN) / (FREQ_MAX - FREQ_MIN)).coerceIn(0f, 1f)
         val nt = ANG_LOW - (ANG_LOW - ANG_HIGH) * tf
@@ -870,6 +953,7 @@ private fun DrawScope.drawOrbitScene(s: Scene) {
     drawGlobe(s)
     drawArcs(s)
     drawCities(s)
+    drawMarkers(s)
     drawRings(s, true)
     drawDisc(s)
     drawReticle(s)
@@ -1031,6 +1115,40 @@ private fun DrawScope.drawCities(s: Scene) {
         text(CITY_NAME[i], lx, ly, s.nameP)
         val subY = ly + s.ts * 1.05f
         if (active) text(s.liveSb, lx, subY, s.subP) else text(CITY_SUB[i], lx, subY, s.subP)
+    }
+}
+
+/** Маркеры станций: точки на поверхности; активная — коралловая с пульсацией. Без аллокаций. */
+private fun DrawScope.drawMarkers(s: Scene) {
+    val u = s.u
+    val rp = s.rp
+    for (i in 0 until s.mkN) {
+        val o = i * 3
+        s.rot(s.mkXYZ[o], s.mkXYZ[o + 1], s.mkXYZ[o + 2])
+        if (s.pz < 0.04f) {
+            s.mkVis[i] = 0f
+            continue
+        }
+        val sx = s.cx + s.px * rp
+        val sy = s.cy - s.py * rp
+        val vis = ((s.pz - 0.04f) / 0.30f).coerceIn(0f, 1f)
+        s.mkSx[i] = sx
+        s.mkSy[i] = sy
+        s.mkVis[i] = vis
+        val c = Offset(sx, sy)
+        if (i == s.inMarkerActive) continue // активную рисуем последней — поверх остальных
+        drawCircle(Amber, radius = 4.2f * u, center = c, alpha = 0.16f * vis)
+        drawCircle(Cream, radius = 1.7f * u, center = c, alpha = 0.85f * vis)
+    }
+    val a = s.inMarkerActive
+    if (a in 0 until s.mkN && s.mkVis[a] > 0f) {
+        val c = Offset(s.mkSx[a], s.mkSy[a])
+        val vis = s.mkVis[a]
+        val ph = (s.time * 0.9f) % 1f
+        drawCircle(Coral, radius = (5f + 16f * ph) * u, center = c, alpha = (1f - ph) * 0.7f * vis, style = s.sThin)
+        drawCircle(Coral, radius = (7f + 2f * s.beat) * u, center = c, alpha = 0.30f * vis)
+        drawCircle(Coral, radius = (3.4f + 1f * s.beat) * u, center = c, alpha = vis)
+        drawCircle(Cream, radius = 1.3f * u, center = c, alpha = vis)
     }
 }
 

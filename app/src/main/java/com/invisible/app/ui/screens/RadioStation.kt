@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /**
  * Станция интернет-радио из Radio Browser (или пользовательская).
- * url_resolved обязан начинаться с https://, иначе станция отбрасывается.
+ * url_resolved обязан начинаться с http:// или https:// (https показывается первым).
  */
 data class RadioStation(
     val name: String,
@@ -32,9 +32,9 @@ data class RadioStation(
     val bitrateText: String get() = if (bitrate > 0) "$bitrate kbps" else "—"
 
     companion object {
-        /** Только https и непустой url. */
+        /** http:// и https:// (http проигрывается через network_security_config). */
         fun isValid(url: String?): Boolean =
-            !url.isNullOrBlank() && url.startsWith("https://")
+            !url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))
 
         /** Разбор массива станций Radio Browser (поле url_resolved). */
         fun fromJsonArray(raw: String?): List<RadioStation> {

@@ -210,10 +210,29 @@ fun IRadioScreen(
         scope.launch { SettingsRepository.toggleFavorite(context, st) }
     }
 
-    val stationLat = currentStation.lat
-    val stationLon = currentStation.lon
-    val globeLat = stationLat?.toFloat() ?: 49.0f
-    val globeLon = stationLon?.toFloat() ?: 32.0f
+    // Куда смотрит глобус: координаты станции, иначе центр её страны.
+    // Нет ни того ни другого — остаёмся там, где были (а не «прыгаем» в Украину).
+    var globeLat by remember { mutableFloatStateOf(49.0f) }
+    var globeLon by remember { mutableFloatStateOf(32.0f) }
+    val currentPoint = remember(currentStation) { currentStation.mapLatLon() }
+    LaunchedEffect(currentPoint) {
+        currentPoint?.let { globeLat = it.first; globeLon = it.second }
+    }
+
+    // Маркеры на глобусе: станции списка + результаты последнего поиска в браузере (до 150)
+    var browserResults by remember { mutableStateOf<List<RadioStation>>(emptyList()) }
+    val markerStations = remember(playable, browserResults) {
+        val out = ArrayList<RadioStation>()
+        val seen = HashSet<String>()
+        for (st in playable + browserResults) {
+            if (out.size >= 150) break
+            if (st.mapLatLon() != null && seen.add(st.id)) out.add(st)
+        }
+        out
+    }
+    val markerLat = remember(markerStations) { FloatArray(markerStations.size) { markerStations[it].mapLatLon()!!.first } }
+    val markerLon = remember(markerStations) { FloatArray(markerStations.size) { markerStations[it].mapLatLon()!!.second } }
+    val markerActive = markerStations.indexOfFirst { it.id == currentStation.id }
 
     Box(
         modifier = Modifier
@@ -235,6 +254,10 @@ fun IRadioScreen(
             },
             onFreqSeek = { f -> tunedFreq = f },
             onReticleCoords = { lat, lon -> reticleLat = lat; reticleLon = lon },
+            markerLat = markerLat,
+            markerLon = markerLon,
+            markerActive = markerActive,
+            onMarkerTap = { i -> markerStations.getOrNull(i)?.let { playFromBrowser(it) } },
         )
 
         // ─── HUD И ПАНЕЛИ (с учётом статус/навигационных баров) ───
@@ -392,6 +415,7 @@ fun IRadioScreen(
                     onToggleFavorite = ::toggleFavorite,
                     reticleLat = reticleLat,
                     reticleLon = reticleLon,
+                    onResults = { browserResults = it },
                 )
             }
         }

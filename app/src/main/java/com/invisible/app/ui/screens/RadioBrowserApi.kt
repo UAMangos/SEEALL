@@ -95,22 +95,29 @@ object RadioBrowserApi {
 
     // ─── Поиск станций ───
 
-    /** Поиск по названию/городу/стране и/или коду страны. limit — максимум результатов. */
+    /** Размер страницы выдачи и шаг «Загрузить ещё». */
+    const val PAGE = 200
+
+    /**
+     * Поиск по названию/городу/стране и/или коду страны. Без параметров — «Топ мира» по голосам.
+     * offset — для подгрузки следующих страниц. https-потоки идут первыми (порядок по голосам внутри групп).
+     */
     suspend fun searchStations(
         query: String? = null,
         countryCode: String? = null,
         countryName: String? = null,
-        limit: Int = 60,
+        limit: Int = PAGE,
+        offset: Int = 0,
     ): List<RadioStation> = withContext(Dispatchers.IO) {
         val params = StringBuilder()
         if (!countryCode.isNullOrBlank()) params.append("&countrycodeexact=").append(encode(countryCode))
         if (!countryName.isNullOrBlank()) params.append("&country=").append(encode(countryName))
         if (!query.isNullOrBlank()) params.append("&name=").append(encode(query))
         if (params.length == 0) params.append("&name=")
-        val path = "/json/stations/search?hidebroken=true&order=votes&reverse=true&limit=$limit"
-            .plus(params.toString())
+        val path = "/json/stations/search?hidebroken=true&order=votes&reverse=true" +
+            "&limit=$limit&offset=$offset" + params.toString()
         val raw = get(path) ?: return@withContext emptyList()
-        RadioStation.fromJsonArray(raw)
+        RadioStation.fromJsonArray(raw).sortedBy { if (it.isHttps) 0 else 1 }
     }
 
     /** Все страны из API (кэшируется). */
@@ -136,97 +143,87 @@ object RadioBrowserApi {
         }
     }
 
-    // ─── Офлайн-таблица центров ~60 стран для «Найти рядом с прицелом» ───
+    // ─── Офлайн-таблица центров ~190 стран для «Найти рядом с прицелом» ───
+    // Формат: "КОД широта долгота [радиус_км]". Радиус — только у крупных стран
+    // (по умолчанию 150), чтобы точка в глубине большой страны не «уходила» к соседу.
 
-    private data class Land(val code: String, val name: String, val lat: Double, val lon: Double)
+    private const val LAND_DATA = """
+AL 41 20;AD 42.5 1.5;AT 47.5 14;BY 53.7 28;BE 50.5 4.5;BA 44 17.8;BG 42.7 25.5;HR 45.1 15.2;CY 35 33;
+CZ 49.8 15.5;DK 56 10;EE 58.6 25;FI 64 26 400;FR 46.6 2.5 350;DE 51 10.4 250;GR 39 22;HU 47 19.5;
+IS 65 -18 200;IE 53.2 -8;IT 42.8 12.5 300;XK 42.6 20.9;LV 57 25;LI 47.1 9.55;LT 55.3 23.9;LU 49.8 6.1;
+MT 35.9 14.4;MD 47.2 28.5;MC 43.7 7.4;ME 42.7 19.3;NL 52.2 5.3;MK 41.6 21.7;NO 62 10 450;PL 52 19.4 250;
+PT 39.6 -8;RO 45.9 25 250;RU 60 90 2800;SM 43.9 12.5;RS 44 21;SK 48.7 19.7;SI 46.1 14.8;ES 40 -3.7 400;
+SE 62 15 450;CH 46.8 8.2;UA 49 32 450;GB 54 -2.5 300;VA 41.9 12.45;
+AF 33.9 67.7 400;AM 40.2 45;AZ 40.4 47.7;BH 26 50.5;BD 23.7 90.3;BT 27.5 90.4;BN 4.5 114.7;KH 12.6 105;
+CN 35 103 1700;GE 42.3 43.4;IN 22 79 1100;ID -2 118 1500;IR 32.4 53.7 700;IQ 33 44 300;IL 31.5 35;
+JP 36.2 138.2 500;JO 31 36.5;KZ 48 67 1100;KW 29.3 47.5;KG 41.2 74.8;LA 18.2 103.9;LB 33.9 35.9;
+MY 4.2 102 400;MV 3.2 73.2;MN 46.9 103.8 700;MM 21.9 96 400;NP 28.4 84.1;KP 40 127.2;OM 21.5 55.9;
+PK 30.4 69.3 500;PS 31.9 35.2;PH 12.9 122.5 400;QA 25.3 51.2;SA 24 45 800;SG 1.35 103.8;KR 36.5 127.8;
+LK 7.9 80.7;SY 35 38.5;TW 23.7 121;TJ 38.9 71;TH 15.9 101 400;TL -8.8 125.7;TR 39 35 500;TM 39 59.6 300;
+AE 24 54;UZ 41.4 64.6 400;VN 16 107.8 500;YE 15.5 48 300;HK 22.3 114.2;MO 22.2 113.5;
+DZ 28 2.6 900;AO -11.2 17.9 500;BJ 9.3 2.3;BW -22.3 24.7 300;BF 12.2 -1.6;BI -3.4 29.9;CM 5.7 12.7 300;
+CV 16 -24;CF 6.6 20.9 300;TD 15.5 18.7 600;KM -11.9 43.9;CG -0.2 15.8 300;CD -2.9 23.7 800;CI 7.5 -5.5;
+DJ 11.8 42.6;EG 26.8 30.8 500;GQ 1.6 10.5;ER 15.2 39.8;SZ -26.5 31.5;ET 9.1 40.5 500;GA -0.8 11.6;
+GM 13.4 -15.3;GH 7.9 -1;GN 9.9 -9.7;GW 11.8 -15.2;KE 0 37.9 300;LS -29.6 28.2;LR 6.4 -9.4;LY 27 17 800;
+MG -18.8 46.9 400;MW -13.3 34.3;ML 17.6 -4 600;MR 20.3 -10.9 500;MU -20.3 57.6;MA 31.8 -7.1 350;
+MZ -18.7 35.5 500;NA -22 17 400;NE 17.6 8.1 600;NG 9.1 8.7 450;RW -1.9 29.9;ST 0.2 6.6;SN 14.5 -14.5;
+SC -4.7 55.5;SL 8.5 -11.8;SO 5.2 46.2 500;ZA -29 24 600;SS 7.3 30 400;SD 15.6 30 700;TZ -6.4 34.9 500;
+TG 8.6 0.8;TN 33.9 9.5;UG 1.4 32.3;ZM -13.1 27.8 400;ZW -19 29.2;
+AG 17.1 -61.8;AR -34 -64 1000;BS 25 -77.4;BB 13.2 -59.5;BZ 17.2 -88.5;BO -16.3 -63.6 500;BR -10 -53 1800;
+CA 58 -100 2300;CL -35 -71 1200;CO 4.6 -74 500;CR 9.7 -83.8;CU 21.5 -79.5 300;DM 15.4 -61.4;DO 18.7 -70.2;
+EC -1.8 -78.2;SV 13.8 -88.9;GD 12.1 -61.7;GT 15.8 -90.2;GY 4.9 -58.9;HT 19 -72.3;HN 15.2 -86.2;JM 18.1 -77.3;
+MX 23.6 -102.5 900;NI 12.9 -85.2;PA 8.5 -80.8;PY -23.4 -58.4;PE -9.2 -75 600;PR 18.2 -66.5;KN 17.4 -62.8;
+LC 13.9 -61;VC 13.2 -61.2;SR 4 -56;TT 10.7 -61.2;US 39.8 -98.6 2000;UY -32.5 -55.8;VE 7 -66 500;
+AU -25.7 134 1700;FJ -17.7 178;KI 1.9 -157;NZ -41 173 500;PG -6.3 147 400;WS -13.8 -172;SB -9.6 160;
+TO -21.2 -175;VU -15.4 167;NC -21.3 165.5;PF -17.7 -149.4;GU 13.4 144.8;GL 72 -40 1000;FO 62 -6.8;
+AW 12.5 -70;BM 32.3 -64.8;KY 19.3 -81.2;GI 36.1 -5.35;IM 54.2 -4.5;JE 49.2 -2.1;GP 16.2 -61.6;MQ 14.6 -61;
+RE -21.1 55.5;AX 60.2 20
+"""
 
-    private val LAND = listOf(
-        Land("UA", "Украина", 49.0, 32.0),
-        Land("PL", "Польша", 52.0, 19.0),
-        Land("DE", "Германия", 51.0, 10.0),
-        Land("FR", "Франция", 47.0, 2.0),
-        Land("GB", "Британия", 54.0, -2.0),
-        Land("IT", "Италия", 42.0, 12.0),
-        Land("ES", "Испания", 40.0, -4.0),
-        Land("PT", "Португалия", 39.5, -8.0),
-        Land("NL", "Нидерланды", 52.0, 5.0),
-        Land("BE", "Бельгия", 50.5, 4.0),
-        Land("SE", "Швеция", 61.0, 15.0),
-        Land("NO", "Норвегия", 62.0, 10.0),
-        Land("DK", "Дания", 56.0, 10.0),
-        Land("FI", "Финляндия", 63.0, 26.0),
-        Land("IS", "Исландия", 65.0, -18.0),
-        Land("IE", "Ирландия", 53.0, -8.0),
-        Land("CH", "Швейцария", 47.0, 8.0),
-        Land("AT", "Австрия", 47.5, 14.0),
-        Land("CZ", "Чехия", 49.8, 15.5),
-        Land("SK", "Словакия", 48.7, 19.5),
-        Land("HU", "Венгрия", 47.0, 20.0),
-        Land("RO", "Румыния", 46.0, 25.0),
-        Land("BG", "Болгария", 42.5, 25.0),
-        Land("HR", "Хорватия", 45.0, 15.0),
-        Land("SI", "Словения", 46.0, 15.0),
-        Land("GR", "Греция", 39.0, 22.0),
-        Land("RU", "Россия", 60.0, 90.0),
-        Land("TR", "Турция", 39.0, 35.0),
-        Land("CY", "Кипр", 35.0, 33.0),
-        Land("LT", "Литва", 55.0, 24.0),
-        Land("LV", "Латвия", 57.0, 25.0),
-        Land("EE", "Эстония", 58.5, 26.0),
-        Land("LI", "Лихтенштейн", 47.2, 9.5),
-        Land("US", "США", 39.0, -98.0),
-        Land("CA", "Канада", 56.0, -106.0),
-        Land("MX", "Мексика", 23.0, -102.0),
-        Land("BR", "Бразилия", -12.0, -54.0),
-        Land("AR", "Аргентина", -35.0, -64.0),
-        Land("CL", "Чили", -35.0, -71.0),
-        Land("CO", "Колумбия", 4.0, -72.0),
-        Land("PE", "Перу", -9.0, -75.0),
-        Land("VE", "Венесуэла", 7.0, -66.0),
-        Land("EC", "Эквадор", -1.5, -78.5),
-        Land("UY", "Уругвай", -33.0, -56.0),
-        Land("JP", "Япония", 36.0, 138.0),
-        Land("KR", "Южная Корея", 36.0, 127.0),
-        Land("CN", "Китай", 35.0, 105.0),
-        Land("IN", "Индия", 22.0, 79.0),
-        Land("ID", "Индонезия", -2.0, 118.0),
-        Land("PH", "Филиппины", 12.0, 122.0),
-        Land("TH", "Таиланд", 15.0, 101.0),
-        Land("VN", "Вьетнам", 16.0, 108.0),
-        Land("MY", "Малайзия", 4.0, 102.0),
-        Land("SG", "Сингапур", 1.3, 103.8),
-        Land("AU", "Австралия", -25.0, 134.0),
-        Land("NZ", "Новая Зеландия", -41.0, 174.0),
-        Land("ZA", "ЮАР", -30.0, 25.0),
-        Land("EG", "Египет", 26.0, 30.0),
-        Land("SA", "Саудовская Аравия", 24.0, 45.0),
-        Land("AE", "ОАЭ", 24.0, 54.0),
-        Land("IL", "Израиль", 31.0, 35.0),
-        Land("IQ", "Ирак", 33.0, 44.0),
-        Land("IR", "Иран", 32.0, 53.0),
-        Land("KZ", "Казахстан", 48.0, 67.0),
-        Land("GE", "Грузия", 42.0, 43.5),
-        Land("AM", "Армения", 40.0, 45.0),
-        Land("AZ", "Азербайджан", 40.0, 47.5),
-    )
+    private class Land(val code: String, val lat: Double, val lon: Double, val radiusKm: Double)
+
+    private val LAND: List<Land> = LAND_DATA.split(';').mapNotNull { rec ->
+        val p = rec.trim().split(' ')
+        if (p.size < 3) null
+        else Land(p[0], p[1].toDouble(), p[2].toDouble(), if (p.size > 3) p[3].toDouble() else 150.0)
+    }
+
+    private val BY_CODE: Map<String, Land> = LAND.associateBy { it.code }
 
     private const val EARTH_R_KM = 6371.0
 
-    /** Ближайшая страна офлайн-таблицей по lat/lon. null, если координат нет. */
+    /** Название страны по ISO-коду на языке системы (без таблицы названий). */
+    fun countryName(code: String): String {
+        val n = Locale("", code.uppercase()).getDisplayCountry(Locale.getDefault())
+        return if (n.isBlank() || n.equals(code, true)) code.uppercase() else n
+    }
+
+    /** Ближайшая страна по lat/lon: расстояние до центра минус 0.7 радиуса страны. */
     fun nearestCountry(lat: Double?, lon: Double?): NearestCountry? {
         if (lat == null || lon == null) return null
         var best: Land? = null
-        var bestD = Double.MAX_VALUE
+        var bestScore = Double.MAX_VALUE
         for (l in LAND) {
-            val d = haversineKm(lat, lon, l.lat, l.lon)
-            if (d < bestD) {
-                bestD = d
+            val score = haversineKm(lat, lon, l.lat, l.lon) - 0.7 * l.radiusKm
+            if (score < bestScore) {
+                bestScore = score
                 best = l
             }
         }
-        if (best == null) return null
-        return NearestCountry(best.code, best.name, best.lat, best.lon)
+        val b = best ?: return null
+        return NearestCountry(b.code, countryName(b.code), b.lat, b.lon)
     }
+
+    /** Центр страны по коду (для маркера станции без координат). */
+    fun centerOf(code: String?): NearestCountry? {
+        if (code.isNullOrBlank()) return null
+        val l = BY_CODE[code.uppercase()] ?: return null
+        return NearestCountry(l.code, countryName(l.code), l.lat, l.lon)
+    }
+
+    /** Расстояние между двумя точками, км (для сортировки «Рядом»). */
+    fun distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double =
+        haversineKm(lat1, lon1, lat2, lon2)
 
     private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
         val p1 = Math.toRadians(lat1)
@@ -239,4 +236,19 @@ object RadioBrowserApi {
 
     private fun encode(s: String): String =
         java.net.URLEncoder.encode(s, "UTF-8")
+}
+
+/**
+ * Точка станции на глобусе: свои координаты, иначе центр страны с детерминированным
+ * разбросом ±1.5° (чтобы маркеры одной страны не слипались). null — привязать не к чему.
+ */
+fun RadioStation.mapLatLon(): Pair<Float, Float>? {
+    val la = lat
+    val lo = lon
+    if (la != null && lo != null && (la != 0.0 || lo != 0.0)) return la.toFloat() to lo.toFloat()
+    val c = RadioBrowserApi.centerOf(countryCode) ?: return null
+    val h = id.hashCode()
+    val jLat = (((h and 0xFF) / 255f) - 0.5f) * 3f
+    val jLon = ((((h shr 8) and 0xFF) / 255f) - 0.5f) * 3f
+    return (c.lat + jLat).toFloat() to (c.lon + jLon).toFloat()
 }
