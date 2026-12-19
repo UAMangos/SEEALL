@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#070911">
+<title>SEEALL — Radio Concepts / 2077</title>
+<style>
+:root{color-scheme:dark;--bg:#070911;--ink:#f4f3f5;--muted:#888b9c;--line:rgba(255,255,255,.1);--lime:#d8ff64;--cyan:#6cf7ff;--pink:#ff62be}
+*{box-sizing:border-box}
+html{background:var(--bg);scroll-behavior:smooth}
+body{margin:0;background:radial-gradient(ellipse at 50% -20%,#20213b 0,transparent 55%),#070911;color:var(--ink);font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
+button{font:inherit;color:inherit}
+.masthead{padding:42px 44px 25px;display:flex;align-items:flex-end;justify-content:space-between;gap:24px}
+.eyebrow,.micro{font:600 10px/1.2 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.18em;text-transform:uppercase;color:#9294a9}
+.eyebrow{display:flex;align-items:center;gap:9px;color:#c5f87d}
+.eyebrow:before{content:"";width:6px;height:6px;border-radius:50%;background:#c5f87d;box-shadow:0 0 12px #c5f87d}
+h1{font-size:clamp(30px,4vw,55px);letter-spacing:-.065em;line-height:.98;margin:13px 0 10px;font-weight:650}
+.subtitle{margin:0;color:#9798a9;font-size:13px;letter-spacing:.015em}
+.header-right{display:flex;align-items:center;gap:13px;padding-bottom:5px}
+.refresh-chip,.spec-chip{border:1px solid var(--line);border-radius:30px;padding:10px 13px;color:#b9bac6;font:10px ui-monospace,monospace;letter-spacing:.06em;white-space:nowrap}
+.refresh-dot{display:inline-block;width:6px;height:6px;margin-right:8px;border-radius:50%;background:#b4ff78;box-shadow:0 0 9px #b4ff78}
+.concept-grid{display:grid;grid-template-columns:repeat(5,390px);gap:30px;padding:15px 44px 55px;align-items:start;overflow:visible}
+.concept{width:390px}
+.concept-heading{height:77px;display:flex;align-items:center;gap:13px}
+.concept-no{font-size:38px;line-height:1;font-weight:650;letter-spacing:-.08em;color:#e6e5ec}
+.concept-label{min-width:0}
+.concept-kicker{font:600 9px ui-monospace,monospace;letter-spacing:.16em;color:#9091a3;text-transform:uppercase;margin-bottom:5px}
+.concept-name{font-size:13px;line-height:1.2;font-weight:570;letter-spacing:-.01em}
+.phone{height:844px;width:390px;position:relative;overflow:hidden;border-radius:43px;border:1px solid rgba(255,255,255,.2);background:#101116;box-shadow:0 30px 90px #0009,0 0 0 5px #11131b,0 0 0 6px #ffffff18;isolation:isolate}
+.phone:before{content:"";position:absolute;z-index:20;top:10px;left:50%;transform:translateX(-50%);width:98px;height:26px;border-radius:20px;background:#050609;border:1px solid #ffffff0b}
+.status{position:absolute;z-index:15;top:16px;left:23px;right:23px;display:flex;justify-content:space-between;font:600 10px ui-monospace,monospace;color:#e5e3e7;pointer-events:none}
+.status .status-icons{letter-spacing:.14em}
+.app{height:100%;position:relative;padding:57px 22px 22px;display:flex;flex-direction:column}
+.app-top{display:flex;align-items:center;justify-content:space-between}
+.brand{font-size:11px;font-weight:760;letter-spacing:.24em}
+.live{font:600 9px ui-monospace,monospace;letter-spacing:.12em;color:#a8ff89;display:flex;align-items:center;gap:6px}
+.live:before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor;animation:pulse 1.5s infinite}
+.top-icon{width:30px;height:30px;border-radius:50%;border:1px solid #ffffff1a;display:grid;place-items:center;color:#aaa;font-size:13px}
+.station-title{font-size:25px;line-height:1.05;letter-spacing:-.06em;font-weight:620;margin:8px 0 3px}
+.station-sub{font-size:10px;color:#8f919d;letter-spacing:.04em}
+.playback{border:0;background:transparent;cursor:pointer}
+.station-strip{display:flex;justify-content:space-between;gap:5px}
+.station-chip{padding:7px 8px;border:1px solid #ffffff16;background:#ffffff06;color:#a9abb5;border-radius:20px;font-size:8px;letter-spacing:.04em;cursor:pointer;transition:.2s}
+.station-chip.active{background:var(--accent);border-color:var(--accent);color:#071014;font-weight:750;box-shadow:0 0 18px color-mix(in srgb,var(--accent),transparent 58%)}
+.screen-button{margin-top:auto;width:100%;min-height:43px;border:1px solid #ffffff22;border-radius:14px;background:#ffffff08;display:flex;align-items:center;justify-content:center;gap:9px;font-size:11px;font-weight:600;letter-spacing:.02em;cursor:pointer;transition:.2s}
+.screen-button:hover{background:#ffffff14;border-color:#ffffff4a;transform:translateY(-1px)}
+.screen-button .screen-icon{font-size:15px;color:var(--accent)}
+.phone[data-playing="true"] .visualizer-bar{animation-play-state:running}
+.phone[data-playing="false"] .visualizer-bar{animation-play-state:paused}
+.phone[data-playing="true"] .spinning{animation-play-state:running}
+.phone[data-playing="false"] .spinning{animation-play-state:paused}
+.visualizer{display:flex;align-items:center;justify-content:center;gap:3px;height:20px}
+.visualizer i{display:block;width:2px;height:6px;border-radius:3px;background:var(--accent);animation:equalize .7s ease-in-out infinite alternate;animation-play-state:paused}
+.visualizer i:nth-child(3n){animation-delay:-.43s}.visualizer i:nth-child(2n){animation-delay:-.22s}.visualizer i:nth-child(4n){animation-delay:-.55s}
+@keyframes equalize{to{height:18px}}
+@keyframes pulse{50%{opacity:.35}}
+@keyframes slowSpin{to{transform:rotate(360deg)}}
+@keyframes float{50%{transform:translateY(-9px)}}
+@keyframes glimmer{50%{opacity:.5}}
+
+/* 01 — wood, brushed metal, warm gas-discharge glow */
+.retro{--accent:#ffad5b;background:radial-gradient(ellipse at 50% 43%,#4a2818 0,#171515 48%,#100f11 100%)}
+.retro .app{background:linear-gradient(115deg,#ffffff06,#0000 40%,#ffffff04);border-radius:40px}
+.retro .radio-case{margin-top:24px;height:405px;border:1px solid #cda27355;border-radius:17px;padding:16px 15px 14px;background:linear-gradient(125deg,#302522 0%,#19191a 34%,#29201d 48%,#151619 70%,#32231d);box-shadow:inset 0 1px #ffffff25,0 15px 30px #0007;position:relative}
+.retro .radio-case:before{content:"";position:absolute;inset:0;border-radius:16px;background:repeating-linear-gradient(105deg,transparent 0 3px,#ffffff04 4px,transparent 5px 8px);pointer-events:none}
+.retro .case-brand{font:600 8px ui-monospace,monospace;letter-spacing:.26em;color:#d7ad82;text-align:center}
+.nixie-row{display:flex;justify-content:center;gap:9px;margin:17px 0 4px}
+.nixie{font:42px/.98 Georgia,serif;letter-spacing:-.06em;color:#ff9b4a;text-shadow:0 0 4px #ff5f20,0 0 16px #ff5f20b0,0 0 31px #ff4d1f6b;background:linear-gradient(#0008,#ffffff08,#0008);border:1px solid #e8ad7145;border-radius:5px;padding:5px 7px 8px;box-shadow:inset 0 0 13px #fa7e3229;min-width:35px;text-align:center}
+.nixie-sep{font:35px Georgia;color:#ff9b4a;text-shadow:0 0 15px #f60}
+.nixie-caption{text-align:center;font:8px ui-monospace,monospace;letter-spacing:.2em;color:#bf8963}
+.vu{margin:18px auto 0;width:153px;height:80px;border:1px solid #c68d6277;border-radius:80px 80px 9px 9px;background:radial-gradient(ellipse at 50% 105%,#2d1f18,#090a0d 74%);position:relative;overflow:hidden;box-shadow:inset 0 0 20px #000}
+.vu:before{content:"";position:absolute;left:15px;right:15px;top:17px;height:50px;border-top:1px solid #bc835563;border-radius:100% 100% 0 0;background:repeating-conic-gradient(from 258deg at 50% 100%,#e0ad6d 0deg 1deg,transparent 1deg 13deg);mask:linear-gradient(#000 0 34%,transparent 35%)}
+.vu-label{position:absolute;bottom:6px;left:0;right:0;text-align:center;font:7px ui-monospace,monospace;letter-spacing:.17em;color:#b38b6d}
+.vu-needle{position:absolute;left:50%;bottom:9px;width:2px;height:47px;background:#ff704b;transform-origin:50% 100%;transform:rotate(-25deg);box-shadow:0 0 9px #ff4b32;transition:transform .4s}
+.phone[data-playing="true"] .vu-needle{animation:needle .7s ease-in-out infinite alternate}
+@keyframes needle{to{transform:rotate(24deg)}}
+.wood-inlay{position:absolute;bottom:12px;left:15px;right:15px;height:5px;border-radius:2px;background:repeating-linear-gradient(90deg,#845337,#462d20 7px,#9a633a 12px,#51311f 18px);opacity:.85}
+.retro-dials{display:flex;align-items:center;justify-content:space-between;margin-top:16px}
+.retro-play{width:39px;height:39px;border:1px solid #ffbd7d88;border-radius:50%;background:radial-gradient(circle at 35% 30%,#66472f,#201b18 70%);color:#ffc079;font-size:13px;box-shadow:0 0 15px #f9893440,inset 0 1px #ffffff38;cursor:pointer}
+.retro-transport{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:11px;color:#c39b77;font:8px ui-monospace,monospace;letter-spacing:.13em}
+.dial-wrap{text-align:center}.dial{border-radius:50%;position:relative;cursor:grab;touch-action:none;user-select:none;background:repeating-conic-gradient(from 0deg,#2c2d30 0deg 4deg,#111214 4deg 7deg);border:2px solid #736258;box-shadow:inset 0 2px 3px #ffffff47,inset 0 -7px 9px #000,0 3px 4px #000;transition:filter .2s}
+.dial:before{content:"";position:absolute;inset:8px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#65574d,#272423 54%,#121315);border:1px solid #9a7b61a0;box-shadow:inset 0 1px 5px #ffffff38}
+.dial:after{content:"";position:absolute;width:2px;height:9px;top:5px;left:50%;background:#ffc079;box-shadow:0 0 5px #f90}
+.dial.big{width:78px;height:78px}.dial.small{width:44px;height:44px}
+.dial:active{filter:brightness(1.3);cursor:grabbing}
+.dial-caption{font:7px ui-monospace,monospace;color:#c99e78;letter-spacing:.14em;margin-top:6px}
+.glass-scale{height:33px;margin:12px 3px 0;border:1px solid #d18a4a38;border-radius:5px;background:linear-gradient(90deg,#ff9b4319,#ffce6826,#ff9b4319);position:relative;overflow:hidden}
+.glass-scale:before{content:"88  92  96  100  104  108";position:absolute;inset:10px 7px 0;text-align:center;word-spacing:6px;color:#ffc17a;font:7px ui-monospace,monospace;text-shadow:0 0 5px #f70}
+.scale-needle{position:absolute;left:61%;top:0;width:1px;height:100%;background:#fff1b0;box-shadow:0 0 7px #ff8c35}
+.retro .station-title{font-family:Georgia,serif;color:#f0d1ad}
+
+/* 02 — translucent portable tape deck */
+.walkman{--accent:#c5ff57;background:radial-gradient(ellipse at 50% 43%,#17281e 0,#101416 52%,#0d1013 100%)}
+.walkman .deck{position:relative;margin:26px auto 0;width:100%;height:407px;border-radius:22px;border:1px solid #c9ff5b73;background:linear-gradient(130deg,#ffffff19,#ffffff02 35%,#d1ff5510 66%,#ffffff03);box-shadow:inset 0 1px #ffffff4a,0 18px 42px #0008,0 0 24px #a4ff3522;backdrop-filter:blur(12px);padding:17px}
+.walkman .deck:before,.walkman .deck:after{content:"";position:absolute;top:48px;bottom:28px;width:1px;background:linear-gradient(transparent,#caff7b99,transparent)}
+.walkman .deck:before{left:10px}.walkman .deck:after{right:10px}
+.deck-top{display:flex;justify-content:space-between;align-items:center;color:#c5ff57;font:8px ui-monospace,monospace;letter-spacing:.18em}
+.deck-screw{width:5px;height:5px;border-radius:50%;background:#caff80;box-shadow:0 0 7px #b4ff44}
+.tape{position:relative;margin-top:29px;height:228px;border:1px solid #ccff5b58;border-radius:13px;background:linear-gradient(135deg,#10170fdf,#1d271bd9 48%,#0d1311e8);box-shadow:inset 0 0 35px #a2f53617,0 6px 20px #0007;overflow:hidden}
+.tape:before{content:"";position:absolute;left:10px;right:10px;top:53px;height:103px;border:1px solid #c9ff5b32;border-radius:9px;background:linear-gradient(#0006,#ffffff05);box-shadow:inset 0 0 14px #000}
+.tape-label{position:absolute;top:14px;left:13px;right:13px;display:flex;justify-content:space-between;align-items:center;color:#d6ff98;font:8px ui-monospace,monospace;letter-spacing:.1em}
+.tape-station{font-size:14px;letter-spacing:-.04em;font-weight:700;color:#e3ffc0;text-shadow:0 0 11px #b3ff4a88}
+.reel{position:absolute;top:72px;width:66px;height:66px;border-radius:50%;border:3px solid #b8ff5a;background:repeating-conic-gradient(#d7ff70 0deg 3deg,#496321 3deg 14deg,#baff55 14deg 17deg,#314a1b 17deg 30deg);box-shadow:0 0 13px #baff5680,inset 0 0 9px #10190b;animation:slowSpin 2.4s linear infinite}
+.reel.left{left:32px}.reel.right{right:32px;animation-duration:3.2s}
+.reel:before{content:"";position:absolute;inset:17px;border-radius:50%;background:#172115;border:2px solid #dbff93;box-shadow:inset 0 0 8px #000}
+.reel:after{content:"";position:absolute;left:50%;top:50%;width:7px;height:7px;transform:translate(-50%,-50%);border-radius:50%;background:#d4ff79}
+.tape-path{position:absolute;left:94px;right:94px;top:102px;height:8px;border-radius:50%;border-top:2px solid #dbff89;box-shadow:0 -3px 9px #a7ff53;transform:rotate(-7deg)}
+.tape-bottom{position:absolute;left:14px;right:14px;bottom:13px;border-top:1px solid #d1ff5b36;padding-top:8px;display:flex;justify-content:space-between;color:#91ac6d;font:7px ui-monospace,monospace;letter-spacing:.12em}
+.deck-stats{display:flex;justify-content:space-between;margin-top:14px;color:#a5bd87;font:8px ui-monospace,monospace;letter-spacing:.11em}
+.walkman .station-title{color:#e1ffc4}
+.transport{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:20px}
+.tape-key{width:47px;height:43px;border-radius:8px;border:1px solid #ffffff2c;background:linear-gradient(#ffffff1b,#ffffff05);box-shadow:0 4px 0 #070908,0 5px 7px #000a,inset 0 1px #ffffff25;display:grid;place-items:center;font-size:13px;color:#d1f5a0;cursor:pointer;transition:transform .1s,box-shadow .1s}
+.tape-key:active{transform:translateY(4px);box-shadow:0 0 0 #070908,inset 0 1px #ffffff20}
+.tape-key.main{width:57px;height:49px;color:#101609;background:linear-gradient(#d7ff78,#a7e74b);border-color:#e2ff9e;box-shadow:0 4px 0 #638c2e,0 7px 15px #a7f33a35}
+
+/* 03 — interstellar gyroscope and reactor sphere */
+.reactor{--accent:#66eaff;background:radial-gradient(ellipse at 50% 42%,#092b44 0,#091423 42%,#080d17 100%)}
+.reactor .app{padding-left:19px;padding-right:19px}
+.reactor .station-title{color:#d0f9ff}
+.orbit-stage{height:375px;margin-top:18px;position:relative;display:grid;place-items:center;perspective:700px}
+.reactor-grid{position:absolute;inset:0;opacity:.24;background:linear-gradient(transparent 49.8%,#63eaff30 50%,transparent 50.3%),linear-gradient(90deg,transparent 49.8%,#63eaff30 50%,transparent 50.3%);background-size:39px 39px;mask-image:radial-gradient(ellipse,#000,transparent 72%)}
+.star{position:absolute;width:2px;height:2px;border-radius:50%;background:#caffff;box-shadow:0 0 8px #54edff;animation:glimmer 1.4s infinite alternate}
+.orbit-ring{position:absolute;width:244px;height:244px;border:1px solid #64eaff75;border-radius:50%;transform:rotateX(67deg) rotateZ(-20deg);box-shadow:0 0 18px #25caff22,inset 0 0 12px #25caff18}
+.orbit-ring.r2{width:286px;height:286px;border-color:#ec79ff74;transform:rotateY(70deg) rotateZ(22deg);animation:orbit 12s linear infinite}
+.orbit-ring.r3{width:204px;height:204px;border-color:#8bfff59c;transform:rotateX(73deg) rotateY(25deg);animation:orbit 18s linear infinite reverse}
+@keyframes orbit{to{rotate:360deg}}
+.planet{width:144px;height:144px;border-radius:50%;position:relative;background:radial-gradient(circle at 34% 26%,#d9ffff 0,#44d8e9 5%,#167fbd 27%,#122d75 57%,#090d31 79%);box-shadow:inset -23px -17px 32px #02051b,0 0 23px #38dfff,0 0 75px #1f7cf766;animation:float 4s ease-in-out infinite}
+.planet:before{content:"";position:absolute;inset:16px 0;background:linear-gradient(168deg,transparent 27%,#adfff98c 29%,transparent 32%,transparent 55%,#e262ff65 58%,transparent 61%);border-radius:50%;filter:blur(3px)}
+.planet:after{content:"";position:absolute;inset:-10px;border:1px solid #67eaff66;border-radius:50%;transform:rotateX(70deg);box-shadow:0 0 13px #65eaff44}
+.planet-mark{position:absolute;z-index:1;left:50%;top:50%;transform:translate(-50%,-50%);font:800 21px ui-monospace,monospace;letter-spacing:-.14em;color:#d8ffff;text-shadow:0 0 13px #50eeff}
+.preset-orbit{position:absolute;inset:0;display:block}
+.preset{position:absolute;width:53px;height:53px;border:1px solid #6beaff68;border-radius:50%;background:#081528c9;backdrop-filter:blur(8px);display:grid;place-items:center;color:#c0f7ff;font-size:8px;font-weight:700;cursor:pointer;box-shadow:0 0 17px #12baff18;transition:.2s}
+.preset:hover,.preset.active{background:#5feaff;color:#061118;box-shadow:0 0 21px #5feaffad;transform:scale(1.1)}
+.preset:nth-child(1){left:10px;top:112px}.preset:nth-child(2){right:8px;top:109px}.preset:nth-child(3){left:28px;bottom:27px}.preset:nth-child(4){right:26px;bottom:25px}
+.arc-controls{height:82px;position:relative;margin:6px auto 0;width:258px}
+.arc-track{position:absolute;inset:0 0 auto;height:150px;border:2px solid transparent;border-top-color:#53dfffd1;border-radius:50%;clip-path:inset(0 0 50%);filter:drop-shadow(0 0 7px #16cfff)}
+.arc-track:after{content:"";position:absolute;width:181px;height:100px;border:1px solid #c075ffad;border-bottom-color:transparent;border-radius:50%;left:37px;top:8px}
+.arc-knob{position:absolute;top:2px;left:50%;width:16px;height:16px;border:2px solid #c8fcff;border-radius:50%;background:#1eeaff;box-shadow:0 0 13px #25eaff;transform:translateX(-50%);cursor:ew-resize;touch-action:none}
+.arc-labels{display:flex;justify-content:space-between;position:absolute;top:49px;width:100%;font:7px ui-monospace,monospace;letter-spacing:.12em;color:#82d8ea}
+.reactor .screen-button{border-color:#58dfffa3;color:#b5f8ff;background:#38dfff0c}
+
+/* 04 — levitating translucent vinyl and laser stylus */
+.vinyl{--accent:#fa72f2;background:radial-gradient(ellipse at 50% 43%,#35183b 0,#17101f 48%,#100d17 100%)}
+.vinyl .station-title{color:#ffe0ff}
+.turntable{height:400px;margin:25px -3px 0;position:relative;perspective:600px}
+.table-top{position:absolute;left:8px;right:8px;bottom:36px;height:118px;border-radius:16px;background:linear-gradient(160deg,#3b3143,#111119 52%,#302235);border:1px solid #e9adff3d;box-shadow:inset 0 2px #ffffff24,0 20px 30px #0009;transform:rotateX(10deg)}
+.table-top:after{content:"";position:absolute;inset:10px;border-radius:10px;border:1px solid #f1bfff16;background:linear-gradient(130deg,#ffffff09,transparent 45%,#da73f90b)}
+.levitation{position:absolute;left:10%;right:10%;height:2px;bottom:163px;background:linear-gradient(90deg,transparent,#e77dff,#fff,#e77dff,transparent);filter:blur(4px);box-shadow:0 0 16px #d947ff,0 0 35px #b524ff;animation:glimmer 1.2s infinite alternate}
+.record{position:absolute;width:282px;height:282px;left:50%;top:25px;transform:translateX(-50%);border-radius:50%;border:1px solid #f6a1ff8a;background:repeating-radial-gradient(circle,#0b0b13 0 5px,#3e2945 5.5px 6px,#151320 6.5px 10px);box-shadow:0 0 23px #d956ff52,0 21px 19px #020107aa,inset 0 0 24px #e764ff20}
+.record:before{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 10deg,transparent,#ff8df822,transparent 80deg,#7ce8ff22,transparent 200deg,#ff8df822,transparent)}
+.record.spinning{animation:slowSpin 5s linear infinite}
+.record-label{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:81px;height:81px;border-radius:50%;display:grid;place-items:center;background:radial-gradient(circle at 34% 27%,#ffb7fa,#bc46d2 45%,#48175c);box-shadow:0 0 18px #f075ff8a;border:2px solid #ffd1ff;color:#fff;font-size:12px;font-weight:800;letter-spacing:-.1em}
+.record-hole{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:8px;height:8px;border-radius:50%;background:#120c17;border:1px solid #fff}
+.tonearm{position:absolute;z-index:3;right:28px;top:44px;width:114px;height:12px;transform:rotate(34deg);transform-origin:97% 50%;transition:transform .6s cubic-bezier(.2,.8,.2,1)}
+.tonearm:before{content:"";position:absolute;right:2px;top:-3px;width:16px;height:16px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,#a4a4b5 45%,#343442);box-shadow:0 0 8px #fff4}
+.tonearm:after{content:"";position:absolute;left:0;right:13px;top:5px;height:3px;border-radius:4px;background:linear-gradient(#eee,#676779);box-shadow:0 1px 5px #fff8}
+.tonearm .laser{position:absolute;left:-3px;top:8px;width:2px;height:97px;background:linear-gradient(#ff63fc,#fa61ff00);box-shadow:0 0 8px #ff42fc;transform:rotate(-28deg);transform-origin:top}
+.phone[data-playing="false"] .tonearm{transform:rotate(7deg)}
+.platter{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);width:302px;height:302px;border-radius:50%;border:1px solid #e48dff2d;box-shadow:0 0 26px #e86aff18}
+.vinyl-panel{position:absolute;left:23px;right:23px;bottom:44px;display:flex;align-items:center;gap:13px}
+.vinyl-play{flex:0 0 53px;height:53px;border:1px solid #ffb6fa;border-radius:50%;background:linear-gradient(135deg,#fc8dfa,#b744ce);color:#200e27;display:grid;place-items:center;font-size:18px;cursor:pointer;box-shadow:0 0 23px #dc62ff70}
+.volume-slider{width:100%;accent-color:#e778f5;height:3px;cursor:pointer}
+.volume-column{flex:1}
+.slider-label{display:flex;justify-content:space-between;margin-top:9px;color:#c59bcc;font:7px ui-monospace,monospace;letter-spacing:.1em}
+
+/* 05 — liquid glass and station-tinted aurora */
+.glass{--accent:#9eefff;background:#07101b;transition:background .7s}
+.glass:after{content:"";position:absolute;inset:-25%;z-index:-1;background:radial-gradient(ellipse at 25% 35%,#50e7c959,transparent 34%),radial-gradient(ellipse at 80% 26%,#7a74ff6b,transparent 36%),radial-gradient(ellipse at 55% 72%,#fc68d949,transparent 38%);filter:blur(40px);animation:aurora 12s ease-in-out infinite alternate;transition:filter .6s}
+@keyframes aurora{to{transform:translate3d(-5%,3%,0) rotate(9deg) scale(1.12);filter:blur(50px) hue-rotate(70deg)}}
+.glass .app{padding:59px 20px 23px}
+.glass .app-top{margin-bottom:20px}
+.glass .glass-hero{position:relative;height:351px;border-radius:27px;padding:24px 19px;background:linear-gradient(145deg,#ffffff28,#ffffff08 48%,#ffffff12);border:1px solid #ffffff48;box-shadow:inset 1px 1px #ffffff4f,inset -1px -1px #ffffff16,0 20px 50px #0004;backdrop-filter:blur(24px) saturate(1.5);overflow:hidden}
+.glass-hero:before{content:"";position:absolute;inset:-1px;border-radius:inherit;background:linear-gradient(130deg,#fff6,transparent 22%,transparent 70%,#e9ddff33);pointer-events:none}
+.glass-hero:after{content:"";position:absolute;left:20px;right:20px;top:123px;height:120px;background:radial-gradient(ellipse,#ffffff21,transparent 70%);filter:blur(8px);pointer-events:none}
+.glass-meta{position:relative;z-index:1;display:flex;justify-content:space-between;align-items:center}
+.glass-meta .live{color:#ddffe4}
+.glass-freq{font:9px ui-monospace,monospace;color:#d3d5eb;letter-spacing:.15em}
+.aurora-orb{position:absolute;width:218px;height:218px;top:69px;left:50%;transform:translateX(-50%);border-radius:50%;background:radial-gradient(circle at 35% 31%,#ffffff37,transparent 58%),conic-gradient(from 40deg,#76f3cb51,#a5a2ff77,#ff97da5c,#69f6e54d,#76f3cb51);filter:blur(1px);opacity:.83;box-shadow:inset 8px 7px 24px #ffffff28,0 0 55px #a1a1ff30;animation:slowSpin 30s linear infinite}
+.glass-title{position:absolute;z-index:2;left:20px;right:20px;bottom:25px}
+.glass-title .station-title{font-size:34px;margin:0 0 5px;letter-spacing:-.075em;text-shadow:0 3px 18px #0008}
+.glass-title .station-sub{color:#e0e0ec}
+.glass-wave{position:absolute;z-index:1;left:14px;right:14px;bottom:105px;height:28px;display:flex;align-items:center;justify-content:center;gap:3px;opacity:.65}
+.glass-wave span{width:2px;background:#ffffffbc;border-radius:2px;height:7px;animation:equalize .7s ease-in-out infinite alternate}
+.glass-wave span:nth-child(2n){animation-delay:-.25s}.glass-wave span:nth-child(3n){animation-delay:-.5s}
+.glass-stations{display:flex;gap:9px;margin-top:16px;overflow-x:auto;padding:2px 1px 7px;scrollbar-width:none}
+.glass-stations::-webkit-scrollbar{display:none}
+.glass-station{flex:0 0 auto;border-radius:17px;min-width:108px;padding:12px;background:linear-gradient(140deg,#ffffff22,#ffffff08);border:1px solid #ffffff33;backdrop-filter:blur(15px);cursor:pointer;transition:.2s}
+.glass-station:hover,.glass-station.active{background:linear-gradient(140deg,#ffffff40,#ffffff19);border-color:#ffffff8a;transform:translateY(-2px)}
+.glass-station strong{font-size:12px;display:block;letter-spacing:-.02em}
+.glass-station small{font-size:8px;color:#c3c4d2;display:block;margin-top:4px}
+.glass-controls{display:flex;align-items:center;gap:12px;margin-top:18px}
+.glass-play{width:55px;height:55px;flex:0 0 55px;border-radius:50%;border:1px solid #ffffff90;background:linear-gradient(145deg,#ffffff4c,#ffffff15);backdrop-filter:blur(14px);box-shadow:inset 0 1px #ffffff7a,0 10px 22px #0004;display:grid;place-items:center;cursor:pointer;font-size:17px}
+.glass-track{flex:1}
+.glass-track input{width:100%;accent-color:#e9ecff;height:3px}
+.glass-track-label{display:flex;justify-content:space-between;color:#d1d1df;font:8px ui-monospace,monospace;margin-top:5px}
+.glass .screen-button{margin-top:auto;background:#ffffff13;border-color:#ffffff4c;backdrop-filter:blur(18px)}
+
+.saver{position:fixed;z-index:1000;inset:0;display:none;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,#111632,#03050b 70%);overflow:hidden}
+.saver.open{display:flex}
+.saver-stars{position:absolute;inset:0;background-image:radial-gradient(1px 1px at 10% 20%,#fff 60%,transparent),radial-gradient(1px 1px at 30% 70%,#8cefff 60%,transparent),radial-gradient(2px 2px at 79% 16%,#fff 60%,transparent),radial-gradient(1px 1px at 64% 57%,#fff 60%,transparent),radial-gradient(1px 1px at 90% 82%,#c6a9ff 60%,transparent),radial-gradient(1px 1px at 18% 88%,#fff 60%,transparent);background-size:330px 270px;opacity:.65;animation:drift 35s linear infinite}
+@keyframes drift{to{background-position:330px 270px}}
+.flip-stage{position:relative;perspective:1000px;width:min(78vw,440px);height:min(68vh,440px);display:grid;place-items:center}
+.flip-card{position:absolute;inset:0;transform-style:preserve-3d;animation:flip3d 18s cubic-bezier(.45,.05,.55,.95) infinite}
+@keyframes flip3d{0%,100%{transform:rotateY(0) rotateX(-8deg)}50%{transform:rotateY(180deg) rotateX(8deg)}}
+.saver-face{position:absolute;inset:0;display:grid;place-items:center;backface-visibility:hidden;border-radius:50%;border:1px solid #a6e7ff65;background:radial-gradient(circle at 35% 30%,#9eefff1c,#34308a13 34%,#060914 70%);box-shadow:0 0 65px #5a60ff24,inset 0 0 90px #417eff12}
+.saver-face.back{transform:rotateY(180deg);border-color:#ff92e966;box-shadow:0 0 65px #ff55e524,inset 0 0 90px #ff47cb12}
+.saver-logo{font-size:clamp(45px,9vw,92px);font-weight:780;letter-spacing:-.12em;color:#ecfbff;text-shadow:0 0 28px #6de8ffad}
+.saver-orbit{position:absolute;width:76%;height:76%;border:1px solid #65eaff9c;border-radius:50%;transform:rotateX(72deg);box-shadow:0 0 22px #3deeff55}
+.saver-orbit.o2{width:93%;height:93%;border-color:#e58cff88;transform:rotateY(72deg) rotateZ(22deg)}
+.saver-copy{position:absolute;bottom:11%;text-align:center;z-index:2}
+.saver-copy strong{display:block;font-size:12px;letter-spacing:.3em;font-weight:500}
+.saver-copy small{display:block;margin-top:10px;color:#a6a8c3;font:9px ui-monospace,monospace;letter-spacing:.18em}
+.saver-close{position:absolute;right:30px;top:28px;border:1px solid #ffffff38;background:#ffffff12;border-radius:30px;padding:11px 15px;cursor:pointer;font-size:11px}
+.saver-timer{position:absolute;left:30px;top:33px;font:10px ui-monospace,monospace;color:#b9bed4;letter-spacing:.12em}
+.saver-hint{position:absolute;bottom:28px;color:#8d90a6;font:9px ui-monospace,monospace;letter-spacing:.1em;text-align:center}
+.footer{margin:0 44px 40px;border-top:1px solid #ffffff12;padding-top:15px;display:flex;justify-content:space-between;color:#707386;font:9px ui-monospace,monospace;letter-spacing:.08em}
+@media(max-width:700px){.masthead{padding:27px 22px 15px;align-items:flex-start}.header-right{display:none}.concept-grid{padding:12px 22px 40px;gap:25px}.footer{margin-left:22px;margin-right:22px}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div>
+    <div class="eyebrow">SEEALL · Radio design exploration</div>
+    <h1>Пять частот.<br>Пять миров.</h1>
+    <p class="subtitle">Интернет-радио будущего — от тёплого аналогового киберпанка до жидкого стекла.</p>
+  </div>
+  <div class="header-right"><span class="refresh-chip"><i class="refresh-dot"></i>120 HZ · GALAXY S24</span><span class="spec-chip">390 × 844</span></div>
+</header>
+<main class="concept-grid">
+  <section class="concept" aria-label="Концепт 1: Nixie & Analog Tuner">
+    <div class="concept-heading"><div class="concept-no">№1</div><div class="concept-label"><div class="concept-kicker">1978 → 2077 · NIXIE & ANALOG</div><div class="concept-name">Тёплый ламповый киберпанк</div></div></div>
+    <article class="phone retro" data-player data-playing="true">
+      <div class="status"><span>9:41</span><span class="status-icons">●●●  ▰</span></div>
+      <div class="app">
+        <div class="app-top"><span class="brand">S E E A L L</span><span class="live">ON AIR</span><span class="top-icon">⌁</span></div>
+        <div class="station-title" data-station-name>Hit FM</div><div class="station-sub">Киев · эфирная волна</div>
+        <div class="radio-case">
+          <div class="case-brand">SEEALL · MODEL 2077</div>
+          <div class="nixie-row"><span class="nixie" data-digit="0">1</span><span class="nixie" data-digit="1">0</span><span class="nixie" data-digit="2">1</span><span class="nixie-sep">.</span><span class="nixie" data-digit="3">5</span></div>
+          <div class="nixie-caption">MHz · TUBE FREQUENCY</div>
+          <div class="vu"><div class="vu-needle"></div><div class="vu-label">SIGNAL / VU</div></div>
+          <div class="glass-scale"><i class="scale-needle"></i></div>
+          <div class="retro-dials">
+            <div class="dial-wrap"><div class="dial small" data-knob></div><div class="dial-caption">VOLUME</div></div>
+            <div class="dial-wrap"><div class="dial big" data-knob></div><div class="dial-caption">TUNING · DRAG</div></div>
+            <div class="dial-wrap"><div class="dial small" data-knob></div><div class="dial-caption">TONE</div></div>
+          </div>
+          <div class="wood-inlay"></div>
+        </div>
+        <div class="visualizer" aria-hidden="true"><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i></div>
+        <div class="station-strip" data-station-strip>
+          <button class="station-chip active" data-station="Hit FM">HIT FM</button><button class="station-chip" data-station="ROKS">ROKS</button><button class="station-chip" data-station="Kiss FM">KISS FM</button><button class="station-chip" data-station="Relax FM">RELAX</button>
+        </div>
+        <div class="retro-transport"><button class="retro-play playback" data-play aria-label="Play/Pause">Ⅱ</button><span>ANALOG OUTPUT · STEREO</span></div>
+        <button class="screen-button" data-saver><span class="screen-icon">◈</span>3D-скринсейвер <span class="micro">5:00</span></button>
+      </div>
+    </article>
+  </section>
+
+  <section class="concept" aria-label="Концепт 2: Cyber-Deck Walkman 2080">
+    <div class="concept-heading"><div class="concept-no">№2</div><div class="concept-label"><div class="concept-kicker">CYBER-DECK · WALKMAN 2080</div><div class="concept-name">Кассетная дека будущего</div></div></div>
+    <article class="phone walkman" data-player data-playing="true">
+      <div class="status"><span>9:41</span><span class="status-icons">●●●  ▰</span></div>
+      <div class="app">
+        <div class="app-top"><span class="brand">S E E A L L</span><span class="live">LIVE TAPE</span><span class="top-icon">⌁</span></div>
+        <div class="station-title" data-station-name>Hit FM</div><div class="station-sub">Сейчас в эфире · tape 01 / C-90</div>
+        <div class="deck">
+          <div class="deck-top"><span>SEEALL · WALKMAN 2080</span><i class="deck-screw"></i></div>
+          <div class="tape">
+            <div class="tape-label"><span>NOW RECORDING</span><span class="tape-station" data-tape-station>HIT FM</span></div>
+            <div class="reel left spinning"></div><div class="reel right spinning"></div><div class="tape-path"></div>
+            <div class="tape-bottom"><span>CHROME · TYPE IV</span><span>90 MIN · SIDE A</span></div>
+          </div>
+          <div class="deck-stats"><span>◉ AUTO REVERSE</span><span>▬ 01:38:24</span></div>
+          <div class="visualizer" aria-hidden="true" style="margin-top:15px"><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i></div>
+        </div>
+        <div class="transport"><button class="tape-key" aria-label="Предыдущая станция" data-step="-1">◂◂</button><button class="tape-key" aria-label="Перемотка назад">◂</button><button class="tape-key main playback" data-play>Ⅱ</button><button class="tape-key" aria-label="Перемотка вперёд">▸</button><button class="tape-key" aria-label="Следующая станция" data-step="1">▸▸</button></div>
+        <div class="station-strip" data-station-strip style="margin-top:17px">
+          <button class="station-chip active" data-station="Hit FM">HIT FM</button><button class="station-chip" data-station="ROKS">ROKS</button><button class="station-chip" data-station="Kiss FM">KISS FM</button><button class="station-chip" data-station="Relax FM">RELAX</button>
+        </div>
+        <button class="screen-button" data-saver><span class="screen-icon">◈</span>3D-скринсейвер <span class="micro">5:00</span></button>
+      </div>
+    </article>
+  </section>
+
+  <section class="concept" aria-label="Концепт 3: Interstellar HUD">
+    <div class="concept-heading"><div class="concept-no">№3</div><div class="concept-label"><div class="concept-kicker">INTERSTELLAR · REACTOR HUD</div><div class="concept-name">Акустический реактор / 3D-гироскоп</div></div></div>
+    <article class="phone reactor" data-player data-playing="true">
+      <div class="status"><span>9:41</span><span class="status-icons">●●●  ▰</span></div>
+      <div class="app">
+        <div class="app-top"><span class="brand">S E E A L L</span><span class="live">DEEP SPACE</span><span class="top-icon">⌁</span></div>
+        <div class="station-title" data-station-name>Hit FM</div><div class="station-sub">INTERSTELLAR AUDIO REACTOR</div>
+        <div class="orbit-stage">
+          <div class="reactor-grid"></div><i class="star" style="top:16%;left:19%"></i><i class="star" style="top:29%;right:13%;animation-delay:-.7s"></i><i class="star" style="bottom:16%;left:35%;animation-delay:-.4s"></i>
+          <div class="orbit-ring"></div><div class="orbit-ring r2"></div><div class="orbit-ring r3"></div>
+          <div class="planet"><span class="planet-mark">S/A</span></div>
+          <div class="preset-orbit" data-station-strip>
+            <button class="preset active" data-station="Hit FM">HIT<br>FM</button><button class="preset" data-station="ROKS">ROKS</button><button class="preset" data-station="Kiss FM">KISS<br>FM</button><button class="preset" data-station="Relax FM">RELAX</button>
+          </div>
+        </div>
+        <div class="arc-controls"><div class="arc-track"></div><div class="arc-knob" data-knob></div><div class="arc-labels"><span>88.0 MHz</span><span>108.0 MHz</span></div></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin:9px 6px 0"><span class="micro">FREQUENCY</span><span class="micro" data-frequency>101.5 MHz</span><button class="top-icon playback" data-play aria-label="Play/Pause">Ⅱ</button></div>
+        <div class="visualizer" aria-hidden="true" style="margin-top:10px"><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i><i class="visualizer-bar"></i></div>
+        <button class="screen-button" data-saver><span class="screen-icon">◈</span>3D-скринсейвер <span class="micro">5:00</span></button>
+      </div>
+    </article>
+  </section>
+
+  <section class="concept" aria-label="Концепт 4: Magnetic Levitation Turntable">
+    <div class="concept-heading"><div class="concept-no">№4</div><div class="concept-label"><div class="concept-kicker">MAGNETIC LEVITATION · LP</div><div class="concept-name">Виниловый левитатор</div></div></div>
+    <article class="phone vinyl" data-player data-playing="true">
+      <div class="status"><span>9:41</span><span class="status-icons">●●●  ▰</span></div>
+      <div class="app">
+        <div class="app-top"><span class="brand">S E E A L L</span><span class="live">NOW SPINNING</span><span class="top-icon">⌁</span></div>
+        <div class="station-title" data-station-name>Hit FM</div><div class="station-sub">THE AIRWAVES, PRESSED IN VINYL</div>
+        <div class="turntable">
+          <div class="platter"></div><div class="record spinning"><div class="record-label">S/A<div class="record-hole"></div></div></div>
+          <div class="levitation"></div><div class="tonearm"><i class="laser"></i></div>
+          <div class="table-top"></div>
+        </div>
+        <div class="vinyl-panel">
+          <button class="vinyl-play playback" data-play aria-label="Play/Pause">Ⅱ</button>
+          <div class="volume-column"><input class="volume-slider" type="range" min="0" max="100" value="68" aria-label="Громкость"><div class="slider-label"><span>VOLUME</span><span>68%</span></div></div>
+        </div>
+        <div class="station-strip" data-station-strip style="margin-top:20px">
+          <button class="station-chip active" data-station="Hit FM">HIT FM</button><button class="station-chip" data-station="ROKS">ROKS</button><button class="station-chip" data-station="Kiss FM">KISS FM</button><button class="station-chip" data-station="Relax FM">RELAX</button>
+        </div>
+        <button class="screen-button" data-saver><span class="screen-icon">◈</span>3D-скринсейвер <span class="micro">5:00</span></button>
+      </div>
+    </article>
+  </section>
+
+  <section class="concept" aria-label="Концепт 5: Liquid Glass & Aurora">
+    <div class="concept-heading"><div class="concept-no">№5</div><div class="concept-label"><div class="concept-kicker">LIQUID GLASS · AURORA OS</div><div class="concept-name">Аврора в жидком стекле</div></div></div>
+    <article class="phone glass" data-player data-playing="true">
+      <div class="status"><span>9:41</span><span class="status-icons">●●●  ▰</span></div>
+      <div class="app">
+        <div class="app-top"><span class="brand">SEEALL</span><span class="live">ON AIR</span><span class="top-icon">···</span></div>
+        <div class="glass-hero">
+          <div class="glass-meta"><span class="live">LIVE RADIO</span><span class="glass-freq" data-frequency>101.5 MHz</span></div>
+          <div class="aurora-orb"></div>
+          <div class="glass-wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+          <div class="glass-title"><div class="station-title" data-station-name>Hit FM</div><div class="station-sub">Киев · Украина</div></div>
+        </div>
+        <div class="glass-stations" data-station-strip>
+          <button class="glass-station active" data-station="Hit FM"><strong>Hit FM</strong><small>101.5 · TOP HITS</small></button><button class="glass-station" data-station="ROKS"><strong>ROKS</strong><small>103.6 · ROCK</small></button><button class="glass-station" data-station="Kiss FM"><strong>Kiss FM</strong><small>106.5 · DANCE</small></button><button class="glass-station" data-station="Relax FM"><strong>Relax FM</strong><small>101.5 · CHILL</small></button>
+        </div>
+        <div class="glass-controls">
+          <button class="glass-play playback" data-play aria-label="Play/Pause">Ⅱ</button>
+          <div class="glass-track"><input type="range" min="0" max="100" value="54" aria-label="Громкость"><div class="glass-track-label"><span>VOLUME</span><span>54%</span></div></div>
+        </div>
+        <button class="screen-button" data-saver><span class="screen-icon">◈</span>3D-скринсейвер <span class="micro">5:00</span></button>
+      </div>
+    </article>
+  </section>
+</main>
+<footer class="footer"><span>SEEALL RADIO · CONCEPT STUDIES / 2077</span><span>DESIGNED FOR GALAXY S24 · 120HZ</span></footer>
+
+<div class="saver" id="saver" role="dialog" aria-modal="true" aria-label="3D-скринсейвер">
+  <div class="saver-stars"></div>
+  <div class="saver-timer" id="saverTimer">05:00</div>
+  <button class="saver-close" id="saverClose">Закрыть&nbsp; ×</button>
+  <div class="flip-stage"><div class="flip-card"><div class="saver-face"><div class="saver-orbit"></div><div class="saver-orbit o2"></div><div class="saver-logo">S/A</div></div><div class="saver-face back"><div class="saver-orbit"></div><div class="saver-orbit o2"></div><div class="saver-logo">SEEALL</div></div></div></div>
+  <div class="saver-copy"><strong>SEEALL · <span id="saverStation">HIT FM</span></strong><small>3D DEEP SPACE · ALWAYS IN ORBIT</small></div>
+  <div class="saver-hint">3D-ПЕРЕВОРОТ · НАЖМИТЕ В ЛЮБОМ МЕСТЕ, ЧТОБЫ ВЕРНУТЬСЯ</div>
+</div>
+<script>
+(() => {
+  const stations = [
+    {name:"Hit FM",frequency:"101.5",color:"#ffad5b"},
+    {name:"ROKS",frequency:"103.6",color:"#aaff67"},
+    {name:"Kiss FM",frequency:"106.5",color:"#fa72f2"},
+    {name:"Relax FM",frequency:"101.5",color:"#70d9ff"}
+  ];
+  const players = [...document.querySelectorAll("[data-player]")];
+  const setStation = (player, index) => {
+    const station = stations[(index + stations.length) % stations.length];
+    player.dataset.stationIndex = String((index + stations.length) % stations.length);
+    player.style.setProperty("--accent", station.color);
+    player.querySelectorAll("[data-station-name]").forEach(node => node.textContent = station.name);
+    player.querySelectorAll("[data-frequency]").forEach(node => node.textContent = station.frequency + " MHz");
+    player.querySelectorAll("[data-tape-station]").forEach(node => node.textContent = station.name.toUpperCase());
+    player.querySelectorAll("[data-station]").forEach(button => button.classList.toggle("active", button.dataset.station === station.name));
+    const nixies = player.querySelectorAll("[data-digit]");
+    if(nixies.length) {
+      const digits = station.frequency.replace(".", "");
+      nixies.forEach((node, i) => node.textContent = digits[i] || "0");
+      const scale = player.querySelector(".scale-needle");
+      if(scale) scale.style.left = Math.max(0, Math.min(100, (Number(station.frequency) - 88) / 20 * 100)) + "%";
+    }
+    if(player.classList.contains("glass")) player.style.background = "radial-gradient(ellipse at 50% 43%," + station.color + "30,#07101b 69%)";
+  };
+  players.forEach(player => {
+    player.dataset.stationIndex = "0";
+    player.querySelectorAll("[data-station]").forEach(button => button.addEventListener("click", () => {
+      setStation(player, stations.findIndex(item => item.name === button.dataset.station));
+    }));
+    player.querySelectorAll("[data-step]").forEach(button => button.addEventListener("click", () => {
+      setStation(player, Number(player.dataset.stationIndex) + Number(button.dataset.step));
+    }));
+    player.querySelectorAll("[data-play]").forEach(button => button.addEventListener("click", () => {
+      const playing = player.dataset.playing !== "true";
+      player.dataset.playing = String(playing);
+      player.querySelectorAll("[data-play]").forEach(control => control.textContent = playing ? "Ⅱ" : "▶");
+    }));
+    player.querySelectorAll("[data-knob]").forEach(knob => {
+      let startX = 0, rotation = 0, moved = false;
+      knob.addEventListener("pointerdown", event => {
+        startX = event.clientX; moved = false;
+        knob.setPointerCapture(event.pointerId);
+      });
+      knob.addEventListener("pointermove", event => {
+        if(!knob.hasPointerCapture(event.pointerId)) return;
+        const delta = event.clientX - startX;
+        if(Math.abs(delta) > 2) moved = true;
+        rotation = Math.max(-145, Math.min(145, rotation + delta * .9));
+        knob.style.transform = (knob.classList.contains("arc-knob") ? "translateX(-50%) " : "") + "rotate(" + rotation + "deg)";
+        startX = event.clientX;
+      });
+      knob.addEventListener("pointerup", () => {
+        if(moved) setStation(player, Number(player.dataset.stationIndex) + (rotation >= 0 ? 1 : -1));
+      });
+      knob.addEventListener("wheel", event => {
+        event.preventDefault();
+        setStation(player, Number(player.dataset.stationIndex) + (event.deltaY > 0 ? 1 : -1));
+      }, {passive:false});
+    });
+    player.querySelectorAll('input[type="range"]').forEach(range => {
+      range.addEventListener("input", () => {
+        const label = range.parentElement.querySelector(".slider-label span:last-child,.glass-track-label span:last-child");
+        if(label) label.textContent = range.value + "%";
+      });
+    });
+  });
+
+  const saver = document.getElementById("saver");
+  const timer = document.getElementById("saverTimer");
+  let saverInterval = null, saverEnd = 0;
+  const closeSaver = () => {
+    saver.classList.remove("open");
+    document.removeEventListener("keydown", onEscape);
+    if(saverInterval) clearInterval(saverInterval);
+    saverInterval = null;
+    if(document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+  };
+  const onEscape = event => { if(event.key === "Escape") closeSaver(); };
+  document.querySelectorAll("[data-saver]").forEach(button => button.addEventListener("click", async () => {
+    const player = button.closest("[data-player]");
+    const station = stations[Number(player.dataset.stationIndex)];
+    document.getElementById("saverStation").textContent = station.name.toUpperCase();
+    saver.classList.add("open");
+    saverEnd = Date.now() + 5 * 60 * 1000;
+    document.addEventListener("keydown", onEscape);
+    const updateTimer = () => {
+      const seconds = Math.max(0, Math.ceil((saverEnd - Date.now()) / 1000));
+      timer.textContent = String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
+      if(seconds === 0) closeSaver();
+    };
+    updateTimer();
+    if(saverInterval) clearInterval(saverInterval);
+    saverInterval = setInterval(updateTimer, 1000);
+    if(saver.requestFullscreen) {
+      try { await saver.requestFullscreen(); } catch (_) { /* Fullscreen can be denied for local files. */ }
+    }
+  }));
+  document.getElementById("saverClose").addEventListener("click", closeSaver);
+  saver.addEventListener("click", event => { if(event.target === saver || event.target.classList.contains("saver-hint")) closeSaver(); });
+})();
+</script>
+</body>
+</html>

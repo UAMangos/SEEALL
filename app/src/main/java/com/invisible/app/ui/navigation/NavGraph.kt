@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.invisible.app.ui.screens.BluetoothScreen
 import com.invisible.app.ui.screens.CellularScreen
 import com.invisible.app.ui.screens.CompassScreen
@@ -56,7 +57,7 @@ fun AppNavGraph() {
         composable("cellular") { CellularScreen(onBack = { navController.popBackStack() }) }
         composable("weather") { WeatherScreen(onBack = { navController.popBackStack() }) }
         composable("compass") { CompassScreen(onBack = { navController.popBackStack() }) }
-        composable("iradio") { IRadioScreen(onBack = { navController.popBackStack() }) }
+        composable("iradio") { IRadioScreen(onBackPress = { navController.popBackStack() }, lifecycleOwner = LocalLifecycleOwner.current) }
         composable("settings") { SettingsScreen(onBack = { navController.popBackStack() }) }
         composable("mail") {
             MailScreen(
