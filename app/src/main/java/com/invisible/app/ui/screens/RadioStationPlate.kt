@@ -1,0 +1,347 @@
+package com.invisible.app.ui.screens
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+
+// Общая палитра экрана радио
+internal val RadioInk = Color(0xFFEAF6FF)
+internal val RadioDim = Color(0x99EAF6FF)
+internal val RadioCyan = Color(0xFF39F0FF)
+internal val RadioPink = Color(0xFFFF4FD8)
+internal val RadioGlass = Color(0xB3081020)
+internal val RadioGlassEdge = Color(0x3339F0FF)
+
+/** Флаг-эмодзи по двухбуквенному коду страны; пустая строка, если код не подходит. */
+fun radioFlag(code: String): String {
+    if (code.length != 2) return ""
+    val a = code[0].uppercaseChar()
+    val b = code[1].uppercaseChar()
+    if (a !in 'A'..'Z' || b !in 'A'..'Z') return ""
+    return String(Character.toChars(0x1F1E6 + (a - 'A'))) + String(Character.toChars(0x1F1E6 + (b - 'A')))
+}
+
+/**
+ * Плашка станций "была | сейчас | будет". Свайп вправо - предыдущая станция, влево - следующая.
+ * [hint] показывается вместо подписи центральной станции (например, когда избранное пусто).
+ */
+@Composable
+fun RadioStationPlate(
+    prev: RadioStation?,
+    current: RadioStation?,
+    next: RadioStation?,
+    hint: String?,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    val drag = remember { Animatable(0f) }
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    val prevCb by rememberUpdatedState(onPrev)
+    val nextCb by rememberUpdatedState(onNext)
+    val shape = RoundedCornerShape(24.dp)
+
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(92.dp)
+            .clip(shape)
+            .background(RadioGlass)
+            .border(1.dp, RadioGlassEdge, shape)
+            .onSizeChanged { widthPx = it.width.toFloat() }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { scope.launch { drag.stop() } },
+                    onDragEnd = { scope.launch { settlePlate(drag, widthPx, prevCb, nextCb) } },
+                    onDragCancel = { scope.launch { drag.animateTo(0f) } },
+                    onHorizontalDrag = { change, dx ->
+                        change.consume()
+                        scope.launch { drag.snapTo(drag.value + dx) }
+                    }
+                )
+            }
+    ) {
+        Row(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { translationX = drag.value },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PlateSlot("была", prev, 0.42f, Modifier.weight(1f), null)
+            PlateSlot("сейчас", current, 1f, Modifier.weight(1.7f), hint)
+            PlateSlot("будет", next, 0.42f, Modifier.weight(1f), null)
+        }
+    }
+}
+
+private suspend fun settlePlate(
+    drag: Animatable<Float, AnimationVector1D>,
+    w: Float,
+    onPrev: () -> Unit,
+    onNext: () -> Unit
+) {
+    val v = drag.value
+    val slot = w / 3f
+    when {
+        v > w * 0.16f -> {
+            drag.animateTo(slot, tween(130))
+            onPrev()
+            drag.snapTo(0f)
+        }
+        v < -w * 0.16f -> {
+            drag.animateTo(-slot, tween(130))
+            onNext()
+            drag.snapTo(0f)
+        }
+        else -> drag.animateTo(0f, spring(stiffness = 500f))
+    }
+}
+
+@Composable
+private fun PlateSlot(label: String, st: RadioStation?, alpha: Float, modifier: Modifier, hint: String?) {
+    val big = alpha >= 1f
+    Column(
+        modifier.padding(horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            letterSpacing = 1.5.sp,
+            color = RadioCyan.copy(alpha = 0.75f * alpha)
+        )
+        Spacer(Modifier.height(2.dp))
+        if (st != null) {
+            val title = (radioFlag(st.countryCode) + " " + st.name).trim()
+            Text(
+                text = title,
+                color = RadioInk.copy(alpha = alpha),
+                fontSize = if (big) 17.sp else 12.sp,
+                lineHeight = if (big) 20.sp else 14.sp,
+                fontWeight = if (big) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            if (big) {
+                val sub = hint ?: st.locationText.ifBlank { st.bitrateText }
+                Text(
+                    text = sub,
+                    color = RadioDim,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            Text(
+                text = hint ?: "—",
+                color = RadioDim.copy(alpha = if (big) 0.6f else 0.3f),
+                fontSize = if (big) 14.sp else 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+/** Кнопки ⏮ / ▶❚❚ / ⏭: значки рисуются на Canvas, при подключении вокруг центральной бежит кольцо. */
+@Composable
+fun RadioTransportButtons(
+    isActive: Boolean,
+    isBuffering: Boolean,
+    onPrev: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(30.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TransportButton(56.dp, KIND_PREV, false, false, "Предыдущая станция", onPrev)
+        TransportButton(
+            78.dp, KIND_TOGGLE, isActive, isBuffering,
+            if (isActive) "Пауза" else "Слушать", onToggle
+        )
+        TransportButton(56.dp, KIND_NEXT, false, false, "Следующая станция", onNext)
+    }
+}
+
+private const val KIND_PREV = 0
+private const val KIND_TOGGLE = 1
+private const val KIND_NEXT = 2
+
+@Composable
+private fun TransportButton(
+    size: Dp,
+    kind: Int,
+    active: Boolean,
+    buffering: Boolean,
+    desc: String,
+    onClick: () -> Unit
+) {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val sc by animateFloatAsState(if (pressed) 0.92f else 1f, label = "radioBtnPress")
+    val edge = if (kind == KIND_TOGGLE) RadioCyan.copy(alpha = 0.55f) else RadioGlassEdge
+
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = sc
+                scaleY = sc
+            }
+            .clip(CircleShape)
+            .background(RadioGlass)
+            .border(1.5.dp, edge, CircleShape)
+            .semantics { contentDescription = desc }
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val cx = w / 2f
+                val cy = h / 2f
+                val s = minOf(w, h) * 0.17f
+                val tri = Path()
+                when (kind) {
+                    KIND_PREV -> {
+                        tri.moveTo(cx + s * 0.9f, cy - s * 1.1f)
+                        tri.lineTo(cx + s * 0.9f, cy + s * 1.1f)
+                        tri.lineTo(cx - s * 0.6f, cy)
+                        tri.close()
+                    }
+                    KIND_NEXT -> {
+                        tri.moveTo(cx - s * 0.9f, cy - s * 1.1f)
+                        tri.lineTo(cx - s * 0.9f, cy + s * 1.1f)
+                        tri.lineTo(cx + s * 0.6f, cy)
+                        tri.close()
+                    }
+                    else -> {
+                        tri.moveTo(cx - s * 0.8f, cy - s * 1.35f)
+                        tri.lineTo(cx - s * 0.8f, cy + s * 1.35f)
+                        tri.lineTo(cx + s * 1.25f, cy)
+                        tri.close()
+                    }
+                }
+                val bar = Size(s * 0.5f, s * 2.2f)
+                onDrawBehind {
+                    when (kind) {
+                        KIND_PREV -> {
+                            drawPath(tri, RadioInk)
+                            drawRect(RadioInk, Offset(cx - s * 1.25f, cy - s * 1.1f), bar)
+                        }
+                        KIND_NEXT -> {
+                            drawPath(tri, RadioInk)
+                            drawRect(RadioInk, Offset(cx + s * 0.75f, cy - s * 1.1f), bar)
+                        }
+                        else -> {
+                            if (active) {
+                                val pb = Size(s * 0.7f, s * 2.6f)
+                                drawRect(RadioCyan, Offset(cx - s * 1.0f, cy - s * 1.3f), pb)
+                                drawRect(RadioCyan, Offset(cx + s * 0.3f, cy - s * 1.3f), pb)
+                            } else {
+                                drawPath(tri, RadioCyan)
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        if (kind == KIND_TOGGLE && buffering) BufferingRing()
+    }
+}
+
+/** Бегущая дуга вокруг центральной кнопки, пока идёт подключение или буферизация. */
+@Composable
+private fun BufferingRing() {
+    val t = rememberInfiniteTransition(label = "radioRing")
+    val rot = t.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
+        label = "radioRingRot"
+    )
+    Box(
+        Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                val inset = 5.dp.toPx()
+                val tl = Offset(inset, inset)
+                val sz = Size(this.size.width - inset * 2f, this.size.height - inset * 2f)
+                onDrawBehind {
+                    drawArc(
+                        color = RadioCyan,
+                        startAngle = rot.value,
+                        sweepAngle = 100f,
+                        useCenter = false,
+                        topLeft = tl,
+                        size = sz,
+                        style = stroke
+                    )
+                }
+            }
+    )
+}

@@ -627,6 +627,46 @@ class EarthGlobe {
         hasMarker = false
     }
 
+    /** Радиус шара на экране в последнем кадре (с учётом зума), px. 0 — глобус ещё не рисовался. */
+    val projectedRadius: Float get() = lastRad
+
+    /**
+     * Проекция точки Земли (единичный вектор ex, ey, ez: x = cos(lat) cos(lon), y = cos(lat) sin(lon), z = sin(lat))
+     * на экран по базису последнего кадра. Ничего не создаёт в куче.
+     * out[0], out[1] - экранные x и y; out[2] - глубина (больше 0: точка обращена к зрителю);
+     * out[3], out[4] - направление "наружу" от центра шара (в долях радиуса: x вправо, y вверх).
+     * Вызывать после [drawGlobe] в том же кадре; [out] длиной не меньше 5.
+     */
+    fun project(ex: Float, ey: Float, ez: Float, cx: Float, cy: Float, out: FloatArray) {
+        val vx = ex * basis[0] + ey * basis[1] + ez * basis[2]
+        val vy = ex * basis[3] + ey * basis[4] + ez * basis[5]
+        val vz = ex * basis[6] + ey * basis[7] + ez * basis[8]
+        out[0] = cx + vx * lastRad
+        out[1] = cy - vy * lastRad
+        out[2] = vz
+        out[3] = vx
+        out[4] = vy
+    }
+
+    /**
+     * Обратная проекция: точка экрана (sx, sy) -> широта и долгота (градусы) под ней.
+     * out[0] = широта, out[1] = долгота. false, если точка вне диска глобуса. Ничего не создаёт в куче.
+     */
+    fun unproject(sx: Float, sy: Float, cx: Float, cy: Float, out: DoubleArray): Boolean {
+        if (lastRad < 8f) return false
+        val vx = (sx - cx) / lastRad
+        val vy = (cy - sy) / lastRad
+        val r2 = vx * vx + vy * vy
+        if (r2 > 1f) return false
+        val vz = kotlin.math.sqrt(1f - r2)
+        val px = vx * basis[0] + vy * basis[3] + vz * basis[6]
+        val py = vx * basis[1] + vy * basis[4] + vz * basis[7]
+        val pz = vx * basis[2] + vy * basis[5] + vz * basis[8]
+        out[0] = Math.toDegrees(Math.asin(pz.toDouble().coerceIn(-1.0, 1.0)))
+        out[1] = Math.toDegrees(Math.atan2(py.toDouble(), px.toDouble()))
+        return true
+    }
+
     /** Маячок поиска: расходящиеся кольца, ядро и луч вверх. Рисовать после [drawGlobe]. */
     fun drawMarker(ds: DrawScope, cx: Float, cy: Float, rad: Float, alpha: Float, u: Float) {
         if (userZoom > 1.001f) {
