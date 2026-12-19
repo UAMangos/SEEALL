@@ -20,6 +20,8 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -77,8 +79,11 @@ import kotlin.math.sin
 
 private val RadioBg = Color(0xFF02040C)
 
-/** Режим экрана: HOME - глобус и плашка станций; FOCUS - глобус почти на весь экран с двумя антеннами и волной сигнала. */
-enum class RadioMode { HOME, FOCUS }
+/**
+ * Режим экрана: HOME - глобус и плашка станций; FOCUS - глобус почти на весь экран с двумя антеннами и волной сигнала;
+ * COUNTRY - приближенная страна с неоновыми вышками её топ-станций.
+ */
+enum class RadioMode { HOME, FOCUS, COUNTRY }
 
 /** Потолок ручного зума в FOCUS (спутниковые тайлы CompassEarth на таком зуме ещё не включаются). */
 private const val RADIO_FOCUS_MAX_ZOOM = 3.2f
@@ -105,7 +110,8 @@ private fun mergeStations(base: List<RadioStation>, add: List<RadioStation>): Li
  * "была | сейчас | будет" со свайпом и кнопки ⏮ ▶❚❚ ⏭; сверху поиск, переключатель "Эфир / Избранное" и ♥.
  * FOCUS (тап по глобусу): шапка и плашка уходят, глобус разворачивается, видны вышка станции и ваша приёмная антенна с дугой и
  * бегущим сигналом; глобус свободно вращается и масштабируется пальцем. Выход - только кнопка "Назад" или системный жест.
- * Состояние COUNTRY добавится на следующем этапе.
+ * COUNTRY (тап по стране в FOCUS): камера плавно уходит к стране, видны вышки до 12 станций с подписями, тап по вышке
+ * включает станцию. Через 10 секунд без касаний экран сам возвращается в FOCUS. Назад: COUNTRY -> FOCUS -> HOME -> выход.
  */
 @Composable
 fun IRadioScreen(
@@ -218,6 +224,12 @@ fun IRadioScreen(
     val earth = remember { EarthGlobe().also { it.manualEnabled = false } }
     val overlay = remember { RadioGlobeOverlay() }
     val signal = remember { RadioSignalLayer() }
+    val countryLayer = remember { RadioCountryLayer() }
+    val unp = remember { DoubleArray(2) }
+    val countryCache = remember { HashMap<String, List<RadioStation>>() }
+    var countryCode by remember { mutableStateOf<String?>(null) }
+    var countryNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var countryLoading by remember { mutableStateOf(false) }
     var userSpot by remember { mutableStateOf<RadioUserSpot?>(null) }
     LaunchedEffect(earth) { earth.loadTextures(context) }
     LaunchedEffect(earth) {
@@ -228,16 +240,21 @@ fun IRadioScreen(
         }
     }
     LaunchedEffect(activeList) { overlay.setStations(activeList) }
-    LaunchedEffect(current) { overlay.setActive(current) }
+    LaunchedEffect(current) {
+        overlay.setActive(current)
+        countryLayer.setActive(current.id)
+        countryLayer.touch()
+    }
 
     // FOCUS: ручное управление глобусом включено только внутри режима
     LaunchedEffect(mode) {
-        earth.manualEnabled = mode == RadioMode.FOCUS
-        overlay.setFocus(mode == RadioMode.FOCUS)
+        earth.manualEnabled = mode != RadioMode.HOME
+        overlay.setFocus(mode != RadioMode.HOME)
+        overlay.setCountry(mode == RadioMode.COUNTRY)
     }
 
     // место пользователя: GPS (если разрешение уже выдано) или центр страны из Locale; обновляется при каждом входе в FOCUS
-    LaunchedEffect(mode == RadioMode.FOCUS) {
+    LaunchedEffect(mode != RadioMode.HOME) {
         val spot = withContext(Dispatchers.IO) { resolveRadioUserSpot(context) }
         if (spot != null) userSpot = spot
     }
@@ -250,6 +267,84 @@ fun IRadioScreen(
         if (signal.hasMid) overlay.setFocusGoal(signal.midLat, signal.midLon) else overlay.clearFocusGoal()
     }
 
+    // COUNTRY: топ станций страны (до 12) с кэшем по коду страны
+    LaunchedEffect(countryCode) {
+        val code = countryCode
+        countryLayer.clearStations()
+        countryNames = emptyList()
+        if (code == null) {
+            countryLoading = false
+            return@LaunchedEffect
+        }
+        val cached = countryCache[code]
+        val list = if (cached != null) {
+            cached
+        } else {
+            countryLoading = true
+            val r = RadioBrowserApi.searchStations(countryCode = code, limit = RC_MAX)
+            if (r.isNotEmpty()) countryCache[code] = r
+            r
+        }
+        countryLoading = false
+        countryNames = countryLayer.setStations(list, current.id)
+    }
+
+    // FOCUS -> COUNTRY (или смена страны внутри COUNTRY): камера и зум плавно идут к стране
+    fun enterCountry(code: String) {
+        val c = RadioBrowserApi.centerOf(code) ?: return
+        overlay.adoptCamera(earth)
+        overlay.setCountryGoal(c.lat.toFloat(), c.lon.toFloat())
+        overlay.setCountry(true)
+        earth.setZoomGoal(rcZoomFor(RadioBrowserApi.radiusKmOf(code)).coerceAtMost(RADIO_FOCUS_MAX_ZOOM))
+        countryLayer.touch()
+        countryCode = code
+        mode = RadioMode.COUNTRY
+    }
+
+    // COUNTRY -> FOCUS: камера уходит на середину дуги, зум возвращается
+    fun leaveCountry() {
+        overlay.adoptCamera(earth)
+        overlay.setCountry(false)
+        earth.setZoomGoal(1f)
+        mode = RadioMode.FOCUS
+    }
+
+    // тап по вышке: станция сразу играет, дуга сигнала идёт к антенне пользователя (концы дуги обновляет LaunchedEffect(current, userSpot))
+    fun playTower(st: RadioStation) {
+        countryLayer.touch()
+        overlay.ping()
+        if (st.id == current.id && (player.isPlaying || player.isBuffering)) return
+        loaded = mergeStations(loaded, listOf(st))
+        listMode = RadioListMode.AIR
+        playStation(st)
+    }
+
+    // одиночный тап по глобусу в FOCUS и COUNTRY
+    fun onGlobeTap(p: Offset) {
+        if (mode == RadioMode.COUNTRY) {
+            val i = countryLayer.hitTower(p.x, p.y, u)
+            if (i >= 0) {
+                countryLayer.stationAt(i)?.let { playTower(it) }
+                return
+            }
+        }
+        var code: String? = overlay.nearestDotCode(earth, p.x, p.y, 22f * u)
+        if (code == null) {
+            if (!earth.unproject(p.x, p.y, overlay.geomX(), overlay.geomY(), unp)) return
+            val nc = RadioBrowserApi.nearestCountry(unp[0], unp[1]) ?: return
+            val far = RadioBrowserApi.distanceKm(unp[0], unp[1], nc.lat, nc.lon) - RadioBrowserApi.radiusKmOf(nc.code)
+            if (far > 1500.0) {
+                // открытый океан: страны рядом нет
+                overlay.ping()
+                return
+            }
+            code = nc.code
+        }
+        val picked: String = code ?: return
+        if (picked == countryCode && mode == RadioMode.COUNTRY) return
+        enterCountry(picked)
+    }
+
     // единый кадровый цикл: MusicPulse, аудио-реакция, камера; callback создаётся один раз
     val frame = remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
@@ -260,6 +355,8 @@ fun IRadioScreen(
             MusicPulse.tick()
             overlay.update(dt, player.isPlaying, MusicPulse.bass.floatValue, MusicPulse.beatSeq, MusicPulse.beatStrength)
             signal.update(dt, player.isPlaying, player.isBuffering, MusicPulse.bass.floatValue)
+            // 10 секунд без касаний и смены станции: COUNTRY плавно возвращается в FOCUS
+            if (countryLayer.update(dt, mode == RadioMode.COUNTRY)) leaveCountry()
             overlay.applyCamera(earth)
             frame.longValue = ns
         }
@@ -309,6 +406,11 @@ fun IRadioScreen(
         mode = RadioMode.HOME
     }
 
+    // COUNTRY -> FOCUS (дальше FOCUS -> HOME -> выход)
+    BackHandler(enabled = mode == RadioMode.COUNTRY) {
+        leaveCountry()
+    }
+
     val isFav = favorites.any { it.id == current.id }
     val stationLabel = remember(current) {
         (radioFlag(current.countryCode) + " " + current.state.ifBlank { current.name }).trim().take(26)
@@ -331,31 +433,47 @@ fun IRadioScreen(
                             }
                         }
                     } else {
-                        // FOCUS: вращение и зум пальцем, только если касание началось внутри круга глобуса; одиночный тап ничего не закрывает
+                        // FOCUS и COUNTRY: вращение и зум пальцем, только если касание началось внутри круга глобуса;
+                        // короткий одиночный тап без сдвига выбирает страну или вышку станции
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            countryLayer.touch()
                             if (!overlay.hitGlobe(down.position.x, down.position.y)) {
                                 // мимо шара: события не перехватываем, просто ждём отпускания
                                 do {
                                     val miss = awaitPointerEvent()
+                                    countryLayer.touch()
                                 } while (miss.changes.any { it.pressed })
                                 return@awaitEachGesture
                             }
                             earth.beginDrag()
                             down.consume()
+                            var moved = 0f
+                            var multi = false
+                            var lastMs = down.uptimeMillis
                             do {
                                 val ev = awaitPointerEvent()
+                                countryLayer.touch()
+                                if (ev.changes.size > 1) multi = true
                                 val zoom = ev.calculateZoom()
                                 val pan = ev.calculatePan()
                                 if (zoom != 1f) {
+                                    multi = true
                                     val z0 = earth.userZoom
                                     val target = (z0 * zoom).coerceAtMost(RADIO_FOCUS_MAX_ZOOM)
                                     earth.zoomBy(target / z0)
                                 }
-                                if (pan != Offset.Zero) earth.dragBy(pan.x, pan.y)
+                                if (pan != Offset.Zero) {
+                                    moved += pan.getDistance()
+                                    earth.dragBy(pan.x, pan.y)
+                                }
+                                lastMs = ev.changes[0].uptimeMillis
                                 ev.changes.forEach { if (it.positionChanged()) it.consume() }
                             } while (ev.changes.any { it.pressed })
                             earth.endDrag()
+                            if (!multi && moved < viewConfiguration.touchSlop && lastMs - down.uptimeMillis < 350L) {
+                                onGlobeTap(down.position)
+                            }
                         }
                     }
                 }
@@ -376,11 +494,14 @@ fun IRadioScreen(
             // радиус для попадания пальцем берём с учётом ручного зума
             overlay.setGeom(cx, cy, earth.projectedRadius)
             overlay.draw(this, earth, cx, cy, u)
+            countryLayer.draw(this, earth, cx, cy, u)
             signal.draw(this, earth, cx, cy, u, f)
         }
 
         // плавающие подписи вышек: позиция меняется в graphicsLayer, без рекомпозиции
         RadioSignalLabel(caption = "ПЕРЕДАЧА", text = stationLabel, layer = signal, index = 0, tick = frame, accent = RadioCyan)
+        // подписи станций страны: пул из 12 Text, позиции в graphicsLayer
+        RadioCountryLabels(names = countryNames, layer = countryLayer, tick = frame)
         if (userSpot != null) {
             RadioSignalLabel(caption = "ПРИЁМ", text = userLabel, layer = signal, index = 1, tick = frame, accent = RadioPink)
         }
@@ -461,9 +582,9 @@ fun IRadioScreen(
             Spacer(Modifier.height(14.dp))
         }
 
-        // FOCUS: единственный выход - кнопка "Назад" вверху слева (или системный BackHandler выше)
+        // FOCUS и COUNTRY: кнопка "Назад" вверху слева (или системный BackHandler выше): COUNTRY -> FOCUS -> HOME
         AnimatedVisibility(
-            visible = mode == RadioMode.FOCUS,
+            visible = mode != RadioMode.HOME,
             enter = fadeIn(tween(260)),
             exit = fadeOut(tween(160)),
             modifier = Modifier
@@ -471,18 +592,39 @@ fun IRadioScreen(
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
                 .padding(start = 14.dp, top = 8.dp)
         ) {
-            Box(
-                Modifier
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(RadioGlass)
-                    .border(1.dp, RadioGlassEdge, RoundedCornerShape(22.dp))
-                    .semantics { contentDescription = "Назад" }
-                    .clickable { mode = RadioMode.HOME }
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("← Назад", color = RadioInk, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(RadioGlass)
+                        .border(1.dp, RadioGlassEdge, RoundedCornerShape(22.dp))
+                        .semantics { contentDescription = "Назад" }
+                        .clickable {
+                            if (mode == RadioMode.COUNTRY) leaveCountry() else mode = RadioMode.HOME
+                        }
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("← Назад", color = RadioInk, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
+                if (mode == RadioMode.COUNTRY && countryCode != null) {
+                    Spacer(Modifier.width(10.dp))
+                    val cc = countryCode.orEmpty()
+                    val title = (radioFlag(cc) + " " + RadioBrowserApi.countryName(cc)).trim()
+                    val tail = if (countryLoading) " · загрузка…" else if (countryNames.isEmpty()) " · нет станций" else ""
+                    Box(
+                        Modifier
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(RadioGlass)
+                            .border(1.dp, RadioCyan.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(title + tail, color = RadioInk, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
+                }
             }
         }
     }

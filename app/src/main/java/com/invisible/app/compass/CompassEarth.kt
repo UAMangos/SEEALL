@@ -607,6 +607,26 @@ class EarthGlobe {
         setMarker(lat, lon)
     }
 
+    /**
+     * Радио: забрать ручное смещение пальцами в вид, снаружи заданный через [setExternalView]. Центр вида при этом не меняется
+     * (его нужно сначала прочитать через [centerLat] и [centerLon]). Перелёт и инерция останавливаются.
+     */
+    fun absorbOffsets() {
+        offLat = 0.0
+        offLon = 0.0
+        velLat = 0f
+        velLon = 0f
+        flying = false
+        recentering = false
+    }
+
+    /** Радио: плавная цель масштаба (1x..потолок) без маячка; щипок пальцем её перебивает. Работает при manualEnabled. */
+    fun setZoomGoal(zoom: Float) {
+        if (!manualEnabled || !zoom.isFinite()) return
+        recentering = false
+        zoomGoal = zoom.coerceIn(1f, maxZoom())
+    }
+
     /** Светящийся маячок в точке; null — убрать. */
     fun setMarker(lat: Double?, lon: Double?) {
         if (lat == null || lon == null || !lat.isFinite() || !lon.isFinite()) {

@@ -221,6 +221,12 @@ RE -21.1 55.5;AX 60.2 20
         return NearestCountry(l.code, countryName(l.code), l.lat, l.lon)
     }
 
+    /** Условный радиус страны из таблицы, км (150, если страны нет в таблице). */
+    fun radiusKmOf(code: String?): Double {
+        if (code.isNullOrBlank()) return 150.0
+        return BY_CODE[code.uppercase()]?.radiusKm ?: 150.0
+    }
+
     /** Расстояние между двумя точками, км (для сортировки «Рядом»). */
     fun distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double =
         haversineKm(lat1, lon1, lat2, lon2)

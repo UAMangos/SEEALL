@@ -51,6 +51,7 @@ class RadioGlobeOverlay {
     private var ex = FloatArray(0)
     private var ey = FloatArray(0)
     private var ez = FloatArray(0)
+    private var ecode = Array(0) { "" }
 
     // ---- активная станция ----
     private var hasActive = false
@@ -73,6 +74,12 @@ class RadioGlobeOverlay {
     private var focusGoalLat = 0f
     private var focusGoalLon = 0f
 
+    // ---- режим COUNTRY ----
+    private var country = false
+    private var hasCountryGoal = false
+    private var countryLat = 0f
+    private var countryLon = 0f
+
     // ---- звук ----
     private var breath = 0f
     private var kick = 0f
@@ -93,6 +100,7 @@ class RadioGlobeOverlay {
         val nx = FloatArray(cap)
         val ny = FloatArray(cap)
         val nz = FloatArray(cap)
+        val nc = Array(cap) { "" }
         var k = 0
         for (i in 0 until list.size) {
             if (k >= cap) break
@@ -102,11 +110,13 @@ class RadioGlobeOverlay {
             nx[k] = cos(la) * cos(lo)
             ny[k] = cos(la) * sin(lo)
             nz[k] = sin(la)
+            nc[k] = list[i].countryCode
             k++
         }
         ex = nx
         ey = ny
         ez = nz
+        ecode = nc
         n = k
     }
 
@@ -142,6 +152,55 @@ class RadioGlobeOverlay {
 
     fun clearFocusGoal() {
         hasFocusGoal = false
+    }
+
+    /** COUNTRY включён: камера плавно доводится к центру выбранной страны (см. [setCountryGoal]). */
+    fun setCountry(on: Boolean) {
+        country = on
+    }
+
+    /** Центр выбранной страны, куда камера встаёт в COUNTRY. */
+    fun setCountryGoal(lat: Float, lon: Float) {
+        if (!lat.isFinite() || !lon.isFinite()) return
+        countryLat = lat
+        countryLon = lon
+        hasCountryGoal = true
+    }
+
+    /**
+     * Перед сменой FOCUS и COUNTRY: камера подхватывает текущий центр вида вместе с ручным смещением пальцами,
+     * смещение обнуляется. Картинка не прыгает, дальше камера плавно идёт к новой цели.
+     */
+    fun adoptCamera(earth: EarthGlobe) {
+        camLat = earth.centerLat.toFloat()
+        camLon = earth.centerLon.toFloat()
+        camInit = true
+        earth.absorbOffsets()
+    }
+
+    fun geomX(): Float = gx
+
+    fun geomY(): Float = gy
+
+    /** Код страны ближайшей к точке экрана (sx, sy) точки станции списка в пределах [maxPx], иначе null. Вызывать из жеста, не из кадра. */
+    fun nearestDotCode(earth: EarthGlobe, sx: Float, sy: Float, maxPx: Float): String? {
+        val o = tmp
+        var best = -1
+        var bd = maxPx * maxPx
+        for (i in 0 until n) {
+            earth.project(ex[i], ey[i], ez[i], gx, gy, o)
+            if (o[2] < 0.10f) continue
+            val dx = o[0] - sx
+            val dy = o[1] - sy
+            val d = dx * dx + dy * dy
+            if (d < bd) {
+                bd = d
+                best = i
+            }
+        }
+        if (best < 0) return null
+        val c = ecode[best]
+        return if (c.isBlank()) null else c
     }
 
     /** Плавное включение FOCUS 0..1 (smoothstep): по нему экран раскладывает глобус и слой антенн. */
@@ -202,10 +261,14 @@ class RadioGlobeOverlay {
         // камера: в FOCUS не качается, плавно встаёт на середину между вышками, дальше глобус крутят пальцы
         swayT += dt
         val k = 1f - exp(-dt / (if (focus) 0.45f else RG_GLIDE_TAU_S))
-        if (hasActive) {
+        val countryGoal = focus && country && hasCountryGoal
+        if (countryGoal || hasActive) {
             val tLat: Float
             val tLon: Float
-            if (focus) {
+            if (countryGoal) {
+                tLat = countryLat.coerceIn(-70f, 70f)
+                tLon = countryLon
+            } else if (focus) {
                 if (hasFocusGoal) {
                     tLat = focusGoalLat.coerceIn(-60f, 60f)
                     tLon = focusGoalLon
