@@ -4,8 +4,20 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
@@ -14,10 +26,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -32,7 +46,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -50,11 +70,18 @@ import com.invisible.app.data.datastore.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.sin
 
 private val RadioBg = Color(0xFF02040C)
+
+/** Режим экрана: HOME - глобус и плашка станций; FOCUS - глобус почти на весь экран с двумя антеннами и волной сигнала. */
+enum class RadioMode { HOME, FOCUS }
+
+/** Потолок ручного зума в FOCUS (спутниковые тайлы CompassEarth на таком зуме ещё не включаются). */
+private const val RADIO_FOCUS_MAX_ZOOM = 3.2f
 
 /** Запасной список, если каталог Radio Browser недоступен. */
 private val RADIO_DEFAULTS = listOf(
@@ -76,7 +103,9 @@ private fun mergeStations(base: List<RadioStation>, add: List<RadioStation>): Li
 /**
  * Интернет-радио, состояние HOME: 3D-глобус в центре (дрейфует и дышит в такт 60-300 Гц), под ним плашка станций
  * "была | сейчас | будет" со свайпом и кнопки ⏮ ▶❚❚ ⏭; сверху поиск, переключатель "Эфир / Избранное" и ♥.
- * Состояния FOCUS и COUNTRY добавятся на следующих этапах.
+ * FOCUS (тап по глобусу): шапка и плашка уходят, глобус разворачивается, видны вышка станции и ваша приёмная антенна с дугой и
+ * бегущим сигналом; глобус свободно вращается и масштабируется пальцем. Выход - только кнопка "Назад" или системный жест.
+ * Состояние COUNTRY добавится на следующем этапе.
  */
 @Composable
 fun IRadioScreen(
@@ -98,8 +127,9 @@ fun IRadioScreen(
         val custom = customStations.map { RadioStation(it.name, it.url) }
         mergeStations(mergeStations(custom, loaded), RADIO_DEFAULTS)
     }
-    var mode by remember { mutableStateOf(RadioListMode.AIR) }
-    val activeList: List<RadioStation> = if (mode == RadioListMode.AIR) airList else favorites
+    var listMode by remember { mutableStateOf(RadioListMode.AIR) }
+    var mode by remember { mutableStateOf(RadioMode.HOME) }
+    val activeList: List<RadioStation> = if (listMode == RadioListMode.AIR) airList else favorites
     var current by remember { mutableStateOf(RADIO_DEFAULTS[0]) }
     var touched by remember { mutableStateOf(false) }
 
@@ -161,14 +191,14 @@ fun IRadioScreen(
         val c = hit.country
         if (st != null) {
             loaded = mergeStations(loaded, listOf(st))
-            mode = RadioListMode.AIR
+            listMode = RadioListMode.AIR
             playStation(st)
         } else if (c != null) {
             scope.launch {
                 val list = RadioBrowserApi.searchStations(countryCode = c.code, limit = 40)
                 if (list.isNotEmpty()) {
                     loaded = mergeStations(list, loaded)
-                    mode = RadioListMode.AIR
+                    listMode = RadioListMode.AIR
                     playStation(list[0])
                 }
             }
@@ -187,6 +217,8 @@ fun IRadioScreen(
     // ---- глобус ----
     val earth = remember { EarthGlobe().also { it.manualEnabled = false } }
     val overlay = remember { RadioGlobeOverlay() }
+    val signal = remember { RadioSignalLayer() }
+    var userSpot by remember { mutableStateOf<RadioUserSpot?>(null) }
     LaunchedEffect(earth) { earth.loadTextures(context) }
     LaunchedEffect(earth) {
         while (true) {
@@ -198,6 +230,26 @@ fun IRadioScreen(
     LaunchedEffect(activeList) { overlay.setStations(activeList) }
     LaunchedEffect(current) { overlay.setActive(current) }
 
+    // FOCUS: ручное управление глобусом включено только внутри режима
+    LaunchedEffect(mode) {
+        earth.manualEnabled = mode == RadioMode.FOCUS
+        overlay.setFocus(mode == RadioMode.FOCUS)
+    }
+
+    // место пользователя: GPS (если разрешение уже выдано) или центр страны из Locale; обновляется при каждом входе в FOCUS
+    LaunchedEffect(mode == RadioMode.FOCUS) {
+        val spot = withContext(Dispatchers.IO) { resolveRadioUserSpot(context) }
+        if (spot != null) userSpot = spot
+    }
+
+    // концы дуги и точка, на которую камера встаёт при входе в FOCUS
+    LaunchedEffect(current, userSpot) {
+        val p = current.mapLatLon()
+        val spot = userSpot
+        signal.setEndpoints(p?.first, p?.second, spot?.lat, spot?.lon)
+        if (signal.hasMid) overlay.setFocusGoal(signal.midLat, signal.midLon) else overlay.clearFocusGoal()
+    }
+
     // единый кадровый цикл: MusicPulse, аудио-реакция, камера; callback создаётся один раз
     val frame = remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
@@ -207,6 +259,7 @@ fun IRadioScreen(
             prevNs = ns
             MusicPulse.tick()
             overlay.update(dt, player.isPlaying, MusicPulse.bass.floatValue, MusicPulse.beatSeq, MusicPulse.beatStrength)
+            signal.update(dt, player.isPlaying, player.isBuffering, MusicPulse.bass.floatValue)
             overlay.applyCamera(earth)
             frame.longValue = ns
         }
@@ -242,7 +295,7 @@ fun IRadioScreen(
         onDispose { view.keepScreenOn = false }
     }
 
-    BackHandler {
+    BackHandler(enabled = mode == RadioMode.HOME) {
         if (query.isNotEmpty()) {
             query = ""
             focus.clearFocus()
@@ -251,27 +304,85 @@ fun IRadioScreen(
         }
     }
 
+    // выход из FOCUS: системная кнопка/жест "назад" (объявлен после обработчика HOME, поэтому имеет приоритет)
+    BackHandler(enabled = mode == RadioMode.FOCUS) {
+        mode = RadioMode.HOME
+    }
+
     val isFav = favorites.any { it.id == current.id }
+    val stationLabel = remember(current) {
+        (radioFlag(current.countryCode) + " " + current.state.ifBlank { current.name }).trim().take(26)
+    }
+    val userLabel = remember(userSpot) { (radioFlag(userSpot?.code ?: "") + " Вы").trim() }
 
     Box(Modifier.fillMaxSize().background(RadioBg)) {
         Canvas(
             Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures { off -> if (overlay.hitGlobe(off.x, off.y)) overlay.ping() }
+                .pointerInput(mode) {
+                    if (mode == RadioMode.HOME) {
+                        // HOME: одиночный тап по глобусу открывает FOCUS
+                        detectTapGestures { off ->
+                            if (overlay.hitGlobe(off.x, off.y)) {
+                                overlay.ping()
+                                focus.clearFocus()
+                                query = ""
+                                mode = RadioMode.FOCUS
+                            }
+                        }
+                    } else {
+                        // FOCUS: вращение и зум пальцем, только если касание началось внутри круга глобуса; одиночный тап ничего не закрывает
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!overlay.hitGlobe(down.position.x, down.position.y)) {
+                                // мимо шара: события не перехватываем, просто ждём отпускания
+                                do {
+                                    val miss = awaitPointerEvent()
+                                } while (miss.changes.any { it.pressed })
+                                return@awaitEachGesture
+                            }
+                            earth.beginDrag()
+                            down.consume()
+                            do {
+                                val ev = awaitPointerEvent()
+                                val zoom = ev.calculateZoom()
+                                val pan = ev.calculatePan()
+                                if (zoom != 1f) {
+                                    val z0 = earth.userZoom
+                                    val target = (z0 * zoom).coerceAtMost(RADIO_FOCUS_MAX_ZOOM)
+                                    earth.zoomBy(target / z0)
+                                }
+                                if (pan != Offset.Zero) earth.dragBy(pan.x, pan.y)
+                                ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } while (ev.changes.any { it.pressed })
+                            earth.endDrag()
+                        }
+                    }
                 }
         ) {
             @Suppress("UNUSED_VARIABLE")
             val tick = frame.longValue
             val w = size.width
             val h = size.height
-            val cx = w * 0.5f
+            val f = overlay.focusEase()
             val band = h * 0.51f
-            val cy = h * 0.19f + band * 0.5f
-            val rad = minOf(w * 0.31f, band * 0.49f) * overlay.globeScale()
-            overlay.setGeom(cx, cy, rad)
+            val homeCy = h * 0.19f + band * 0.5f
+            val homeRad = minOf(w * 0.31f, band * 0.49f)
+            val focusRad = minOf(w * 0.47f, h * 0.36f)
+            val cx = w * 0.5f
+            val cy = homeCy + (h * 0.5f - homeCy) * f
+            val rad = (homeRad + (focusRad - homeRad) * f) * overlay.globeScale()
             earth.drawGlobe(this, cx, cy, rad, 0f, 0f, 0f, 1f, u, 1f)
+            // радиус для попадания пальцем берём с учётом ручного зума
+            overlay.setGeom(cx, cy, earth.projectedRadius)
             overlay.draw(this, earth, cx, cy, u)
+            signal.draw(this, earth, cx, cy, u, f)
+        }
+
+        // плавающие подписи вышек: позиция меняется в graphicsLayer, без рекомпозиции
+        RadioSignalLabel(caption = "ПЕРЕДАЧА", text = stationLabel, layer = signal, index = 0, tick = frame, accent = RadioCyan)
+        if (userSpot != null) {
+            RadioSignalLabel(caption = "ПРИЁМ", text = userLabel, layer = signal, index = 1, tick = frame, accent = RadioPink)
         }
 
         // интерфейс: системные отступы (панели + вырез) ставятся ровно один раз
@@ -281,47 +392,61 @@ fun IRadioScreen(
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
                 .padding(horizontal = 14.dp)
         ) {
-            RadioTopBar(
-                mode = mode,
-                onModeChange = { mode = it },
-                isFavorite = isFav,
-                onToggleFavorite = { scope.launch { SettingsRepository.toggleFavorite(context, current) } },
-                query = query,
-                onQueryChange = { query = it },
-                hits = hits,
-                searching = searching,
-                onPickHit = { pickHit(it) },
-                onSearchDone = { focus.clearFocus() },
-                onBack = onBackPress,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-
-            Spacer(Modifier.weight(1f))
-
-            if (player.status.isNotBlank()) {
-                Text(
-                    text = player.status,
-                    color = RadioCyan.copy(alpha = 0.85f),
-                    fontSize = 11.sp,
-                    letterSpacing = 2.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(bottom = 8.dp)
+            AnimatedVisibility(
+                visible = mode == RadioMode.HOME,
+                enter = fadeIn(tween(260)) + slideInVertically(tween(260)) { -it / 3 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 3 }
+            ) {
+                RadioTopBar(
+                    mode = listMode,
+                    onModeChange = { listMode = it },
+                    isFavorite = isFav,
+                    onToggleFavorite = { scope.launch { SettingsRepository.toggleFavorite(context, current) } },
+                    query = query,
+                    onQueryChange = { query = it },
+                    hits = hits,
+                    searching = searching,
+                    onPickHit = { pickHit(it) },
+                    onSearchDone = { focus.clearFocus() },
+                    onBack = onBackPress,
+                    modifier = Modifier.padding(top = 8.dp)
                 )
             }
 
-            val favEmpty = mode == RadioListMode.FAV && favorites.isEmpty()
-            RadioStationPlate(
-                prev = prevStation,
-                current = current,
-                next = nextStation,
-                hint = if (favEmpty) "Нажмите ♥, чтобы добавить станцию в избранное" else null,
-                onPrev = { prevStation?.let { playStation(it) } },
-                onNext = { nextStation?.let { playStation(it) } }
-            )
+            Spacer(Modifier.weight(1f))
 
-            Spacer(Modifier.height(14.dp))
+            AnimatedVisibility(
+                visible = mode == RadioMode.HOME,
+                enter = fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 2 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 }
+            ) {
+                Column {
+                    if (player.status.isNotBlank()) {
+                        Text(
+                            text = player.status,
+                            color = RadioCyan.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            letterSpacing = 2.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(bottom = 8.dp)
+                        )
+                    }
+
+                    val favEmpty = listMode == RadioListMode.FAV && favorites.isEmpty()
+                    RadioStationPlate(
+                        prev = prevStation,
+                        current = current,
+                        next = nextStation,
+                        hint = if (favEmpty) "Нажмите ♥, чтобы добавить станцию в избранное" else null,
+                        onPrev = { prevStation?.let { playStation(it) } },
+                        onNext = { nextStation?.let { playStation(it) } }
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+                }
+            }
 
             RadioTransportButtons(
                 isActive = player.isPlaying || player.isBuffering,
@@ -334,6 +459,31 @@ fun IRadioScreen(
             )
 
             Spacer(Modifier.height(14.dp))
+        }
+
+        // FOCUS: единственный выход - кнопка "Назад" вверху слева (или системный BackHandler выше)
+        AnimatedVisibility(
+            visible = mode == RadioMode.FOCUS,
+            enter = fadeIn(tween(260)),
+            exit = fadeOut(tween(160)),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+                .padding(start = 14.dp, top = 8.dp)
+        ) {
+            Box(
+                Modifier
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(RadioGlass)
+                    .border(1.dp, RadioGlassEdge, RoundedCornerShape(22.dp))
+                    .semantics { contentDescription = "Назад" }
+                    .clickable { mode = RadioMode.HOME }
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("← Назад", color = RadioInk, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            }
         }
     }
 }

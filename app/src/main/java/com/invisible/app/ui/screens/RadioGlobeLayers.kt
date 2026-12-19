@@ -66,6 +66,13 @@ class RadioGlobeOverlay {
     private var camInit = false
     private var swayT = 0f
 
+    // ---- режим FOCUS ----
+    private var focus = false
+    private var focusAmt = 0f
+    private var hasFocusGoal = false
+    private var focusGoalLat = 0f
+    private var focusGoalLon = 0f
+
     // ---- звук ----
     private var breath = 0f
     private var kick = 0f
@@ -120,7 +127,30 @@ class RadioGlobeOverlay {
         hasActive = true
     }
 
-    /** Тап по глобусу: короткая вспышка ореола (на Этапе 1 других действий нет). */
+    /** Вход в FOCUS и выход из него: камера перестаёт качаться и ведёт себя спокойно, вышка HOME плавно гаснет. */
+    fun setFocus(on: Boolean) {
+        focus = on
+    }
+
+    /** Куда камера смотрит при входе в FOCUS (середина между вышками). */
+    fun setFocusGoal(lat: Float, lon: Float) {
+        if (!lat.isFinite() || !lon.isFinite()) return
+        focusGoalLat = lat
+        focusGoalLon = lon
+        hasFocusGoal = true
+    }
+
+    fun clearFocusGoal() {
+        hasFocusGoal = false
+    }
+
+    /** Плавное включение FOCUS 0..1 (smoothstep): по нему экран раскладывает глобус и слой антенн. */
+    fun focusEase(): Float {
+        val t = focusAmt
+        return t * t * (3f - 2f * t)
+    }
+
+    /** Тап по глобусу: короткая вспышка ореола. */
     fun ping() {
         kickGoal = maxOf(kickGoal, 0.8f)
     }
@@ -145,6 +175,9 @@ class RadioGlobeOverlay {
      */
     fun update(dt: Float, playing: Boolean, bass: Float, beatSeq: Int, beatStrength: Float) {
         idleT += dt
+        focusAmt += ((if (focus) 1f else 0f) - focusAmt) * (1f - exp(-dt / 0.30f))
+        if (focus && focusAmt > 0.999f) focusAmt = 1f
+        if (!focus && focusAmt < 0.001f) focusAmt = 0f
         val bassIn = if (playing) bass.coerceIn(0f, 1f) else 0.18f + 0.10f * sin(idleT * 1.4f)
         breath += (bassIn - breath) * (1f - exp(-dt / 1.2f))
 
@@ -166,12 +199,24 @@ class RadioGlobeOverlay {
             if (kick < 0.002f) kick = 0f
         }
 
-        // камера
+        // камера: в FOCUS не качается, плавно встаёт на середину между вышками, дальше глобус крутят пальцы
         swayT += dt
-        val k = 1f - exp(-dt / RG_GLIDE_TAU_S)
+        val k = 1f - exp(-dt / (if (focus) 0.45f else RG_GLIDE_TAU_S))
         if (hasActive) {
-            val tLat = (goalLat * 0.55f + 10f).coerceIn(-40f, 55f)
-            val tLon = if (RG_SWAY_DEG > 0f) goalLon + RG_SWAY_DEG * sin(swayT * (RG_TWO_PI / RG_SWAY_PERIOD_S)) else goalLon
+            val tLat: Float
+            val tLon: Float
+            if (focus) {
+                if (hasFocusGoal) {
+                    tLat = focusGoalLat.coerceIn(-60f, 60f)
+                    tLon = focusGoalLon
+                } else {
+                    tLat = (goalLat * 0.8f).coerceIn(-55f, 55f)
+                    tLon = goalLon
+                }
+            } else {
+                tLat = (goalLat * 0.55f + 10f).coerceIn(-40f, 55f)
+                tLon = if (RG_SWAY_DEG > 0f) goalLon + RG_SWAY_DEG * sin(swayT * (RG_TWO_PI / RG_SWAY_PERIOD_S)) else goalLon
+            }
             if (!camInit) {
                 camLat = tLat
                 camLon = tLon
@@ -179,7 +224,7 @@ class RadioGlobeOverlay {
             }
             camLon = rgWrap180(camLon + rgWrapDiff(tLon - camLon) * k)
             camLat += (tLat - camLat) * k
-        } else {
+        } else if (!focus) {
             camLon = rgWrap180(camLon + RG_FREE_SPIN_DPS * dt)
             camLat += (RG_REST_LAT - camLat) * k
             camInit = true
@@ -210,7 +255,8 @@ class RadioGlobeOverlay {
         if (!hasActive) return
         earth.project(ax, ay, az, cx, cy, o)
         val vz = o[2]
-        val vis = ((vz + 0.06f) * 5f).coerceIn(0f, 1f)
+        // в FOCUS вышку рисует слой антенн (RadioSignalLayer), вышка HOME плавно гаснет
+        val vis = ((vz + 0.06f) * 5f).coerceIn(0f, 1f) * (1f - focusAmt)
         if (vis <= 0f) return
 
         val bx = o[0]
