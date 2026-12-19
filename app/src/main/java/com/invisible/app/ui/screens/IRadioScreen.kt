@@ -5,18 +5,54 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaPlayer
-import androidx.compose.animation.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -27,6 +63,8 @@ import androidx.lifecycle.LifecycleOwner
 import com.invisible.app.audio.MusicPulse
 import com.invisible.app.data.datastore.SavedRadioStation
 import com.invisible.app.data.datastore.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -34,7 +72,8 @@ import kotlin.math.sin
 
 /**
  * ORBIT_SHORTWAVE • DX TUNER
- * Полнофункциональный экран радиоприёмника в ретро-футуристичном стиле с 3D-сценой.
+ * Радиоприёмник с 3D-глобусом, реальным поиском станций (Radio Browser),
+ * «♥ Свои» (SettingsRepository) и полноэкранным режимом.
  */
 @Composable
 fun IRadioScreen(
@@ -44,9 +83,10 @@ fun IRadioScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // ─── Станции (дефолтные + DataStore) ──────────────────────────────────────────
     val customStations by SettingsRepository.radioCustomStations(context).collectAsState(initial = emptyList())
-    val defaultStations = remember {
+    val favorites by SettingsRepository.radioFavorites(context).collectAsState(initial = emptyList())
+
+    val defaults = remember {
         listOf(
             SavedRadioStation("ORBIT MAIN", "https://icecast.skyrock.net/s/natio_mp3_128k", 210f),
             SavedRadioStation("NIGHTRIDE FM", "https://stream.nightride.fm/nightride.mp3", 330f),
@@ -55,28 +95,56 @@ fun IRadioScreen(
             SavedRadioStation("CHILLWAVE DX", "https://ice2.somafm.com/chill-128-mp3", 280f)
         )
     }
-    val allStations = remember(customStations) { defaultStations + customStations }
 
-    var currentIndex by remember { mutableIntStateOf(0) }
-    val currentStation = allStations.getOrElse(currentIndex) { defaultStations[0] }
+    val discovered = remember { mutableStateListOf<RadioStation>() }
 
-    // ─── Плеер ────────────────────────────────────────────────────────────────────
-    val player = remember { RadioPlayer(context) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(false) }
-
-    // ─── UI Состояния ─────────────────────────────────────────────────────────────
-    var showAddDialog by remember { mutableStateOf(false) }
-    var showStationList by remember { mutableStateOf(false) }
-    var isFullscreen by remember { mutableStateOf(false) }
-    var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
-
-    // 5 минут бездействия -> заставка
-    val isIdle = remember {
-        derivedStateOf { System.currentTimeMillis() - lastInteraction > 300_000L }
+    // Единый воспроизводимый список: дефолты + свои (URL) + любимые + найденные
+    val playable = remember(defaults, customStations, favorites, discovered) {
+        val all = ArrayList<RadioStation>()
+        fun add(s: RadioStation) { if (all.none { it.id == s.id }) all.add(s) }
+        defaults.forEach { add(RadioStation(it.name, it.url)) }
+        customStations.forEach { add(RadioStation(it.name, it.url)) }
+        favorites.forEach { add(it) }
+        discovered.forEach { add(it) }
+        all
     }
 
-    // ─── Lifecycle & Аудио-анализ ─────────────────────────────────────────────────
+    var currentIndex by remember { mutableIntStateOf(0) }
+    val safeIndex = currentIndex.coerceIn(0, (playable.size - 1).coerceAtLeast(0))
+    val currentStation = playable.getOrNull(safeIndex) ?: RadioStation(defaults[0].name, defaults[0].url)
+
+    // Ручная настройка частоты (шкала на глобусе) и координаты прицела
+    var tunedFreq by remember { mutableFloatStateOf(92.3f) }
+    var reticleLat by remember { mutableStateOf(49.0) }
+    var reticleLon by remember { mutableStateOf(32.0) }
+
+    // Плеер
+    val player = remember { RadioPlayer(context, scope) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(false) }
+    var playerStatus by remember { mutableStateOf("") }
+
+    // UI
+    var showAddDialog by remember { mutableStateOf(false) }
+    var showStationList by remember { mutableStateOf(false) }
+    var showBrowser by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
+    var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val isIdle = remember {
+        mutableStateOf(System.currentTimeMillis() - lastInteraction > 300_000L)
+    }
+
+    // Синхронизация статусов плеера
+    LaunchedEffect(player) {
+        while (true) {
+            isPlaying = player.isPlaying
+            isBuffering = player.isBuffering
+            playerStatus = player.status
+            if (isPlaying) lastInteraction = System.currentTimeMillis()
+            delay(100)
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = object : DefaultLifecycleObserver {
             override fun onResume(owner: LifecycleOwner) {
@@ -96,55 +164,62 @@ fun IRadioScreen(
         }
     }
 
-    // Главный цикл тиков (MusicPulse + синхронизация плеера)
+    // Живой цикл: MusicPulse + тик
     LaunchedEffect(Unit) {
         while (true) {
             MusicPulse.tick()
-            isPlaying = player.isPlaying
-            isBuffering = player.isBuffering
-            if (isPlaying) {
-                lastInteraction = System.currentTimeMillis()
-            }
             delay(16)
         }
     }
 
-    val switchStation: (Int) -> Unit = { newIndex ->
-        currentIndex = newIndex.coerceIn(0, allStations.size - 1)
-        player.play(allStations[currentIndex].url)
+    fun selectAt(index: Int) {
+        if (playable.isEmpty()) return
+        currentIndex = index.coerceIn(0, playable.size - 1)
+        val st = playable[currentIndex]
+        player.play(st.url)
         playTuneCue()
         lastInteraction = System.currentTimeMillis()
     }
+
+    fun playFromBrowser(st: RadioStation) {
+        if (playable.none { it.id == st.id }) discovered.add(st)
+        val idx = playable.indexOfFirst { it.id == st.id }
+        if (idx >= 0) selectAt(idx)
+        showBrowser = false
+    }
+
+    fun toggleFavorite(st: RadioStation) {
+        scope.launch { SettingsRepository.toggleFavorite(context, st) }
+    }
+
+    val stationLat = currentStation.lat
+    val stationLon = currentStation.lon
+    val globeLat = stationLat?.toFloat() ?: 49.0f
+    val globeLon = stationLon?.toFloat() ?: 32.0f
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF080706))
-            .clickable(
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                indication = null
-            ) { lastInteraction = System.currentTimeMillis() }
     ) {
-        // ─── 3D GLOBE TUNER СЦЕНА ─────────────────────────────────────────────────
         OrbitGlobeTuner(
             modifier = Modifier.fillMaxSize(),
-            freqMhz = 88.5f + (currentIndex * 3.7f) % 20f,
-            stationLatDeg = 48.8566f + (currentIndex * 12f) % 60f,
-            stationLonDeg = 2.3522f + (currentIndex * 24f) % 180f,
-            activeCity = currentIndex % 5,
+            freqMhz = tunedFreq,
+            stationLatDeg = globeLat,
+            stationLonDeg = globeLon,
+            activeCity = 0,
             beatFlash = MusicPulse.beatFlash.floatValue,
-            waveLabel = if (isBuffering) "TUNING DX SIGNAL..." else currentStation.name,
-            onSwipeStation = { delta ->
-                val next = (currentIndex + delta + allStations.size) % allStations.size
-                switchStation(next)
-            },
+            waveLabel = currentStation.name,
+            onSwipeStation = { d -> selectAt(safeIndex + d) },
             onToggleFullscreen = {
                 isFullscreen = !isFullscreen
                 lastInteraction = System.currentTimeMillis()
-            }
+            },
+            onFreqSeek = { f -> tunedFreq = f },
+            onReticleCoords = { lat, lon -> reticleLat = lat; reticleLon = lon },
         )
 
-        // ─── HUD И ПАНЕЛИ УПРАВЛЕНИЯ ──────────────────────────────────────────────
+        // ─── HUD И ПАНЕЛИ (с учётом статус/навигационных баров) ───
         AnimatedVisibility(
             visible = !isFullscreen && !isIdle.value,
             enter = fadeIn() + expandVertically(),
@@ -153,12 +228,14 @@ fun IRadioScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 OrbitTopHudBar(
-                    stationCount = allStations.size,
+                    stationCount = playable.size,
                     micActive = MusicPulse.micEnabled.value,
-                    coordsText = orbitCoordsText(48.8566f, 2.3522f),
+                    coordsText = orbitCoordsText(reticleLat.toFloat(), reticleLon.toFloat()),
                     onBack = onBackPress,
                     onMicTap = {
                         MusicPulse.setMicEnabled(context, !MusicPulse.micEnabled.value)
@@ -171,49 +248,76 @@ fun IRadioScreen(
 
                 Spacer(modifier = Modifier.weight(1f))
 
-                OrbitBroadcastCard(
-                    waveName = currentStation.name,
-                    freqMhz = 88.5f + (currentIndex * 3.7f) % 20f,
-                    subtitle = if (isPlaying) "SIGNAL LOCKED • 128 KBPS" else if (isBuffering) "BUFFERING..." else "STANDBY",
-                    bands = MusicPulse.bands,
-                    beatFlash = MusicPulse.beatFlash.floatValue,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                )
+                // Карточка эфира со свайпом смены станции
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .pointerInput(Unit) {
+                            var acc = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { acc = 0f },
+                                onDragEnd = {
+                                    val thr = 48f
+                                    if (acc <= -thr) selectAt(safeIndex + 1) else if (acc >= thr) selectAt(safeIndex - 1)
+                                    acc = 0f
+                                },
+                                onHorizontalDrag = { change, amount ->
+                                    change.consume()
+                                    acc += amount
+                                },
+                            )
+                        }
+                ) {
+                    OrbitBroadcastCard(
+                        waveName = currentStation.name,
+                        freqMhz = tunedFreq,
+                        subtitle = when {
+                            isBuffering -> "BUFFERING…"
+                            isPlaying -> "SIGNAL LOCKED • 128 KBPS"
+                            else -> playerStatus.ifBlank { "STANDBY" }
+                        },
+                        bands = MusicPulse.bands,
+                        beatFlash = MusicPulse.beatFlash.floatValue,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 OrbitControlDeck(
                     isPlaying = isPlaying,
                     volume = player.volume,
-                    selectedPreset = currentIndex % 5,
-                    onPrev = {
-                        val prev = (currentIndex - 1 + allStations.size) % allStations.size
-                        switchStation(prev)
-                    },
+                    selectedPreset = safeIndex % 5,
+                    onPrev = { selectAt(safeIndex - 1) },
                     onPlayPause = {
                         if (isPlaying) player.stop() else player.play(currentStation.url)
                         lastInteraction = System.currentTimeMillis()
                     },
-                    onNext = {
-                        val next = (currentIndex + 1) % allStations.size
-                        switchStation(next)
-                    },
+                    onNext = { selectAt(safeIndex + 1) },
                     onStationList = { showStationList = true },
                     onVolumeChange = { player.volume = it },
-                    onPresetSelect = { preset ->
-                        if (preset in allStations.indices) switchStation(preset)
+                    onPresetSelect = { p ->
+                        when (p) {
+                            0 -> selectAt(safeIndex - 1)
+                            1 -> if (isPlaying) player.stop() else player.play(currentStation.url)
+                            2 -> selectAt(safeIndex + 1)
+                            3 -> toggleFavorite(currentStation)
+                            4 -> showStationList = true
+                        }
                     },
+                    presets = listOf("◀", "▶", "▶|", "♥", "LIST"),
                     beatFlash = MusicPulse.beatFlash.floatValue,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                 )
             }
         }
 
-        // ─── 5-МИНУТНЫЙ СКРИНСЕЙВЕР (IDLE CLOCK) ──────────────────────────────────
+        // ─── ПОЛНОЭКРАННЫЙ РЕЖИМ + ЗАСТАВКА ───
         if (isFullscreen || isIdle.value) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) {
                         isFullscreen = false
@@ -223,26 +327,58 @@ fun IRadioScreen(
                 IdleClock(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 48.dp)
+                        .statusBarsPadding()
+                        .padding(top = 56.dp)
                 )
             }
         }
 
-        // ─── СПИСОК СТАНЦИЙ OVERLAY ───────────────────────────────────────────────
+        if (isFullscreen) {
+            FullscreenStrip(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                name = currentStation.name,
+                freqMhz = tunedFreq,
+                isPlaying = isPlaying,
+                onPrev = { selectAt(safeIndex - 1) },
+                onPlayPause = {
+                    if (isPlaying) player.stop() else player.play(currentStation.url)
+                },
+                onNext = { selectAt(safeIndex + 1) },
+                onExit = { isFullscreen = false; lastInteraction = System.currentTimeMillis() }
+            )
+        }
+
+        // ─── СПИСОК СТАНЦИЙ (3 / N) ───
         if (showStationList) {
             StationListOverlay(
-                stations = allStations,
-                currentIndex = currentIndex,
+                stations = playable,
+                currentIndex = safeIndex,
                 isPlaying = isPlaying,
+                favorites = favorites,
                 onSelect = {
-                    switchStation(it)
+                    selectAt(it)
                     showStationList = false
                 },
+                onToggleFavorite = ::toggleFavorite,
                 onDismiss = { showStationList = false }
             )
         }
 
-        // ─── ДИАЛОГ ДОБАВЛЕНИЯ URL ────────────────────────────────────────────────
+        // ─── БРАУЗЕР СТАНЦИЙ Radio Browser ───
+        if (showBrowser) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f))) {
+                RadioBrowserOverlay(
+                    onDismiss = { showBrowser = false },
+                    onPlay = ::playFromBrowser,
+                    favorites = favorites,
+                    onToggleFavorite = ::toggleFavorite,
+                    reticleLat = reticleLat,
+                    reticleLon = reticleLon,
+                )
+            }
+        }
+
+        // ─── ДИАЛОГ ДОБАВЛЕНИЯ URL ───
         if (showAddDialog) {
             AddStationDialog(
                 onDismiss = { showAddDialog = false },
@@ -259,48 +395,71 @@ fun IRadioScreen(
 }
 
 /**
- * Аудиоплеер интернет-потоков на базе MediaPlayer с передачей сессии в MusicPulse.
+ * Аудиоплеер интернет-потоков на базе MediaPlayer с таймаутом и понятным статусом.
  */
-class RadioPlayer(private val context: Context) {
+class RadioPlayer(private val context: Context, private val scope: CoroutineScope) {
     private var mediaPlayer: MediaPlayer? = null
+    private var watchdog: Job? = null
     var isPlaying by mutableStateOf(false)
     var isBuffering by mutableStateOf(false)
+    var status by mutableStateOf("")
     var volume by mutableFloatStateOf(0.85f)
 
     fun play(url: String) {
         stop()
         isBuffering = true
-        mediaPlayer = MediaPlayer().apply {
-            setAudioAttributes(
+        status = "CONNECTING…"
+        val mp = MediaPlayer()
+        mediaPlayer = mp
+        try {
+            mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .build()
             )
-            setDataSource(url)
-            setOnPreparedListener { mp ->
-                mp.start()
-                this@RadioPlayer.isPlaying = true
-                this@RadioPlayer.isBuffering = false
-                MusicPulse.attachExternal(context, mp.audioSessionId)
+            mp.setDataSource(url)
+            mp.setOnPreparedListener { p ->
+                p.start()
+                isPlaying = true
+                isBuffering = false
+                status = "LIVE"
+                MusicPulse.attachExternal(context, p.audioSessionId)
             }
-            setOnErrorListener { _, _, _ ->
-                this@RadioPlayer.isBuffering = false
-                this@RadioPlayer.isPlaying = false
+            mp.setOnErrorListener { _, what, extra ->
+                isBuffering = false
+                isPlaying = false
+                status = "ERROR ($what/$extra)"
+                MusicPulse.detachExternal()
                 true
             }
-            setOnCompletionListener {
-                this@RadioPlayer.isPlaying = false
+            mp.setOnCompletionListener {
+                isPlaying = false
+                status = "DONE"
                 MusicPulse.detachExternal()
             }
-            prepareAsync()
+            mp.prepareAsync()
+        } catch (t: Throwable) {
+            isBuffering = false
+            isPlaying = false
+            status = "ERROR: ${t.message}"
+        }
+        watchdog?.cancel()
+        watchdog = scope.launch {
+            delay(15000)
+            if (!isPlaying && isBuffering) {
+                status = "TIMEOUT"
+                stop()
+            }
         }
     }
 
     fun stop() {
+        watchdog?.cancel()
+        watchdog = null
         mediaPlayer?.let {
-            if (it.isPlaying) runCatching { it.stop() }
-            it.release()
+            runCatching { if (it.isPlaying) it.stop() }
+            runCatching { it.release() }
         }
         mediaPlayer = null
         isPlaying = false
@@ -319,7 +478,12 @@ private fun IdleClock(modifier: Modifier = Modifier) {
     LaunchedEffect(Unit) {
         while (true) {
             val c = java.util.Calendar.getInstance()
-            time = String.format("%02d:%02d:%02d", c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE), c.get(java.util.Calendar.SECOND))
+            time = String.format(
+                "%02d:%02d:%02d",
+                c.get(java.util.Calendar.HOUR_OF_DAY),
+                c.get(java.util.Calendar.MINUTE),
+                c.get(java.util.Calendar.SECOND)
+            )
             delay(1000)
         }
     }
@@ -333,12 +497,71 @@ private fun IdleClock(modifier: Modifier = Modifier) {
     )
 }
 
+/** Компактная полупрозрачная полоска для полного экрана. */
+@Composable
+private fun FullscreenStrip(
+    modifier: Modifier = Modifier,
+    name: String,
+    freqMhz: Float,
+    isPlaying: Boolean,
+    onPrev: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onExit: () -> Unit,
+) {
+    val freqText = remember((freqMhz * 10f + 0.5f).toInt()) { String.format(java.util.Locale.US, "%.1f", freqMhz) + " MHz" }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .background(Color(0xCC0B0A09))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = name,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(freqText, color = Color(0xFFFF6B4A), fontSize = 12.sp)
+            OrbitKeyCompact(Modifier.size(40.dp), onClick = onPrev) { Text("⏮", color = Color.White, fontSize = 16.sp) }
+            OrbitKeyCompact(Modifier.size(44.dp), onClick = onPlayPause) {
+                Text(if (isPlaying) "❚❚" else "▶", color = Color.White, fontSize = 16.sp)
+            }
+            OrbitKeyCompact(Modifier.size(40.dp), onClick = onNext) { Text("⏭", color = Color.White, fontSize = 16.sp) }
+            OrbitKeyCompact(Modifier.size(40.dp), onClick = onExit) { Text("✕", color = Color(0xFFFF6B4A), fontSize = 16.sp) }
+        }
+    }
+}
+
+@Composable
+private fun OrbitKeyCompact(modifier: Modifier, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        modifier = modifier
+            .background(Color(0x33FFFFFF), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(6.dp),
+        contentAlignment = Alignment.Center,
+        content = { content() }
+    )
+}
+
 @Composable
 private fun StationListOverlay(
-    stations: List<SavedRadioStation>,
+    stations: List<RadioStation>,
     currentIndex: Int,
     isPlaying: Boolean,
+    favorites: List<RadioStation>,
     onSelect: (Int) -> Unit,
+    onToggleFavorite: (RadioStation) -> Unit,
     onDismiss: () -> Unit
 ) {
     Box(
@@ -346,7 +569,7 @@ private fun StationListOverlay(
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.75f))
             .clickable(
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss
             ),
@@ -354,43 +577,62 @@ private fun StationListOverlay(
     ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .fillMaxHeight(0.7f),
+                .fillMaxWidth(0.92f)
+                .fillMaxHeight(0.75f),
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF141210))
         ) {
             Column(Modifier.padding(16.dp)) {
-                Text(
-                    text = "DX STATION DIRECTORY",
-                    color = Color(0xFFFFB347),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(bottom = 12.dp)
-                )
-                LazyColumn(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "DX STATION DIRECTORY",
+                        color = Color(0xFFFFB347),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("${currentIndex + 1} / ${stations.size}", color = Color(0xFFFF6B4A), fontSize = 12.sp)
+                    TextButton(onClick = onDismiss) { Text("✕", color = Color.White) }
+                }
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.weight(1f)) {
                     itemsIndexed(stations) { idx, st ->
                         val selected = idx == currentIndex
+                        val fav = favorites.any { it.id == st.id }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp)
                                 .background(
                                     if (selected) Color(0xFFFFB347).copy(alpha = 0.15f) else Color.Transparent,
                                     RoundedCornerShape(8.dp)
                                 )
                                 .clickable { onSelect(idx) }
                                 .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = st.name,
-                                color = if (selected) Color(0xFFFFB347) else Color.White,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = st.name,
+                                    color = if (selected) Color(0xFFFFB347) else Color.White,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = listOfNotNull(st.locationText, st.bitrateText).joinToString(" · "),
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 11.sp,
+                                )
+                            }
                             if (selected && isPlaying) {
                                 Text("LIVE", color = Color(0xFFFF6B4A), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
+                            Text(
+                                text = if (fav) "♥" else "♡",
+                                color = if (fav) Color(0xFFFF6B4A) else Color.White.copy(alpha = 0.45f),
+                                fontSize = 18.sp,
+                                modifier = Modifier.clickable { onToggleFavorite(st) }.padding(6.dp),
+                            )
                         }
                     }
                 }
@@ -443,23 +685,17 @@ private fun AddStationDialog(
                 )
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) {
-                        Text("CANCEL", color = Color.Gray)
-                    }
+                    TextButton(onClick = onDismiss) { Text("CANCEL", color = Color.Gray) }
                     TextButton(onClick = {
                         if (url.isNotBlank()) onAdd(name.ifBlank { "DX FEED" }, url)
-                    }) {
-                        Text("CONNECT", color = Color(0xFFFFB347), fontWeight = FontWeight.Bold)
-                    }
+                    }) { Text("CONNECT", color = Color(0xFFFFB347), fontWeight = FontWeight.Bold) }
                 }
             }
         }
     }
 }
 
-/**
- * Синтезирует короткий радио-бип смены частоты без создания постоянных аллокаций.
- */
+/** Короткий радио-бип смены частоты. */
 fun playTuneCue() {
     val sampleRate = 44100
     val duration = 0.10f

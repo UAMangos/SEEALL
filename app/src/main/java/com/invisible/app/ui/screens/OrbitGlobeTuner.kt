@@ -3,7 +3,7 @@ package com.invisible.app.ui.screens
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -16,6 +16,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -37,6 +38,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+import java.util.Locale
 
 /*
  * ORBIT_SHORTWAVE • DX TUNER — центральная 3D-сцена.
@@ -62,6 +64,8 @@ const val ORBIT_CITY_BERLIN = 4
  * @param waveLabel          подпись волны под диском, например "WORLD SERVICE"
  * @param onSwipeStation     горизонтальный свайп: +1 (влево) = следующая станция, -1 (вправо) = предыдущая
  * @param onToggleFullscreen одиночный тап
+ * @param onFreqSeek         провод пальцем по шкале частот — сдвиг луча (88..108 MHz)
+ * @param onReticleCoords    координаты центра глобуса (прицела) для «Найти рядом»
  */
 @Composable
 fun OrbitGlobeTuner(
@@ -74,6 +78,8 @@ fun OrbitGlobeTuner(
     waveLabel: String = "WORLD SERVICE",
     onSwipeStation: (delta: Int) -> Unit,
     onToggleFullscreen: () -> Unit,
+    onFreqSeek: (Float) -> Unit = {},
+    onReticleCoords: (lat: Double, lon: Double) -> Unit = { _, _ -> },
 ) {
     val scene = remember { Scene() }
 
@@ -88,9 +94,13 @@ fun OrbitGlobeTuner(
 
     val currentTap by rememberUpdatedState(onToggleFullscreen)
     val currentSwipe by rememberUpdatedState(onSwipeStation)
+    val currentFreqSeek by rememberUpdatedState(onFreqSeek)
+    val currentReticle by rememberUpdatedState(onReticleCoords)
 
     LaunchedEffect(scene) {
         val last = LongArray(1)
+        var lastLat = Double.NaN
+        var lastLon = Double.NaN
         val onFrame: (Long) -> Unit = { now ->
             val prev = last[0]
             last[0] = now
@@ -98,6 +108,11 @@ fun OrbitGlobeTuner(
             if (dt > 0.05f) dt = 0.05f
             scene.step(dt)
             scene.tick.longValue = now
+            if (abs(scene.retLat - lastLat) > 0.05 || abs(scene.retLon - lastLon) > 0.05) {
+                lastLat = scene.retLat
+                lastLon = scene.retLon
+                currentReticle(scene.retLat, scene.retLon)
+            }
         }
         while (isActive) {
             withFrameNanosCompat(onFrame)
@@ -111,23 +126,41 @@ fun OrbitGlobeTuner(
                 detectTapGestures(onTap = { currentTap() })
             }
             .pointerInput(Unit) {
-                var acc = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { acc = 0f },
+                var freqMode = false
+                var init = false
+                var accumX = 0f
+                var accumY = 0f
+                detectDragGestures(
+                    onDragStart = { },
+                    onDrag = { change, amount ->
+                        change.consume()
+                        if (!init) {
+                            init = true
+                            freqMode = scene.inDisc(change.position.x, change.position.y)
+                            if (freqMode) currentFreqSeek(scene.freqFromX(change.position.x))
+                        }
+                        accumX += amount.x
+                        accumY += amount.y
+                        if (freqMode) {
+                            currentFreqSeek(scene.freqFromX(change.position.x))
+                        } else {
+                            // Свободное 3D-вращение: долгота + широта, без возврата
+                            scene.dragTargetLon += amount.x * 0.006f
+                            scene.dragTargetLat =
+                                (scene.dragTargetLat + amount.y * 0.006f).coerceIn(-1.4f, 1.4f)
+                        }
+                    },
                     onDragEnd = {
-                        val thr = size.width * 0.14f
-                        if (acc <= -thr) currentSwipe(1) else if (acc >= thr) currentSwipe(-1)
-                        acc = 0f
-                        scene.dragTarget = 0f
+                        freqMode = false
+                        // быстрый горизонтальный флик (не по шкале) = смена станции
+                        if (!freqMode && abs(accumX) > size.width * 0.18f && abs(accumX) > abs(accumY) * 2f) {
+                            if (accumX < 0f) currentSwipe(1) else currentSwipe(-1)
+                        }
                     },
                     onDragCancel = {
-                        acc = 0f
-                        scene.dragTarget = 0f
-                    },
-                    onHorizontalDrag = { change, amount ->
-                        change.consume()
-                        acc += amount
-                        scene.dragTarget = (acc * 0.12f).coerceIn(-40f, 40f)
+                        freqMode = false
+                        accumX = 0f
+                        accumY = 0f
                     },
                 )
             },
@@ -396,14 +429,19 @@ private class Scene {
     var inCity = 0
     var inBeat = 0f
     var inLabel: String = "WORLD SERVICE"
-    var dragTarget = 0f
+    var dragTargetLon = 0f
+    var dragTargetLat = 0f
+    // координаты центра глобуса (прицела), считаются в step (не в draw)
+    var retLat = 0.0
+    var retLon = 0.0
 
     // анимация
     var primed = false
     var time = 0f
     var lonDeg = 30.52f
     var latDeg = 30f
-    var dragLon = 0f
+    var rotDragLon = 0f
+    var rotDragLat = 0f
     var needle = ANG_LOW
     var beat = 0f
     var pulse = 1f
@@ -461,8 +499,11 @@ private class Scene {
 
     val liveSb = StringBuilder(40)
     val capSb = StringBuilder(64)
+    val retSb = StringBuilder(56)
     private var keyFc = -1
     private var keyLabel: String? = null
+    private var keyRetLat = Double.NaN
+    private var keyRetLon = Double.NaN
 
     init {
         nameP.typeface = Typeface.create(Typeface.DEFAULT, 700, false)
@@ -492,7 +533,14 @@ private class Scene {
         lonDeg += dl * k
         if (lonDeg > 180f) lonDeg -= 360f else if (lonDeg < -180f) lonDeg += 360f
         latDeg += (inLat * 0.6f - latDeg) * k
-        dragLon += (dragTarget - dragLon) * (1f - exp(-dt * 12f))
+        // свободное вращение пальцем (долгота + широта), без возврата в исходную точку
+        rotDragLon += (dragTargetLon - rotDragLon) * (1f - exp(-dt * 10f))
+        rotDragLat += (dragTargetLat - rotDragLat) * (1f - exp(-dt * 10f))
+
+        // прицел: координаты центра вида (по lonDeg/latDeg, без sway — стабильно)
+        retLat = latDeg.toDouble()
+        retLon = lonDeg.toDouble()
+        if (retLon > 180.0) retLon -= 360.0 else if (retLon < -180.0) retLon += 360.0
 
         val tf = ((inFreq - FREQ_MIN) / (FREQ_MAX - FREQ_MIN)).coerceIn(0f, 1f)
         val nt = ANG_LOW - (ANG_LOW - ANG_HIGH) * tf
@@ -506,6 +554,13 @@ private class Scene {
     }
 
     private fun updateStrings() {
+        // координаты прицела — только при изменении вращения (без аллокаций каждый кадр)
+        if (retLat != keyRetLat || retLon != keyRetLon) {
+            keyRetLat = retLat
+            keyRetLon = retLon
+            retSb.setLength(0)
+            appendCoord(retSb, retLat, retLon)
+        }
         val fc = (inFreq * 100f + 0.5f).toInt()
         if (fc == keyFc && inLabel === keyLabel) return
         keyFc = fc
@@ -517,6 +572,35 @@ private class Scene {
         capSb.setLength(0)
         appendFixed(capSb, fc, 2)
         capSb.append(" MHz // ").append(inLabel)
+    }
+
+    /** "50°27′N 30°31′E" в StringBuilder (без аллокаций при повторном вызове). */
+    private fun appendCoord(sb: StringBuilder, lat: Double, lon: Double) {
+        val la = if (lat >= 0.0) 'N' else 'S'
+        val lo = if (lon >= 0.0) 'E' else 'W'
+        val al = abs(lat)
+        val ol = abs(lon)
+        val laD = al.toInt()
+        val laM = ((al - laD) * 60.0).toInt()
+        val loD = ol.toInt()
+        val loM = ((ol - loD) * 60.0).toInt()
+        sb.append(laD).append('°').append(String.format(Locale.US, "%02d", laM)).append('′').append(la)
+        sb.append(' ').append(loD).append('°').append(String.format(Locale.US, "%02d", loM)).append('′').append(lo)
+    }
+
+    /** Попадание точки в эллипс диска (шкала частот) — для drag-настройки. */
+    fun inDisc(x: Float, y: Float): Boolean {
+        if (lw <= 0f) return false
+        val dx = (x - dcx) / drx
+        val dy = (y - dcy) / dry
+        return dx * dx + dy * dy <= 1f
+    }
+
+    /** X по ширине диска → частота 88..108 MHz. */
+    fun freqFromX(x: Float): Float {
+        if (lw <= 0f) return 98f
+        val t = ((x - dcx) / (drx * 2f)).coerceIn(-1f, 1f)
+        return 88f + (t + 1f) * 10f
     }
 
     // ── layout (только при смене размера) ──
@@ -595,8 +679,8 @@ private class Scene {
 
     // ── подготовка кадра ──
     fun prepareFrame() {
-        val lon = (lonDeg - dragLon + sin(time * 0.21f) * 3f) * DEG2RAD
-        val lat = (latDeg + sin(time * 0.17f) * 2f) * DEG2RAD
+        val lon = (lonDeg + rotDragLon + sin(time * 0.21f) * 3f) * DEG2RAD
+        val lat = (latDeg + rotDragLat + sin(time * 0.17f) * 2f) * DEG2RAD
         cosL = cos(lon)
         sinL = sin(lon)
         cosT = cos(lat)
@@ -801,6 +885,7 @@ private fun DrawScope.drawOrbitScene(s: Scene) {
     drawCities(s)
     drawRings(s, true)
     drawDisc(s)
+    drawReticle(s)
 }
 
 private fun DrawScope.drawRings(s: Scene, front: Boolean) {
@@ -1068,4 +1153,20 @@ private fun DrawScope.drawDisc(s: Scene) {
     // подпись текущей волны под диском
     s.capP.argb(CORAL_ARGB, 1f)
     text(s.capSb, dcx, dcy + ry * 1.14f + s.ts * 2.4f, s.capP)
+}
+
+/** Центральное перекрестие прицела + координаты под ним (нужны для «Найти рядом»). */
+private fun DrawScope.drawReticle(s: Scene) {
+    val c = Offset(s.cx, s.cy)
+    val r = 18f * s.u
+    drawCircle(Amber, radius = r, center = c, alpha = 0.30f, style = s.sHair)
+    drawCircle(Coral, radius = r * 0.42f, center = c, alpha = 0.55f, style = s.sHair)
+    drawLine(Coral, Offset(c.x - r * 1.9f, c.y), Offset(c.x - r * 0.7f, c.y), 1.4f * s.u, cap = StrokeCap.Round, alpha = 0.9f)
+    drawLine(Coral, Offset(c.x + r * 0.7f, c.y), Offset(c.x + r * 1.9f, c.y), 1.4f * s.u, cap = StrokeCap.Round, alpha = 0.9f)
+    drawLine(Coral, Offset(c.x, c.y - r * 1.9f), Offset(c.x, c.y - r * 0.7f), 1.4f * s.u, cap = StrokeCap.Round, alpha = 0.9f)
+    drawLine(Coral, Offset(c.x, c.y + r * 0.7f), Offset(c.x, c.y + r * 1.9f), 1.4f * s.u, cap = StrokeCap.Round, alpha = 0.9f)
+    drawCircle(Color.White, radius = 2f * s.u, center = c)
+    // координаты под прицелом (retSb готов в step, без аллокаций здесь)
+    s.capP.argb(CREAM_ARGB, 0.95f)
+    text(s.retSb, s.cx, s.cy + r * 2.7f, s.capP)
 }
