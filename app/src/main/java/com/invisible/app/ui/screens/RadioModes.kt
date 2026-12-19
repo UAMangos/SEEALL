@@ -158,6 +158,10 @@ fun RadioModeScene(
     onTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (mode == RadioMode.SOVIET) {
+        SovietRadioScene(state, beatFlash, onFreqSeek, onTap, modifier)
+        return
+    }
     val accent = if (mode == RadioMode.HYPERION) Cyan else Amber
     val title = if (mode == RadioMode.HYPERION) "HYPERION 2099" else "СССР • НЕОН-ЭФИР"
     val subtitle = if (mode == RadioMode.HYPERION) "реактор и лазерные дуги — шаг 6" else "приёмник и волна между антеннами — шаг 5"
