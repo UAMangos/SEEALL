@@ -121,6 +121,7 @@ fun OrbitTopHudBar(
     title: String = "ORBIT_SHORTWAVE • DX TUNER",
     feedLabel: String = "GLOBAL FEED • LIVE",
     beatFlash: Float = 0f,
+    onOpenBrowser: () -> Unit = {},
 ) {
     val beat = rememberUpdatedState(beatFlash)
     val countText = remember(stationCount) {
@@ -146,6 +147,10 @@ fun OrbitTopHudBar(
             Spacer(Modifier.width(8.dp))
             OrbitKey(Modifier.width(56.dp).height(36.dp), circle = false, accent = Amber, onClick = onAddUrl) {
                 OText("+ URL", 11.sp, Cream, FontWeight.Bold, spacing = 0.4.sp)
+            }
+            Spacer(Modifier.width(6.dp))
+            OrbitKey(Modifier.width(38.dp).height(36.dp), circle = false, accent = Amber, onClick = onOpenBrowser) {
+                OText("🌍", 15.sp, Cream, FontWeight.Bold)
             }
             Spacer(Modifier.width(6.dp))
             OrbitKey(Modifier.width(38.dp).height(36.dp), circle = false, accent = Amber, onClick = onOpenList) {

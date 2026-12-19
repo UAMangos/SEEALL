@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -210,6 +211,36 @@ fun IRadioScreen(
         scope.launch { SettingsRepository.toggleFavorite(context, st) }
     }
 
+    // ─── Шкала частот 88..108 MHz = список станций: станция i стоит в центре своей «ячейки» ───
+    fun freqOf(i: Int, n: Int): Float = 88f + 20f * (i + 0.5f) / n.coerceAtLeast(1)
+    var scrubIndex by remember { mutableIntStateOf(-1) }
+
+    // Станция сменилась (кнопки, список, свайп) — стрелка шкалы встаёт на её отметку
+    LaunchedEffect(safeIndex, playable.size) {
+        if (scrubIndex < 0) tunedFreq = freqOf(safeIndex, playable.size)
+    }
+
+    // Провели по шкале: станция включается, когда палец остановился на ячейке (без «дребезга» потоков)
+    LaunchedEffect(scrubIndex) {
+        if (scrubIndex < 0) return@LaunchedEffect
+        delay(400)
+        val target = scrubIndex
+        if (target in playable.indices && target != currentIndex) selectAt(target)
+        // стрелка встаёт на отметку выбранной станции
+        tunedFreq = freqOf(currentIndex.coerceIn(0, (playable.size - 1).coerceAtLeast(0)), playable.size)
+        scrubIndex = -1
+    }
+
+    // «Назад» сначала закрывает верхнюю панель, потом полный экран
+    BackHandler(enabled = showBrowser || showStationList || showAddDialog || isFullscreen) {
+        when {
+            showBrowser -> showBrowser = false
+            showStationList -> showStationList = false
+            showAddDialog -> showAddDialog = false
+            else -> isFullscreen = false
+        }
+    }
+
     // Куда смотрит глобус: координаты станции, иначе центр её страны.
     // Нет ни того ни другого — остаёмся там, где были (а не «прыгаем» в Украину).
     var globeLat by remember { mutableFloatStateOf(49.0f) }
@@ -252,7 +283,12 @@ fun IRadioScreen(
                 isFullscreen = !isFullscreen
                 lastInteraction = System.currentTimeMillis()
             },
-            onFreqSeek = { f -> tunedFreq = f },
+            onFreqSeek = { f ->
+                tunedFreq = f
+                val n = playable.size
+                if (n > 0) scrubIndex = (((f - 88f) / 20f) * n).toInt().coerceIn(0, n - 1)
+                lastInteraction = System.currentTimeMillis()
+            },
             onReticleCoords = { lat, lon -> reticleLat = lat; reticleLon = lon },
             markerLat = markerLat,
             markerLon = markerLon,
@@ -284,7 +320,8 @@ fun IRadioScreen(
                     },
                     onAddUrl = { showAddDialog = true },
                     onOpenList = { showStationList = true },
-                    beatFlash = MusicPulse.beatFlash.floatValue
+                    beatFlash = MusicPulse.beatFlash.floatValue,
+                    onOpenBrowser = { showBrowser = true },
                 )
 
                 Spacer(modifier = Modifier.weight(1f))
@@ -315,7 +352,7 @@ fun IRadioScreen(
                         freqMhz = tunedFreq,
                         subtitle = when {
                             isBuffering -> "BUFFERING…"
-                            isPlaying -> "SIGNAL LOCKED • 128 KBPS"
+                            isPlaying -> if (currentStation.bitrate > 0) "SIGNAL LOCKED • ${currentStation.bitrate} KBPS" else "SIGNAL LOCKED • LIVE"
                             else -> playerStatus.ifBlank { "STANDBY" }
                         },
                         bands = MusicPulse.bands,
@@ -354,16 +391,17 @@ fun IRadioScreen(
 
         // ─── ПОЛНОЭКРАННЫЙ РЕЖИМ + ЗАСТАВКА ───
         if (isFullscreen || isIdle.value) {
+            // В полном экране касания проходят к глобусу (вращение, шкала); тап-ловушка только в простое
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        isFullscreen = false
-                        lastInteraction = System.currentTimeMillis()
-                    }
+                    .then(
+                        if (isFullscreen) Modifier
+                        else Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { lastInteraction = System.currentTimeMillis() }
+                    )
             ) {
                 IdleClock(
                     modifier = Modifier
@@ -378,7 +416,7 @@ fun IRadioScreen(
             FullscreenStrip(
                 modifier = Modifier.align(Alignment.BottomCenter),
                 name = currentStation.name,
-                freqMhz = tunedFreq,
+                counter = "${safeIndex + 1} / ${playable.size}",
                 isPlaying = isPlaying,
                 onPrev = { selectAt(safeIndex - 1) },
                 onPlayPause = {
@@ -437,7 +475,8 @@ fun IRadioScreen(
 }
 
 /**
- * Аудиоплеер интернет-потоков на базе MediaPlayer с таймаутом и понятным статусом.
+ * Аудиоплеер интернет-потоков на базе MediaPlayer: таймаут подключения 15 с,
+ * понятные статусы ошибок, реальная громкость, индикация буферизации.
  */
 class RadioPlayer(private val context: Context, private val scope: CoroutineScope) {
     private var mediaPlayer: MediaPlayer? = null
@@ -445,7 +484,24 @@ class RadioPlayer(private val context: Context, private val scope: CoroutineScop
     var isPlaying by mutableStateOf(false)
     var isBuffering by mutableStateOf(false)
     var status by mutableStateOf("")
-    var volume by mutableFloatStateOf(0.85f)
+
+    private val volumeState = mutableFloatStateOf(0.85f)
+
+    /** 0..1; применяется к текущему потоку сразу (раньше ползунок ничего не менял). */
+    var volume: Float
+        get() = volumeState.floatValue
+        set(v) {
+            val c = v.coerceIn(0f, 1f)
+            volumeState.floatValue = c
+            mediaPlayer?.let { runCatching { it.setVolume(c, c) } }
+        }
+
+    private fun errorText(what: Int, extra: Int): String = when (extra) {
+        -1004 -> "NETWORK ERROR"          // MEDIA_ERROR_IO
+        -1007, -1010 -> "FORMAT NOT SUPPORTED"
+        -110 -> "TIMEOUT"                 // MEDIA_ERROR_TIMED_OUT
+        else -> if (what == MediaPlayer.MEDIA_ERROR_SERVER_DIED) "PLAYER RESTART" else "STREAM ERROR ($what/$extra)"
+    }
 
     fun play(url: String) {
         stop()
@@ -460,38 +516,58 @@ class RadioPlayer(private val context: Context, private val scope: CoroutineScop
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .build()
             )
+            mp.setVolume(volume, volume)
             mp.setDataSource(url)
             mp.setOnPreparedListener { p ->
+                if (mediaPlayer !== p) return@setOnPreparedListener
                 p.start()
                 isPlaying = true
                 isBuffering = false
                 status = "LIVE"
+                watchdog?.cancel()
                 MusicPulse.attachExternal(context, p.audioSessionId)
             }
-            mp.setOnErrorListener { _, what, extra ->
-                isBuffering = false
-                isPlaying = false
-                status = "ERROR ($what/$extra)"
-                MusicPulse.detachExternal()
+            mp.setOnInfoListener { p, what, _ ->
+                if (mediaPlayer === p) {
+                    when (what) {
+                        MediaPlayer.MEDIA_INFO_BUFFERING_START -> { isBuffering = true; status = "BUFFERING…" }
+                        MediaPlayer.MEDIA_INFO_BUFFERING_END -> { isBuffering = false; status = "LIVE" }
+                    }
+                }
+                false
+            }
+            mp.setOnErrorListener { p, what, extra ->
+                if (mediaPlayer === p) {
+                    watchdog?.cancel()
+                    isBuffering = false
+                    isPlaying = false
+                    status = errorText(what, extra)
+                    MusicPulse.detachExternal()
+                }
                 true
             }
-            mp.setOnCompletionListener {
-                isPlaying = false
-                status = "DONE"
-                MusicPulse.detachExternal()
+            mp.setOnCompletionListener { p ->
+                if (mediaPlayer === p) {
+                    isPlaying = false
+                    status = "STREAM ENDED"
+                    MusicPulse.detachExternal()
+                }
             }
             mp.prepareAsync()
         } catch (t: Throwable) {
             isBuffering = false
             isPlaying = false
-            status = "ERROR: ${t.message}"
+            status = "BAD URL"
+            runCatching { mp.release() }
+            if (mediaPlayer === mp) mediaPlayer = null
+            return
         }
         watchdog?.cancel()
         watchdog = scope.launch {
             delay(15000)
             if (!isPlaying && isBuffering) {
-                status = "TIMEOUT"
                 stop()
+                status = "NO RESPONSE • TRY NEXT"
             }
         }
     }
@@ -544,14 +620,13 @@ private fun IdleClock(modifier: Modifier = Modifier) {
 private fun FullscreenStrip(
     modifier: Modifier = Modifier,
     name: String,
-    freqMhz: Float,
+    counter: String,
     isPlaying: Boolean,
     onPrev: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onExit: () -> Unit,
 ) {
-    val freqText = remember((freqMhz * 10f + 0.5f).toInt()) { String.format(java.util.Locale.US, "%.1f", freqMhz) + " MHz" }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -573,7 +648,7 @@ private fun FullscreenStrip(
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Text(freqText, color = Color(0xFFFF6B4A), fontSize = 12.sp)
+            Text(counter, color = Color(0xFFFF6B4A), fontSize = 12.sp)
             OrbitKeyCompact(Modifier.size(40.dp), onClick = onPrev) { Text("⏮", color = Color.White, fontSize = 16.sp) }
             OrbitKeyCompact(Modifier.size(44.dp), onClick = onPlayPause) {
                 Text(if (isPlaying) "❚❚" else "▶", color = Color.White, fontSize = 16.sp)
