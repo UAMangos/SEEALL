@@ -350,14 +350,26 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         }
     }
 
-    val me: CompassLocation? = gps.location
-    val myLat = me?.latitude ?: 50.4501
-    val myLon = me?.longitude ?: 30.5234
+    // Запасная точка: если настоящих координат нет или они подменены, показываем центр столицы своей страны.
+    val capital = remember { fallbackCapital(context) }
+    var waitedOut by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(12_000L)
+        waitedOut = true
+    }
+    val gpsStatus = gps.status
+    val gpsSpoof = gps.spoof
+    val real: CompassLocation? = if (gpsSpoof == 0) gps.location else null
+    val fixFailed = gpsSpoof != 0 || (real == null && (waitedOut || gpsStatus.startsWith("Нет разрешения") || gpsStatus.startsWith("Включите")))
+    val failJoke = remember(fixFailed, gpsSpoof != 0) { if (fixFailed) pickPlanetJoke(gpsSpoof != 0) else null }
+    val failReason = if (fixFailed) planetFailReason(gpsStatus, gpsSpoof) else null
+    val myLat = real?.latitude ?: capital.lat
+    val myLon = real?.longitude ?: capital.lon
 
     // Подпись «город, страна» под координатами: только по реальному GPS-фиксу, обновляется при смещении на ~5 км.
     val appContext = context.applicationContext
     var placeLabel by remember { mutableStateOf<String?>(null) }
-    val hasFix = me != null
+    val hasFix = real != null
     LaunchedEffect(hasFix, (myLat * 20.0).roundToInt(), (myLon * 20.0).roundToInt()) {
         if (hasFix) reverseGeocodeLabel(appContext, myLat, myLon)?.let { placeLabel = it }
     }
@@ -836,7 +848,9 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 MainInfoBlock(
                     myLat = myLat,
                     myLon = myLon,
-                    placeLabel = placeLabel,
+                    placeLabel = if (fixFailed) "${capital.name}, ${capital.country} · примерно" else placeLabel,
+                    approxJoke = failJoke,
+                    approxReason = failReason,
                     onExpand = {
                         AudioEngine.planetBreath()
                         fullscreen = true
@@ -1153,6 +1167,8 @@ private fun MainInfoBlock(
     myLat: Double,
     myLon: Double,
     placeLabel: String?,
+    approxJoke: String?,
+    approxReason: String?,
     onExpand: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1163,8 +1179,24 @@ private fun MainInfoBlock(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
+        if (approxJoke != null) {
+            Text(
+                text = approxJoke,
+                style = UiText.copy(color = Color.White.copy(alpha = 0.88f), fontSize = 13.sp, fontWeight = FontWeight.Medium, shadow = SoftShadow),
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                modifier = Modifier.padding(horizontal = 10.dp)
+            )
+            Text(
+                text = "причина: ${approxReason.orEmpty()}",
+                style = UiText.copy(color = Color.White.copy(alpha = 0.50f), fontSize = 11.sp, shadow = SoftShadow),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                modifier = Modifier.padding(horizontal = 10.dp)
+            )
+        }
         Text(
-            text = "ваши координаты",
+            text = if (approxJoke != null) "примерные координаты" else "ваши координаты",
             style = UiText.copy(
                 color = Color.White.copy(alpha = 0.55f),
                 fontSize = 12.sp,
