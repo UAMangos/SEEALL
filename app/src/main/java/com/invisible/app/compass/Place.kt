@@ -12,8 +12,19 @@ class Place(
     val tzId: String,
     val isCountry: Boolean,
     val countryName: String? = null,
-    val countryCode: String? = null
+    val countryCode: String? = null,
+    /** Область / штат / регион: нужна, чтобы различать одноимённые города в подсказках. */
+    val region: String? = null
 ) {
+    /** Копия с другой областью (остальные поля те же). */
+    fun withRegion(r: String?): Place = Place(ru, en, lat, lon, tzId, isCountry, countryName, countryCode, r)
+
+    /** Подпись под названием города: «область, страна». У стран пусто. */
+    val placeHint: String?
+        get() = if (isCountry) null
+        else listOfNotNull(region, countryName).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .joinToString(", ").ifEmpty { null }
+
     val title: String get() = if (ru.equals(en, true)) ru else "$ru · $en"
 
     val zone: ZoneId by lazy(LazyThreadSafetyMode.NONE) {

@@ -499,6 +499,8 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             countryCities = full.places
             countryError = full.remoteFailed && full.places.isEmpty()
             countryLoading = false
+            // одноимённым городам списка дописываем область (по одному запросу в секунду, в фоне)
+            repo.fillRegions(full.places) { upd -> countryCities = upd }
         }
     }
 
@@ -661,7 +663,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 null
             } else {
                 val rest = ghostRest(query, first.ru)
-                val hint = if (first.isCountry) "страна" else first.countryName
+                val hint = if (first.isCountry) "страна" else first.placeHint
                 if (rest.isEmpty() && hint.isNullOrBlank()) null else rest to hint
             }
         }
@@ -1502,7 +1504,7 @@ private fun SuggestionsPanel(
             }
             else -> {
                 for (p in visiblePlaces) {
-                    val subHint = if (p.isCountry) null else p.countryName
+                    val subHint = p.placeHint
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

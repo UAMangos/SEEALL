@@ -92,7 +92,11 @@ object PlaceNames {
                     val d = distanceKm(q.lat, q.lon, p.lat, p.lon)
                     (nameEq && d < 50.0) || (pc.isNotEmpty() && pc == qc && d < 5.0)
                 }
-                if (dup) break
+                if (dup) {
+                    // у встроенной записи области нет: берём её у дубля из интернета
+                    if (!p.isCountry && q.region.isNullOrBlank() && !p.region.isNullOrBlank()) out[i] = q.withRegion(p.region)
+                    break
+                }
             }
             if (!dup) {
                 out.add(p)
@@ -102,3 +106,4 @@ object PlaceNames {
         return out
     }
 }
+

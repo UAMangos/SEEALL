@@ -16,7 +16,21 @@ interface GeocodingApi {
         @Query("limit") limit: Int = 10,
         @Query("accept-language") language: String = "ru,en"
     ): List<NominatimPlace>
+
+    /** Обратный геокодинг до уровня области (zoom=5): нужен, чтобы подписать одноимённые города. */
+    @Headers("User-Agent: SEEALL-App/1.0 (com.invisible.app)")
+    @GET("reverse")
+    suspend fun reverse(
+        @Query("lat") lat: Double,
+        @Query("lon") lon: Double,
+        @Query("format") format: String = "jsonv2",
+        @Query("zoom") zoom: Int = 5,
+        @Query("addressdetails") addressDetails: Int = 1,
+        @Query("accept-language") language: String = "ru"
+    ): NominatimReverse
 }
+
+data class NominatimReverse(val address: NominatimAddress? = null)
 
 interface OverpassApi {
     /** [url] - полный адрес интерпретатора (основной сервер или зеркало). */
@@ -64,6 +78,10 @@ data class NominatimPlace(
 )
 
 data class NominatimAddress(
+    val state: String? = null,
+    val region: String? = null,
+    @SerializedName("state_district") val stateDistrict: String? = null,
+    val county: String? = null,
     val city: String? = null,
     val town: String? = null,
     val village: String? = null,

@@ -8,6 +8,7 @@ import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import okhttp3.OkHttpClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -164,8 +165,15 @@ class GeocodingRepository(context: Context) {
             tzId = timezone.orEmpty(),
             isCountry = isCountry,
             countryName = country,
-            countryCode = countryCode
+            countryCode = countryCode,
+            region = if (isCountry) null else cleanRegion(admin1, n)
         )
+    }
+
+    /** Область для подсказки: пусто, если совпадает с названием города (Москва, Киев и т.п.). */
+    private fun cleanRegion(region: String?, cityName: String): String? {
+        val r = region?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return if (PlaceNames.key(r) == PlaceNames.key(cityName)) null else r
     }
 
     /**
@@ -230,6 +238,45 @@ class GeocodingRepository(context: Context) {
             }
         }
         return Pair(emptyList(), true)
+    }
+
+    private val regionPrefs by lazy { appContext.getSharedPreferences("geo_regions", Context.MODE_PRIVATE) }
+
+    /**
+     * Дописывает область одноимённым городам списка (например, два «Новоселовка» в одной стране).
+     * Запросы идут по одному, не чаще раза в секунду (правило Nominatim), не больше [MAX_REGION_LOOKUPS] за раз;
+     * найденное запоминается на устройстве. После каждой найденной области вызывается [onUpdate] с новым списком.
+     */
+    suspend fun fillRegions(places: List<Place>, onUpdate: (List<Place>) -> Unit) = withContext(Dispatchers.IO) {
+        val counts = places.filter { !it.isCountry }.groupingBy { PlaceNames.key(it.ru) }.eachCount()
+        val need = places
+            .filter { !it.isCountry && it.region.isNullOrBlank() && (counts[PlaceNames.key(it.ru)] ?: 0) > 1 }
+            .take(MAX_REGION_LOOKUPS)
+        if (need.isEmpty()) return@withContext
+        var current = places
+        var networkCalls = 0
+        for (p in need) {
+            val rk = String.format(Locale.US, "%.2f,%.2f", p.lat, p.lon)
+            var region: String? = regionPrefs.getString(rk, null)
+            if (region.isNullOrBlank()) {
+                if (networkCalls > 0) delay(1100)
+                networkCalls++
+                region = try {
+                    val a = api.reverse(p.lat, p.lon).address
+                    cleanRegion(a?.state ?: a?.region ?: a?.stateDistrict ?: a?.county, p.ru)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                if (!region.isNullOrBlank()) regionPrefs.edit().putString(rk, region).apply()
+            }
+            if (!region.isNullOrBlank()) {
+                val found = region
+                current = current.map { if (it === p) it.withRegion(found) else it }
+                onUpdate(current)
+            }
+        }
     }
 
     private fun cacheLocked(key: String, places: List<Place>) {
@@ -315,7 +362,8 @@ class GeocodingRepository(context: Context) {
             tzId = tzId,
             isCountry = isCountry,
             countryName = country,
-            countryCode = addr?.countryCode
+            countryCode = addr?.countryCode,
+            region = if (isCountry) null else cleanRegion(addr?.state ?: addr?.region ?: addr?.stateDistrict ?: addr?.county, name)
         )
     }
 
@@ -355,22 +403,24 @@ class GeocodingRepository(context: Context) {
         val tzId: String = "",
         val isCountry: Boolean = false,
         val countryName: String? = null,
-        val countryCode: String? = null
+        val countryCode: String? = null,
+        val region: String? = null
     ) {
-        fun toPlace(): Place = Place(ru, en, lat, lon, tzId, isCountry, countryName, countryCode)
+        fun toPlace(): Place = Place(ru, en, lat, lon, tzId, isCountry, countryName, countryCode, region)
 
         companion object {
             fun from(p: Place): CachedPlace = CachedPlace(
                 ru = p.ru, en = p.en, lat = p.lat, lon = p.lon,
                 tzId = p.tzId, isCountry = p.isCountry,
-                countryName = p.countryName, countryCode = p.countryCode
+                countryName = p.countryName, countryCode = p.countryCode, region = p.region
             )
         }
     }
 
     companion object {
         private const val MAX_ENTRIES = 300
-        private const val CACHE_VERSION = 2
+        private const val MAX_REGION_LOOKUPS = 24
+        private const val CACHE_VERSION = 3
         private const val TTL_MS = 30L * 24L * 60L * 60L * 1000L
         private val WATER_CLASSES = setOf("natural", "waterway", "water", "seamark", "marine")
         private val CITY_FEATURES = setOf("PPLC", "PPLA", "PPLA2", "PPLA3", "PPLA4", "PPLA5", "PPL", "PPLG", "PPLS", "PPLL")
