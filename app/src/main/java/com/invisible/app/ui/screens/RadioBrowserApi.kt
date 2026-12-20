@@ -1,5 +1,7 @@
 package com.invisible.app.ui.screens
 
+import android.content.Context
+import android.telephony.TelephonyManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -20,9 +22,27 @@ data class CountryInfo(val code: String, val name: String)
 /** Результат определения ближайшей страны офлайн-таблицей. */
 data class NearestCountry(val code: String, val name: String, val lat: Double, val lon: Double)
 
+/** Результат запроса станций: пустой список может означать как «ничего нет», так и сбой сети. */
+data class RadioStationsResult(val stations: List<RadioStation>, val failed: Boolean = false)
+
+/**
+ * Страна устройства: сеть или SIM (без разрешений), запасной вариант — регион системы.
+ * Используется и стартовым каталогом, и точкой «Вы» на глобусе, чтобы они не расходились.
+ */
+fun deviceCountry(context: Context): String {
+    try {
+        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        val net = tm?.networkCountryIso.orEmpty()
+        val c = if (net.length == 2) net else tm?.simCountryIso.orEmpty()
+        if (c.length == 2) return c.uppercase(Locale.ROOT)
+    } catch (_: Exception) {
+    }
+    return Locale.getDefault().country.uppercase(Locale.ROOT)
+}
+
 /**
  * Клиент открытого API Radio Browser (только HttpURLConnection, без зависимостей).
- * Базовые адреса перебираются по очереди; ответы кэшируются в памяти.
+ * Запросы начинаются с последнего удачного зеркала, остальные перебираются по очереди; ответы кэшируются в памяти (LRU).
  */
 object RadioBrowserApi {
 
@@ -33,18 +53,19 @@ object RadioBrowserApi {
     )
 
     private const val UA = "SEEALL/1.0"
-    private const val TIMEOUT_MS = 8000
-    private const val COMMON = "&hidebroken=true&order=votes&reverse=true"
+    private const val CONNECT_TIMEOUT_MS = 4000
+    private const val READ_TIMEOUT_MS = 8000
 
-    // кэш в памяти: url -> json (ограничен по размеру)
-    private val cache = LinkedHashMap<String, String>(64)
+    /** Последнее ответившее зеркало: следующие запросы не ждут таймаут на проблемном узле. */
+    @Volatile
+    private var preferredBase: String = BASES.first()
+
+    // кэш в памяти: url -> json (LRU, ограничен по размеру)
     private const val CACHE_MAX = 96
+    private val cache = LinkedHashMap<String, String>(64, 0.75f, true)
 
-    private data class CachedCountries(val list: List<CountryInfo>)
-
-    private var countryCache: CachedCountries? = null
-
-    private fun baseUrl(path: String): String = BASES.first() + path
+    @Volatile
+    private var countryCache: List<CountryInfo>? = null
 
     private fun httpGet(url: String): String? {
         synchronized(cache) { cache[url] }?.let { return it }
@@ -53,8 +74,8 @@ object RadioBrowserApi {
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", UA)
                 setRequestProperty("Accept", "application/json")
-                connectTimeout = TIMEOUT_MS
-                readTimeout = TIMEOUT_MS
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
             }
         } catch (_: Exception) {
             return null
@@ -66,8 +87,13 @@ object RadioBrowserApi {
             } else {
                 val body = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
                 synchronized(cache) {
-                    if (cache.size >= CACHE_MAX) cache.clear()
                     cache[url] = body
+                    while (cache.size > CACHE_MAX) {
+                        val it = cache.entries.iterator()
+                        if (!it.hasNext()) break
+                        it.next()
+                        it.remove()
+                    }
                 }
                 body
             }
@@ -79,16 +105,16 @@ object RadioBrowserApi {
     }
 
     private suspend fun get(path: String): String? = withContext(Dispatchers.IO) {
-        val primary = baseUrl(path)
-        val order = ArrayList<String>()
-        order.add(primary)
-        for (b in BASES) {
-            val u = b + path
-            if (u != primary && u !in order) order.add(u)
-        }
-        for (u in order) {
-            val body = httpGet(u)
-            if (body != null) return@withContext body
+        val order = ArrayList<String>(BASES.size)
+        val pref = preferredBase
+        if (pref in BASES) order.add(pref)
+        for (b in BASES) if (b !in order) order.add(b)
+        for (base in order) {
+            val body = httpGet(base + path)
+            if (body != null) {
+                preferredBase = base
+                return@withContext body
+            }
         }
         null
     }
@@ -99,48 +125,61 @@ object RadioBrowserApi {
     const val PAGE = 200
 
     /**
-     * Поиск по названию/городу/стране и/или коду страны. Без параметров — «Топ мира» по голосам.
+     * Поиск станций по названию и/или коду страны. Без параметров — «Топ мира» по голосам.
      * offset — для подгрузки следующих страниц. https-потоки идут первыми (порядок по голосам внутри групп).
+     * При сетевой ошибке возвращает пустой список; чтобы отличить её от пустого результата, используйте [searchStationsResult].
      */
     suspend fun searchStations(
         query: String? = null,
         countryCode: String? = null,
-        countryName: String? = null,
         limit: Int = PAGE,
         offset: Int = 0,
-    ): List<RadioStation> = withContext(Dispatchers.IO) {
+    ): List<RadioStation> = searchStationsResult(query, countryCode, limit, offset).stations
+
+    /** То же, что [searchStations], но с флагом [RadioStationsResult.failed] при недоступности всех зеркал. */
+    suspend fun searchStationsResult(
+        query: String? = null,
+        countryCode: String? = null,
+        limit: Int = PAGE,
+        offset: Int = 0,
+    ): RadioStationsResult = withContext(Dispatchers.IO) {
         val params = StringBuilder()
-        if (!countryCode.isNullOrBlank()) params.append("&countrycodeexact=").append(encode(countryCode))
-        if (!countryName.isNullOrBlank()) params.append("&country=").append(encode(countryName))
-        if (!query.isNullOrBlank()) params.append("&name=").append(encode(query))
+        if (!countryCode.isNullOrBlank()) {
+            // В /json/stations/search фильтр по ISO-коду страны называется countrycode (не countrycodeexact —
+            // этот параметр сервер молча игнорирует и отдаёт мировой топ).
+            params.append("&countrycode=").append(encode(countryCode.trim().uppercase(Locale.ROOT)))
+        }
+        if (!query.isNullOrBlank()) params.append("&name=").append(encode(query.trim()))
         if (params.length == 0) params.append("&name=")
         val path = "/json/stations/search?hidebroken=true&order=votes&reverse=true" +
             "&limit=$limit&offset=$offset" + params.toString()
-        val raw = get(path) ?: return@withContext emptyList()
-        RadioStation.fromJsonArray(raw).sortedBy { if (it.isHttps) 0 else 1 }
+        val raw = get(path) ?: return@withContext RadioStationsResult(emptyList(), failed = true)
+        RadioStationsResult(
+            stations = RadioStation.fromJsonArray(raw).sortedBy { if (it.isHttps) 0 else 1 },
+            failed = false
+        )
     }
 
     /** Все страны из API (кэшируется). */
     suspend fun countries(): List<CountryInfo> = withContext(Dispatchers.IO) {
-        countryCache?.list ?: run {
-            val raw = get("/json/countries") ?: return@withContext emptyList<CountryInfo>()
-            val list = try {
-                val arr = JSONArray(raw)
-                val out = ArrayList<CountryInfo>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val code = o.optString("iso_3166_1").uppercase()
-                    if (code.length != 2) continue
-                    out.add(CountryInfo(code, o.optString("name").ifBlank { code }))
-                }
-                out
-            } catch (_: Exception) {
-                emptyList()
+        countryCache?.let { return@withContext it }
+        val raw = get("/json/countries") ?: return@withContext emptyList<CountryInfo>()
+        val list = try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<CountryInfo>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val code = o.optString("iso_3166_1").uppercase(Locale.ROOT)
+                if (code.length != 2) continue
+                out.add(CountryInfo(code, o.optString("name").ifBlank { code }))
             }
-            // пустой список (нет сети) не кэшируем, чтобы повторить запрос позже
-            if (list.isNotEmpty()) countryCache = CachedCountries(list)
-            list
+            out
+        } catch (_: Exception) {
+            emptyList()
         }
+        // пустой список (нет сети) не кэшируем, чтобы повторить запрос позже
+        if (list.isNotEmpty()) countryCache = list
+        list
     }
 
     // ─── Офлайн-таблица центров ~190 стран для «Найти рядом с прицелом» ───
@@ -194,8 +233,14 @@ RE -21.1 55.5;AX 60.2 20
 
     /** Название страны по ISO-коду на языке системы (без таблицы названий). */
     fun countryName(code: String): String {
-        val n = Locale("", code.uppercase()).getDisplayCountry(Locale.getDefault())
-        return if (n.isBlank() || n.equals(code, true)) code.uppercase() else n
+        val cc = code.trim().uppercase(Locale.ROOT)
+        if (cc.length != 2) return cc
+        val n = try {
+            Locale.Builder().setRegion(cc).build().getDisplayCountry(Locale.getDefault())
+        } catch (_: Exception) {
+            ""
+        }
+        return if (n.isBlank() || n.equals(cc, true)) cc else n
     }
 
     /** Ближайшая страна по lat/lon: расстояние до центра минус 0.7 радиуса страны. */
@@ -217,14 +262,14 @@ RE -21.1 55.5;AX 60.2 20
     /** Центр страны по коду (для маркера станции без координат). */
     fun centerOf(code: String?): NearestCountry? {
         if (code.isNullOrBlank()) return null
-        val l = BY_CODE[code.uppercase()] ?: return null
+        val l = BY_CODE[code.uppercase(Locale.ROOT)] ?: return null
         return NearestCountry(l.code, countryName(l.code), l.lat, l.lon)
     }
 
     /** Условный радиус страны из таблицы, км (150, если страны нет в таблице). */
     fun radiusKmOf(code: String?): Double {
         if (code.isNullOrBlank()) return 150.0
-        return BY_CODE[code.uppercase()]?.radiusKm ?: 150.0
+        return BY_CODE[code.uppercase(Locale.ROOT)]?.radiusKm ?: 150.0
     }
 
     /** Расстояние между двумя точками, км (для сортировки «Рядом»). */
@@ -257,4 +302,12 @@ fun RadioStation.mapLatLon(): Pair<Float, Float>? {
     val jLat = (((h and 0xFF) / 255f) - 0.5f) * 3f
     val jLon = ((((h shr 8) and 0xFF) / 255f) - 0.5f) * 3f
     return (c.lat + jLat).toFloat() to (c.lon + jLon).toFloat()
+}
+
+/** Обрезает строку по числу UTF-16 символов, не разрывая суррогатную пару (эмодзи/редкие иероглифы). */
+fun radioTruncate(s: String, maxChars: Int): String {
+    if (s.length <= maxChars) return s
+    var end = maxChars.coerceAtLeast(0)
+    if (end > 0 && Character.isHighSurrogate(s[end - 1])) end--
+    return s.substring(0, end)
 }

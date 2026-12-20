@@ -31,8 +31,8 @@ private val RcPink = Color(0xFFFF4FD8)
 private val RcLime = Color(0xFFB6FF3C)
 private val RcWhite = Color(0xFFEFFFFF)
 
-/** Сколько станций страны показываем (вышек и подписей в пуле). */
-const val RC_MAX = 12
+/** Сколько вышек рисует слой страны: активная станция + 4 других (или 5 топ, если активная из другой страны). */
+const val RC_MAX = 5
 
 /** Через сколько секунд без касаний и смены станции COUNTRY сам возвращается в FOCUS. */
 const val RC_IDLE_S = 10f
@@ -56,7 +56,7 @@ fun rcZoomFor(radiusKm: Double): Float {
 }
 
 /**
- * Режим COUNTRY: неоновые вышки до 12 станций выбранной страны и пул подписей.
+ * Режим COUNTRY: неоновые вышки до 5 станций выбранной страны и пул подписей.
  * Все массивы создаются один раз; в кадре (update, draw, labelX/labelY/labelAlpha, hitTower) нет аллокаций.
  * Позиция вышки = [mapLatLon] станции, то же место, где слой сигнала ставит антенну активной станции.
  */
@@ -64,6 +64,7 @@ class RadioCountryLayer {
 
     private var n = 0
     private val stations = arrayOfNulls<RadioStation>(RC_MAX)
+    private val codes = Array(RC_MAX) { "" }
     private val ex = FloatArray(RC_MAX)
     private val ey = FloatArray(RC_MAX)
     private val ez = FloatArray(RC_MAX)
@@ -76,6 +77,7 @@ class RadioCountryLayer {
     private val hy = FloatArray(RC_MAX)
     private val ha = FloatArray(RC_MAX)
     private val order = IntArray(RC_MAX)
+    private val placed = IntArray(RC_MAX)
 
     private var activeIdx = -1
     private var activeId: String? = null
@@ -87,8 +89,11 @@ class RadioCountryLayer {
     private var strokeU = 0f
     private var ringStroke = Stroke(1.5f)
 
-    /** Список страны (до [RC_MAX]); возвращает подписи в том же порядке, что и вышки. Вызывать вне кадра. */
-    fun setStations(list: List<RadioStation>, currentId: String?): List<String> {
+    /**
+     * Список страны (до [RC_MAX]); возвращает подписи в том же порядке, что и вышки.
+     * [fallbackCode] - код страны для флага у станции без собственного countryCode. Вызывать вне кадра.
+     */
+    fun setStations(list: List<RadioStation>, currentId: String?, fallbackCode: String = ""): List<String> {
         val names = ArrayList<String>(RC_MAX)
         var k = 0
         for (s in list) {
@@ -100,10 +105,14 @@ class RadioCountryLayer {
             ey[k] = kotlin.math.cos(la0) * kotlin.math.sin(lo0)
             ez[k] = kotlin.math.sin(la0)
             stations[k] = s
-            names.add(s.name.trim().take(24))
+            codes[k] = s.countryCode.ifBlank { fallbackCode }
+            names.add(radioTruncate(s.name.trim(), 24))
             k++
         }
-        for (i in k until RC_MAX) stations[i] = null
+        for (i in k until RC_MAX) {
+            stations[i] = null
+            codes[i] = ""
+        }
         n = k
         for (i in 0 until RC_MAX) {
             la[i] = 0f
@@ -114,9 +123,11 @@ class RadioCountryLayer {
         return names
     }
 
+    /** Очистка списка: в HOME вышки страны не рисуются. */
     fun clearStations() {
         for (i in 0 until RC_MAX) {
             stations[i] = null
+            codes[i] = ""
             la[i] = 0f
             ha[i] = 0f
         }
@@ -144,11 +155,15 @@ class RadioCountryLayer {
         idleS = 0f
     }
 
-    /** Шаг за кадр. true один раз, когда в COUNTRY прошло [RC_IDLE_S] секунд бездействия. */
-    fun update(dt: Float, inCountry: Boolean): Boolean {
+    /**
+     * Шаг за кадр. [inCountry] - включён ли таймер автовозврата (только режим COUNTRY);
+     * [visible] - показывать ли слой (COUNTRY или мягкий слой топ-станций страны вещания в FOCUS).
+     * true один раз, когда в COUNTRY прошло [RC_IDLE_S] секунд бездействия.
+     */
+    fun update(dt: Float, inCountry: Boolean, visible: Boolean = inCountry): Boolean {
         t += dt
-        amt += ((if (inCountry) 1f else 0f) - amt) * (1f - exp(-dt / 0.35f))
-        if (amt < 0.002f && !inCountry) amt = 0f
+        amt += ((if (visible) 1f else 0f) - amt) * (1f - exp(-dt / 0.35f))
+        if (amt < 0.002f && !visible) amt = 0f
         if (!inCountry) {
             idleS = 0f
             return false
@@ -228,18 +243,22 @@ class RadioCountryLayer {
             val py = dx * inv
             crossbar(ds, col, bx + dx * 0.55f, by + dy * 0.55f, px, py, 5.0f * u, a)
             crossbar(ds, col, bx + dx * 0.78f, by + dy * 0.78f, px, py, 3.2f * u, a)
-            // пульсирующая верхушка
+            // верхушка
             ds.drawCircle(col.copy(alpha = 0.10f * a), (14f + 6f * pulse) * u, tip)
             ds.drawCircle(col.copy(alpha = 0.26f * a), (8f + 3f * pulse) * u, tip)
             ds.drawCircle(col.copy(alpha = 0.65f * a), 4.2f * u, tip)
             ds.drawCircle(RcWhite.copy(alpha = a), 1.9f * u, tip)
+
+            // флаг страны у основания вышки
+            val fc = codes[i]
+            if (fc.isNotBlank()) RadioFlagBadge.draw(ds, bx + 10f * u, by + 7f * u, u, fc, 8f, a, col)
 
             // место подписи: над верхушкой
             lx[i] = tx
             ly[i] = ty - 9f * u
             la[i] = a
         }
-        declutter(u)
+        declutter(u, hgt)
     }
 
     private fun crossbar(ds: DrawScope, col: Color, mx: Float, my: Float, px: Float, py: Float, half: Float, a: Float) {
@@ -252,8 +271,12 @@ class RadioCountryLayer {
         )
     }
 
-    /** Лёгкое разведение подписей по вертикали: сортировка вставками по Y, перекрывшаяся подпись сдвигается вниз. */
-    private fun declutter(u: Float) {
+    /**
+     * Простое расталкивание подписей: видимые подписи сортируются по Y (сверху вниз), перекрывшаяся
+     * по горизонтали сдвигается вниз под уже размещённую. Если сдвиг получается слишком большим
+     * (подпись «уезжает» от своей вышки) или выходит за нижний край экрана — подпись скрывается.
+     */
+    private fun declutter(u: Float, screenH: Float) {
         var m = 0
         for (i in 0 until n) {
             if (la[i] <= 0.01f) continue
@@ -267,12 +290,26 @@ class RadioCountryLayer {
         }
         val gap = RC_LABEL_GAP_DP * u
         val wd = RC_LABEL_W_DP * u * 0.9f
-        for (a in 1 until m) {
+        val maxShift = gap * 2.2f
+        var pc = 0
+        for (a in 0 until m) {
             val ia = order[a]
-            for (b in 0 until a) {
-                val ib = order[b]
-                if (abs(lx[ia] - lx[ib]) < wd && ly[ia] - ly[ib] < gap) ly[ia] = ly[ib] + gap
+            val baseY = ly[ia]
+            var needY = baseY
+            for (b in 0 until pc) {
+                val ib = placed[b]
+                if (abs(lx[ia] - lx[ib]) < wd) {
+                    val below = ly[ib] + gap
+                    if (below > needY) needY = below
+                }
             }
+            if (needY - baseY > maxShift || needY > screenH - 4f * u) {
+                // не помещается рядом со своей вышкой — скрываем подпись (сама вышка остаётся и нажимается)
+                la[ia] = 0f
+                continue
+            }
+            ly[ia] = needY
+            placed[pc++] = ia
         }
     }
 

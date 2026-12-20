@@ -1,9 +1,8 @@
 package com.invisible.app.ui.screens
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -24,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 // Общая палитра экрана радио
@@ -91,7 +93,8 @@ fun RadioStationPlate(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val drag = remember { Animatable(0f) }
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
     var widthPx by remember { mutableFloatStateOf(1f) }
     val prevCb by rememberUpdatedState(onPrev)
     val nextCb by rememberUpdatedState(onNext)
@@ -100,27 +103,46 @@ fun RadioStationPlate(
     Box(
         modifier
             .fillMaxWidth()
-            .height(92.dp)
+            .heightIn(min = 92.dp)
             .clip(shape)
             .background(RadioGlass)
             .border(1.dp, RadioGlassEdge, shape)
             .onSizeChanged { widthPx = it.width.toFloat() }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
-                    onDragStart = { scope.launch { drag.stop() } },
-                    onDragEnd = { scope.launch { settlePlate(drag, widthPx, prevCb, nextCb) } },
-                    onDragCancel = { scope.launch { drag.animateTo(0f) } },
+                    onDragStart = {
+                        settleJob?.cancel()
+                        settleJob = null
+                    },
+                    onDragEnd = {
+                        val start = dragX
+                        settleJob?.cancel()
+                        settleJob = scope.launch {
+                            settlePlate(start, widthPx, prevCb, nextCb) { dragX = it }
+                        }
+                    },
+                    onDragCancel = {
+                        val start = dragX
+                        settleJob?.cancel()
+                        settleJob = scope.launch {
+                            animate(start, 0f, animationSpec = spring(stiffness = 500f)) { value, _ ->
+                                dragX = value
+                            }
+                        }
+                    },
                     onHorizontalDrag = { change, dx ->
                         change.consume()
-                        scope.launch { drag.snapTo(drag.value + dx) }
+                        // Без корутины на каждое событие: смещение обновляется синхронно в кадре жеста.
+                        dragX = (dragX + dx).coerceIn(-widthPx * 0.45f, widthPx * 0.45f)
                     }
                 )
             }
     ) {
         Row(
             Modifier
-                .fillMaxSize()
-                .graphicsLayer { translationX = drag.value },
+                .fillMaxWidth()
+                .heightIn(min = 92.dp)
+                .graphicsLayer { translationX = dragX },
             verticalAlignment = Alignment.CenterVertically
         ) {
             PlateSlot("была", prev, 0.42f, Modifier.weight(1f), null)
@@ -131,25 +153,25 @@ fun RadioStationPlate(
 }
 
 private suspend fun settlePlate(
-    drag: Animatable<Float, AnimationVector1D>,
+    startX: Float,
     w: Float,
     onPrev: () -> Unit,
-    onNext: () -> Unit
+    onNext: () -> Unit,
+    setX: (Float) -> Unit
 ) {
-    val v = drag.value
     val slot = w / 3f
     when {
-        v > w * 0.16f -> {
-            drag.animateTo(slot, tween(130))
+        startX > w * 0.16f -> {
+            animate(startX, slot, animationSpec = tween(130)) { value, _ -> setX(value) }
             onPrev()
-            drag.snapTo(0f)
+            setX(0f)
         }
-        v < -w * 0.16f -> {
-            drag.animateTo(-slot, tween(130))
+        startX < -w * 0.16f -> {
+            animate(startX, -slot, animationSpec = tween(130)) { value, _ -> setX(value) }
             onNext()
-            drag.snapTo(0f)
+            setX(0f)
         }
-        else -> drag.animateTo(0f, spring(stiffness = 500f))
+        else -> animate(startX, 0f, animationSpec = spring(stiffness = 500f)) { value, _ -> setX(value) }
     }
 }
 

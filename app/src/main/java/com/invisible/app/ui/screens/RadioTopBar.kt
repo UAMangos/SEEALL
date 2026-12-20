@@ -26,7 +26,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +59,7 @@ fun RadioTopBar(
     onQueryChange: (String) -> Unit,
     hits: List<RadioSearchHit>,
     searching: Boolean,
+    searchFailed: Boolean,
     onPickHit: (RadioSearchHit) -> Unit,
     onSearchDone: () -> Unit,
     onBack: () -> Unit,
@@ -67,15 +71,15 @@ fun RadioTopBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // ← Назад: выход на главный экран приложения
+            // ← Назад: в HOME при непустом поиске сначала очищает его (как системный Back)
             Box(
                 Modifier
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .background(RadioGlass)
-                    .border(1.dp, RadioGlassEdge, RoundedCornerShape(22.dp))
+                    .border(1.dp, RadioGlassEdge, RoundedCornerShape(24.dp))
                     .semantics { contentDescription = "Назад" }
-                    .clickable(onClick = onBack)
+                    .clickable(role = Role.Button, onClick = onBack)
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -86,11 +90,11 @@ fun RadioTopBar(
             Row(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .background(RadioGlass)
-                    .border(1.dp, RadioGlassEdge, RoundedCornerShape(22.dp))
-                    .padding(horizontal = 12.dp),
+                    .border(1.dp, RadioGlassEdge, RoundedCornerShape(24.dp))
+                    .padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("🔍", fontSize = 14.sp)
@@ -113,25 +117,27 @@ fun RadioTopBar(
                 if (query.isNotEmpty()) {
                     Box(
                         Modifier
-                            .size(28.dp)
+                            .size(48.dp)
                             .semantics { contentDescription = "Очистить поиск" }
-                            .clickable { onQueryChange("") },
+                            .clickable(role = Role.Button) { onQueryChange("") },
                         contentAlignment = Alignment.Center
                     ) {
                         Text("✕", color = RadioDim, fontSize = 14.sp)
                     }
+                } else {
+                    Spacer(Modifier.width(12.dp))
                 }
             }
 
             // ♥ текущая станция в избранное
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(RadioGlass)
                     .border(1.dp, if (isFavorite) RadioPink.copy(alpha = 0.7f) else RadioGlassEdge, CircleShape)
                     .semantics { contentDescription = if (isFavorite) "Убрать из избранного" else "В избранное" }
-                    .clickable(onClick = onToggleFavorite),
+                    .clickable(role = Role.Button, onClick = onToggleFavorite),
                 contentAlignment = Alignment.Center
             ) {
                 Text("♥", color = if (isFavorite) RadioPink else RadioDim, fontSize = 20.sp)
@@ -144,9 +150,9 @@ fun RadioTopBar(
         Row(
             Modifier
                 .align(Alignment.CenterHorizontally)
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(RadioGlass)
-                .border(1.dp, RadioGlassEdge, RoundedCornerShape(20.dp))
+                .border(1.dp, RadioGlassEdge, RoundedCornerShape(24.dp))
                 .padding(3.dp)
         ) {
             ModeChip("🌍 Эфир", mode == RadioListMode.AIR) { onModeChange(RadioListMode.AIR) }
@@ -167,8 +173,12 @@ fun RadioTopBar(
             ) {
                 if (hits.isEmpty()) {
                     Text(
-                        text = if (searching) "поиск…" else "ничего не найдено",
-                        color = RadioDim,
+                        text = when {
+                            searching -> "поиск…"
+                            searchFailed -> "нет сети · не удалось выполнить поиск"
+                            else -> "ничего не найдено"
+                        },
+                        color = if (!searching && searchFailed) RadioPink else RadioDim,
                         fontSize = 14.sp,
                         modifier = Modifier.padding(16.dp)
                     )
@@ -188,10 +198,15 @@ private val Color0A1224 = androidx.compose.ui.graphics.Color(0xF20A1224)
 private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .clip(RoundedCornerShape(17.dp))
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(21.dp))
             .background(if (selected) RadioCyan.copy(alpha = 0.18f) else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .semantics {
+                this.selected = selected
+                role = Role.Tab
+            }
+            .clickable(role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -222,7 +237,8 @@ private fun HitRow(hit: RadioSearchHit, onPick: (RadioSearchHit) -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clickable { onPick(hit) }
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button) { onPick(hit) }
             .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         Text(title, color = RadioInk, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

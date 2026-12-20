@@ -17,25 +17,29 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.invisible.app.audio.MusicPulse
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
- * Плеер интернет-потоков на MediaPlayer.
+ * Плеер интернет-потоков на MediaPlayer. Все операции с MediaPlayer идут на главном потоке
+ * (там же, где создаётся плеер и приходят его callbacks), поэтому освобождение не гоняется с onPrepared.
  *  - AudioFocus: пауза при потере фокуса, приглушение при "ducking", возврат при временной потере;
  *  - ACTION_AUDIO_BECOMING_NOISY (выдернули наушники): пауза; приёмник зарегистрирован как RECEIVER_NOT_EXPORTED;
  *  - автопереподключение до [MAX_RETRIES] раз при обрыве потока (счётчик сбрасывается после 20 с стабильного эфира);
- *  - MediaPlayer освобождается (stop/reset/release) в Dispatchers.IO, главный поток не блокируется.
- * [scope] - основной скоуп экрана (таймеры, переподключение); освобождение плееров идёт в собственном IO-скоупе.
+ *  - watchdog на подключение и на зависшую буферизацию;
+ *  - Visualizer (MusicPulse) подключается только когда разрешена реакция на музыку и есть RECORD_AUDIO.
+ * [scope] - основной скоуп экрана (таймеры, переподключение).
  */
-class RadioPlayer(context: Context, private val scope: CoroutineScope) {
+class RadioPlayer(
+    context: Context,
+    private val scope: CoroutineScope,
+    pulseEnabled: Boolean = false
+) {
 
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val attrs: AudioAttributes = AudioAttributes.Builder()
@@ -45,14 +49,17 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
 
     private var mediaPlayer: MediaPlayer? = null
     private var watchdog: Job? = null
+    private var bufferWatchdog: Job? = null
     private var reconnectJob: Job? = null
     private var stableJob: Job? = null
 
     private var currentUrl: String? = null
+    private var currentSessionId: Int = -1
     private var wantPlaying = false
     private var retries = 0
     private var pausedByFocus = false
     private var ducked = false
+    private var pulseAllowed = pulseEnabled
     private var focusRequest: AudioFocusRequest? = null
     private var noisyRegistered = false
 
@@ -78,8 +85,8 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
             applyVolume()
         }
 
-    /** Пользователь хочет эфир (идёт воспроизведение, буферизация или переподключение). */
-    val isActive: Boolean get() = wantPlaying
+    /** Эфир реально идёт или подключается (пауза по временной потере фокуса сюда не входит). */
+    val isActive: Boolean get() = wantPlaying && !pausedByFocus
 
     private fun effectiveVolume(): Float = volumeState.floatValue * (if (ducked) 0.3f else 1f)
 
@@ -87,6 +94,28 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
         val mp = mediaPlayer ?: return
         val v = effectiveVolume()
         runCatching { mp.setVolume(v, v) }
+    }
+
+    // ---------------------------------------------------------------- пульс музыки
+
+    /** Включает/выключает подключение анализатора к текущему потоку (настройка «в такт музыки»). */
+    fun setPulseEnabled(enabled: Boolean) {
+        pulseAllowed = enabled
+        syncPulse()
+    }
+
+    /** Перепроверяет разрешение RECORD_AUDIO и переподключает/отключает анализатор. */
+    fun refreshPulse() {
+        syncPulse()
+    }
+
+    private fun syncPulse() {
+        val session = currentSessionId
+        if (pulseAllowed && session > 0 && (isPlaying || isBuffering) && MusicPulse.hasPermission(appContext)) {
+            MusicPulse.attachExternal(appContext, session)
+        } else {
+            MusicPulse.detachExternal()
+        }
     }
 
     // ---------------------------------------------------------------- фокус и наушники
@@ -104,7 +133,6 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
                     isPlaying = false
                     isBuffering = false
                     status = "ПАУЗА"
-                    MusicPulse.detachExternal()
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
@@ -171,6 +199,7 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
         wantPlaying = true
         retries = 0
         pausedByFocus = false
+        ducked = false
         if (!requestFocus()) {
             wantPlaying = false
             isPlaying = false
@@ -188,6 +217,7 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
     fun stop(text: String = "") {
         wantPlaying = false
         pausedByFocus = false
+        ducked = false
         cancelJobs()
         releaseMediaPlayer()
         abandonFocus()
@@ -209,6 +239,7 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
         isPlaying = false
         val mp = MediaPlayer()
         mediaPlayer = mp
+        currentSessionId = mp.audioSessionId
         try {
             mp.setAudioAttributes(attrs)
             val v = effectiveVolume()
@@ -216,17 +247,26 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
             mp.setDataSource(url)
             mp.setOnPreparedListener { p ->
                 if (mediaPlayer !== p) return@setOnPreparedListener
-                p.start()
+                try {
+                    p.start()
+                } catch (_: Throwable) {
+                    onStreamLost(p, "ОШИБКА ЗАПУСКА")
+                    return@setOnPreparedListener
+                }
                 isPlaying = true
                 isBuffering = false
                 status = "В ЭФИРЕ"
                 watchdog?.cancel()
+                watchdog = null
+                bufferWatchdog?.cancel()
+                bufferWatchdog = null
                 stableJob?.cancel()
                 stableJob = scope.launch {
                     delay(STABLE_MS)
                     retries = 0
                 }
-                MusicPulse.attachExternal(appContext, p.audioSessionId)
+                currentSessionId = p.audioSessionId
+                syncPulse()
             }
             mp.setOnInfoListener { p, what, _ ->
                 if (mediaPlayer === p) {
@@ -234,10 +274,13 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
                         MediaPlayer.MEDIA_INFO_BUFFERING_START -> {
                             isBuffering = true
                             status = "БУФЕР…"
+                            armBufferWatchdog(p)
                         }
                         MediaPlayer.MEDIA_INFO_BUFFERING_END -> {
+                            bufferWatchdog?.cancel()
+                            bufferWatchdog = null
                             isBuffering = false
-                            status = "В ЭФИРЕ"
+                            status = if (isPlaying) "В ЭФИРЕ" else "ПОДКЛЮЧЕНИЕ…"
                         }
                     }
                 }
@@ -251,21 +294,34 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
                 onStreamLost(p, "ЭФИР ПРЕРВАН")
             }
             mp.prepareAsync()
-        } catch (t: Throwable) {
-            if (mediaPlayer === mp) mediaPlayer = null
-            ioRelease(mp)
+        } catch (_: Throwable) {
+            if (mediaPlayer === mp) {
+                mediaPlayer = null
+                currentSessionId = -1
+            }
+            releaseNow(mp)
             isBuffering = false
             isPlaying = false
             wantPlaying = false
             status = "ОШИБКА ССЫЛКИ"
             abandonFocus()
             unregisterNoisy()
+            MusicPulse.detachExternal()
             return
         }
         watchdog?.cancel()
         watchdog = scope.launch {
             delay(CONNECT_TIMEOUT_MS)
             if (mediaPlayer === mp && !isPlaying) onStreamLost(mp, "НЕТ ОТВЕТА")
+        }
+    }
+
+    /** Если после начала буферизации поток так и не пошёл — считаем его оборванным и переподключаемся. */
+    private fun armBufferWatchdog(p: MediaPlayer) {
+        bufferWatchdog?.cancel()
+        bufferWatchdog = scope.launch {
+            delay(BUFFER_TIMEOUT_MS)
+            if (mediaPlayer === p && isBuffering) onStreamLost(p, "БУФЕР ЗАВИС")
         }
     }
 
@@ -288,6 +344,7 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
             }
         } else {
             wantPlaying = false
+            ducked = false
             isBuffering = false
             status = msg
             abandonFocus()
@@ -298,6 +355,8 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
     private fun cancelJobs() {
         watchdog?.cancel()
         watchdog = null
+        bufferWatchdog?.cancel()
+        bufferWatchdog = null
         reconnectJob?.cancel()
         reconnectJob = null
         stableJob?.cancel()
@@ -307,21 +366,24 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
     private fun releaseMediaPlayer() {
         val mp = mediaPlayer ?: return
         mediaPlayer = null
-        ioRelease(mp)
+        currentSessionId = -1
+        MusicPulse.detachExternal()
+        releaseNow(mp)
     }
 
-    /** stop/reset/release вне главного потока. */
-    private fun ioRelease(mp: MediaPlayer) {
-        ioScope.launch {
-            runCatching { mp.stop() }
-            runCatching { mp.reset() }
-            runCatching { mp.release() }
-        }
+    /** Все вызовы MediaPlayer — на главном потоке, том же, где приходят callbacks. */
+    private fun releaseNow(mp: MediaPlayer) {
+        runCatching { mp.stop() }
+        runCatching { mp.reset() }
+        runCatching { mp.release() }
     }
 
     private fun errorText(what: Int, extra: Int): String = when (extra) {
         -1004 -> "ОШИБКА СЕТИ"
-        -1007, -1010 -> "ФОРМАТ НЕ ПОДДЕРЖАН"
+        -1007, -1010 -> {
+            val path = currentUrl?.substringBefore('?')?.lowercase(Locale.ROOT).orEmpty()
+            if (path.endsWith(".m3u") || path.endsWith(".pls")) "ПЛЕЙЛИСТ НЕ ПОДДЕРЖАН" else "ФОРМАТ НЕ ПОДДЕРЖАН"
+        }
         -110 -> "ТАЙМАУТ"
         else -> if (what == MediaPlayer.MEDIA_ERROR_SERVER_DIED) "ПЛЕЕР ПЕРЕЗАПУЩЕН" else "ОШИБКА ПОТОКА ($what/$extra)"
     }
@@ -329,6 +391,7 @@ class RadioPlayer(context: Context, private val scope: CoroutineScope) {
     private companion object {
         const val MAX_RETRIES = 3
         const val CONNECT_TIMEOUT_MS = 15_000L
+        const val BUFFER_TIMEOUT_MS = 15_000L
         const val STABLE_MS = 20_000L
     }
 }

@@ -10,6 +10,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.Visualizer
 import android.os.Build
+import android.os.Looper
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
@@ -566,8 +567,12 @@ object MusicPulse {
     @Synchronized
     fun release() {
         micRunning = false
-        micThread?.let { t -> if (t !== Thread.currentThread()) runCatching { t.join(300) } }
+        val t = micThread
         micThread = null
+        // С главного потока не ждём поток микрофона (до 300 мс): он демон и сам завершится после micRunning = false.
+        if (t != null && t !== Thread.currentThread() && Looper.myLooper() != Looper.getMainLooper()) {
+            runCatching { t.join(300) }
+        }
         micActive = false
         lastSignalNs = 0L
         runCatching { visualizer?.enabled = false }

@@ -2,6 +2,7 @@ package com.invisible.app.ui.screens
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * Станция интернет-радио из Radio Browser (или пользовательская).
@@ -47,6 +48,12 @@ data class RadioStation(
         fun isValid(url: String?): Boolean =
             !url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))
 
+        /** Плейлист-файл (.m3u/.pls), который MediaPlayer не умеет играть напрямую; .m3u8 (HLS) поддерживается. */
+        fun isPlaylistUrl(url: String): Boolean {
+            val path = url.substringBefore('#').substringBefore('?').lowercase(Locale.ROOT)
+            return path.endsWith(".m3u") || path.endsWith(".pls")
+        }
+
         /** Разбор массива станций Radio Browser (поле url_resolved). */
         fun fromJsonArray(raw: String?): List<RadioStation> {
             if (raw.isNullOrBlank()) return emptyList()
@@ -55,16 +62,16 @@ data class RadioStation(
                 val out = ArrayList<RadioStation>(arr.length())
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    val url = o.optString("url_resolved").ifBlank { o.optString("url") }
-                    if (!isValid(url)) continue
+                    val url = o.optString("url_resolved").ifBlank { o.optString("url") }.trim()
+                    if (!isValid(url) || isPlaylistUrl(url)) continue
                     val lat = o.optDouble("geo_lat", Double.NaN)
                     val lon = o.optDouble("geo_long", Double.NaN)
                     out.add(
                         RadioStation(
-                            name = o.optString("name").ifBlank { "Без названия" },
+                            name = o.optString("name").ifBlank { "Без названия" }.trim(),
                             url = url,
                             country = o.optString("country"),
-                            countryCode = o.optString("countrycode").uppercase(),
+                            countryCode = o.optString("countrycode").trim().uppercase(Locale.ROOT),
                             state = o.optString("state"),
                             bitrate = o.optInt("bitrate", 0),
                             lat = if (lat.isNaN()) null else lat,
@@ -79,18 +86,18 @@ data class RadioStation(
             }
         }
 
-        /** Разбор одной станции из JSON-объекта (для сохранения/загрузки «Своих»). */
+        /** Разбор одной станции из JSON-объекта (для избранного). */
         fun fromJson(raw: String?): RadioStation? {
             if (raw.isNullOrBlank()) return null
             return try {
                 val o = JSONObject(raw)
-                val url = o.optString("url")
-                if (!isValid(url)) return null
+                val url = o.optString("url").trim()
+                if (!isValid(url) || isPlaylistUrl(url)) return null
                 RadioStation(
-                    name = o.optString("name").ifBlank { "Без названия" },
+                    name = o.optString("name").ifBlank { "Без названия" }.trim(),
                     url = url,
                     country = o.optString("country"),
-                    countryCode = o.optString("countrycode").uppercase(),
+                    countryCode = o.optString("countrycode").trim().uppercase(Locale.ROOT),
                     state = o.optString("state"),
                     bitrate = o.optInt("bitrate", 0),
                     lat = o.optDouble("lat", Double.NaN).takeIf { !it.isNaN() },
@@ -102,7 +109,7 @@ data class RadioStation(
             }
         }
 
-        /** Сохранение одной станции в JSON (для «♥ Своих»). */
+        /** Сохранение одной станции в JSON (для избранного). */
         fun toJson(s: RadioStation): String = JSONObject()
             .put("name", s.name)
             .put("url", s.url)

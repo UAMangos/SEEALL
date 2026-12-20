@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.invisible.app.compass.EarthGlobe
-import java.util.Locale
 import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.ceil
@@ -63,6 +62,9 @@ private const val SG_RAD2DEG = 57.29578f
 /** Минимальная угловая разнесённость вышек (рад), чтобы дуга не вырождалась, если станция в вашем городе. */
 private const val SG_MIN_OMEGA = 0.035f
 
+/** Длительность плавной перестройки дуги при смене станции/точки пользователя, с. */
+private const val SG_MORPH_S = 0.42f
+
 /** Три импульса на дуге: расстояние между ними в долях длины дуги. */
 private const val SG_SPACING = 1f / 3f
 
@@ -73,9 +75,14 @@ private fun sgMix(a: Color, b: Color, t: Float): Color =
 /** Точка пользователя для приёмной антенны: GPS либо центр страны. */
 class RadioUserSpot(val lat: Double, val lon: Double, val code: String)
 
+/** Слишком старую или грубую последнюю точку не берём: лучше центр страны, чем чужой город. */
+private const val RADIO_LOCATION_MAX_AGE_MS = 6L * 60L * 60L * 1000L
+private const val RADIO_LOCATION_MAX_ACCURACY_M = 50_000f
+
 /**
  * Место пользователя: последняя известная GPS-точка (если разрешение уже выдано, запрос не показывается),
- * иначе центр страны из Locale. null - привязать не к чему. Вызывать вне главного потока.
+ * иначе центр страны устройства (сеть/SIM, затем Locale — та же логика, что у стартового каталога).
+ * null - привязать не к чему. Вызывать вне главного потока.
  */
 fun resolveRadioUserSpot(context: Context): RadioUserSpot? {
     val loc = radioLastKnownLocation(context)
@@ -83,7 +90,7 @@ fun resolveRadioUserSpot(context: Context): RadioUserSpot? {
         val c = RadioBrowserApi.nearestCountry(loc.latitude, loc.longitude)
         return RadioUserSpot(loc.latitude, loc.longitude, c?.code ?: "")
     }
-    val cc = Locale.getDefault().country.uppercase(Locale.ROOT)
+    val cc = deviceCountry(context)
     val c = RadioBrowserApi.centerOf(cc) ?: return null
     return RadioUserSpot(c.lat, c.lon, c.code)
 }
@@ -95,11 +102,14 @@ private fun radioLastKnownLocation(context: Context): Location? {
     if (!fine && !coarse) return null
     val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
     var best: Location? = null
+    val now = System.currentTimeMillis()
     val providers = arrayOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
     for (p in providers) {
         try {
             val l = lm.getLastKnownLocation(p) ?: continue
             if (l.latitude == 0.0 && l.longitude == 0.0) continue
+            if (now - l.time > RADIO_LOCATION_MAX_AGE_MS) continue
+            if (l.hasAccuracy() && l.accuracy > RADIO_LOCATION_MAX_ACCURACY_M) continue
             val b = best
             if (b == null || l.time > b.time) best = l
         } catch (_: Exception) {
@@ -142,6 +152,16 @@ class RadioSignalLayer {
     private val ny = FloatArray(SG_SEG + 1)
     private val nz = FloatArray(SG_SEG + 1)
     private val baseR = FloatArray(SG_SEG + 1)
+    // Стартовые узлы для плавной перестройки дуги при смене станции/места пользователя (morphK 0..1).
+    private val mrX = FloatArray(SG_SEG + 1)
+    private val mrY = FloatArray(SG_SEG + 1)
+    private val mrZ = FloatArray(SG_SEG + 1)
+    private val mrR = FloatArray(SG_SEG + 1)
+    private var morphK = 1f
+    private var stCode = ""
+    private var userCode = ""
+    private var rxGoal = 0f
+    private var rxK = 0f
     private val env = FloatArray(SG_SEG + 1)
     private val tt = FloatArray(SG_SEG + 1)
 
@@ -198,9 +218,40 @@ class RadioSignalLayer {
 
     /**
      * Концы дуги. Станция без координат ([stLat] или [stLon] null) - вышки и дуги нет; пользователь без координат - только вышка станции.
+     * [stCode]/[userCode] - коды стран для флагов-бейджей у вышек.
      * Вызывается при смене станции или места пользователя (не в кадре).
+     * Если дуга уже была, новая плавно «перестраивается» из старой (morphK 0 -> 1), а импульсы стартуют заново от станции.
      */
-    fun setEndpoints(stLat: Float?, stLon: Float?, uLat: Double?, uLon: Double?) {
+    fun setEndpoints(
+        stLat: Float?,
+        stLon: Float?,
+        uLat: Double?,
+        uLon: Double?,
+        stCode: String = "",
+        userCode: String = ""
+    ) {
+        this.stCode = stCode
+        this.userCode = userCode
+        val hadArc = hasArc
+        // Снимок текущего (возможно, ещё перестраивающегося) вида дуги - старт для следующей морфинга.
+        if (hadArc) {
+            val k = morphK
+            for (i in 0..SG_SEG) {
+                var x = mrX[i] + (nx[i] - mrX[i]) * k
+                var y = mrY[i] + (ny[i] - mrY[i]) * k
+                var z = mrZ[i] + (nz[i] - mrZ[i]) * k
+                val l = sqrt(x * x + y * y + z * z)
+                if (l > 1e-5f) {
+                    x /= l; y /= l; z /= l
+                }
+                mrX[i] = x
+                mrY[i] = y
+                mrZ[i] = z
+                mrR[i] = mrR[i] + (baseR[i] - mrR[i]) * k
+            }
+        }
+        val oldAx = ax; val oldAy = ay; val oldAz = az
+        val oldHadSt = hasSt
         hasSt = false
         hasUser = false
         hasArc = false
@@ -224,7 +275,30 @@ class RadioSignalLayer {
             bz = sin(la)
             hasUser = true
         }
-        if (hasSt && hasUser) buildNodes()
+        if (hasSt && hasUser) {
+            buildNodes()
+            if (hadArc) {
+                morphK = 0f
+            } else {
+                morphK = 1f
+                for (i in 0..SG_SEG) {
+                    mrX[i] = nx[i]; mrY[i] = ny[i]; mrZ[i] = nz[i]; mrR[i] = baseR[i]
+                }
+            }
+            // Смена станции (а не только точки пользователя): импульсы снова идут от новой вышки.
+            val stationChanged = !oldHadSt || oldAx * ax + oldAy * ay + oldAz * az < 0.99999f
+            if (stationChanged) {
+                phase = 0f
+                arrive = 0f
+            }
+        } else {
+            morphK = 1f
+        }
+    }
+
+    /** Усиленная волна приёма у вышки пользователя (после автовозврата/в FOCUS). */
+    fun setUserFocus(on: Boolean) {
+        rxGoal = if (on) 1f else 0f
     }
 
     private fun buildNodes() {
@@ -315,6 +389,8 @@ class RadioSignalLayer {
     fun update(dt: Float, playing: Boolean, buffering: Boolean, bass: Float) {
         time += dt
         if (time >= 100f) time -= 100f
+        if (morphK < 1f) morphK = minOf(1f, morphK + dt / SG_MORPH_S)
+        rxK += (rxGoal - rxK) * (1f - exp(-dt / 0.35f))
         val kf = 1f - exp(-dt / 0.35f)
         playK += ((if (playing && !buffering) 1f else 0f) - playK) * kf
         bufK += ((if (buffering) 1f else 0f) - bufK) * kf
@@ -375,15 +451,37 @@ class RadioSignalLayer {
     private fun projectArc(earth: EarthGlobe, cx: Float, cy: Float, u: Float) {
         val amp = 0.006f + 0.022f * bassSm
         val o = tmp
+        val mk = morphK
         for (i in 0..SG_SEG) {
             val t = tt[i]
-            var r = 1f + (baseR[i] - 1f) * hz
+            var vx: Float
+            var vy: Float
+            var vz: Float
+            var r0: Float
+            if (mk < 0.999f) {
+                // Плавная перестройка дуги: интерполяция единичных векторов с нормализацией + радиус.
+                var x = mrX[i] + (nx[i] - mrX[i]) * mk
+                var y = mrY[i] + (ny[i] - mrY[i]) * mk
+                var z = mrZ[i] + (nz[i] - mrZ[i]) * mk
+                val l = sqrt(x * x + y * y + z * z)
+                if (l > 1e-5f) {
+                    x /= l; y /= l; z /= l
+                } else {
+                    x = nx[i]; y = ny[i]; z = nz[i]
+                }
+                vx = x; vy = y; vz = z
+                r0 = mrR[i] + (baseR[i] - mrR[i]) * mk
+            } else {
+                vx = nx[i]; vy = ny[i]; vz = nz[i]
+                r0 = baseR[i]
+            }
+            var r = 1f + (r0 - 1f) * hz
             if (playK > 0.001f) {
                 val w = sin(SG_TWO_PI * (4.5f * t - 1.1f * time)) * 0.7f + sin(SG_TWO_PI * (9f * t - 1.7f * time)) * 0.3f
                 r += playK * amp * hz * env[i] * w
             }
             if (bufK > 0.001f) r += bufK * 0.028f * hz * env[i] * jag[i]
-            earth.project(nx[i] * r, ny[i] * r, nz[i] * r, cx, cy, o)
+            earth.project(vx * r, vy * r, vz * r, cx, cy, o)
             px[i] = o[0]
             py[i] = o[1]
             // точка за диском шара скрыта; за краем (вне диска) видна
@@ -535,6 +633,27 @@ class RadioSignalLayer {
         // верхушка
         ds.drawCircle(color = col, radius = 11f * u * hs, center = tip, alpha = 0.18f * fade, blendMode = BlendMode.Plus)
         ds.drawCircle(color = SgWhite, radius = 2.4f * u, center = tip, alpha = fade)
+
+        // флаг страны у основания вышки
+        val code = if (transmitter) stCode else userCode
+        if (code.isNotBlank()) {
+            RadioFlagBadge.draw(ds, bxp + 10f * u, byp + 7f * u, u, code, 8.5f, fade, col)
+        }
+
+        // приёмная вышка: расходящиеся волны приёма (усилены, когда камера возвращается к пользователю)
+        if (!transmitter && playK > 0.04f) {
+            val boost = 1f + 0.9f * rxK
+            val rings = if (rxK > 0.5f) 3 else 2
+            for (j in 0 until rings) {
+                val ph = (time * 0.85f + j / rings.toFloat()) % 1f
+                val fr = 1f - ph
+                val ra = fr * fr * 0.55f * playK * fade * boost
+                if (ra > 0.01f) {
+                    val rr = (5f + 22f * ph) * u
+                    ds.drawCircle(color = SgCyan, radius = rr, center = tip, alpha = ra.coerceAtMost(1f), style = ringStroke)
+                }
+            }
+        }
 
         // кольцо "сигнал дошёл" на приёмнике
         if (!transmitter && arrive > 0f) {

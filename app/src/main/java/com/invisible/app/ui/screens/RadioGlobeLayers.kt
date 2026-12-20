@@ -188,6 +188,8 @@ class RadioGlobeOverlay {
         var best = -1
         var bd = maxPx * maxPx
         for (i in 0 until n) {
+            // Станция без кода страны (например, из мирового топа) не должна перекрывать соседнюю точку со страной.
+            if (ecode[i].isBlank()) continue
             earth.project(ex[i], ey[i], ez[i], gx, gy, o)
             if (o[2] < 0.10f) continue
             val dx = o[0] - sx
@@ -199,8 +201,7 @@ class RadioGlobeOverlay {
             }
         }
         if (best < 0) return null
-        val c = ecode[best]
-        return if (c.isBlank()) null else c
+        return ecode[best]
     }
 
     /** Плавное включение FOCUS 0..1 (smoothstep): по нему экран раскладывает глобус и слой антенн. */
