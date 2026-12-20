@@ -504,20 +504,6 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         }
     }
 
-    fun goBack() {
-        AudioEngine.back()
-        if (countryPick != null) {
-            countryPick = null
-            query = ""
-        } else {
-            fullscreen = false
-            countryPick = null
-            query = ""
-            focus.clearFocus()
-            keyboard?.hide()
-        }
-    }
-
     fun clearSelection() {
         searchExpanded = true
         cardHidden = false
@@ -529,6 +515,22 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         orthodromeHighlighted = false
         query = ""
         earth.clearMarker()
+    }
+
+    fun goBack() {
+        AudioEngine.back()
+        if (countryPick != null) {
+            countryPick = null
+            query = ""
+        } else {
+            // выход из расширенного режима: найденный город, метка, дуга и поиск сбрасываются,
+            // при следующем входе экран чистый, глобус снова на вашей точке
+            fullscreen = false
+            clearSelection()
+            earth.recenter()
+            focus.clearFocus()
+            keyboard?.hide()
+        }
     }
 
     fun choosePlace(p: Place) {
