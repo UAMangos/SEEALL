@@ -1,6 +1,9 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
@@ -23,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.invisible.app.compass.EarthGlobe
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
 
@@ -30,6 +34,8 @@ private val RcCyan = Color(0xFF39F0FF)
 private val RcPink = Color(0xFFFF4FD8)
 private val RcLime = Color(0xFFB6FF3C)
 private val RcWhite = Color(0xFFEFFFFF)
+private val RcAmber = Color(0xFFFFB347)
+private val RcViolet = Color(0xFFA78BFF)
 
 /** Сколько вышек рисует слой страны: активная станция + 4 других (или 5 топ, если активная из другой страны). */
 const val RC_MAX = 5
@@ -43,11 +49,16 @@ private const val RC_TOWER_DP = 34f
 private const val RC_EARTH_KM = 6371.0
 
 /** Неоновый цвет вышки и подписи по номеру (циан, розовый, лайм). */
-internal fun rcNeon(i: Int): Color = when (i % 3) {
+internal fun rcNeon(i: Int): Color = when (i % 5) {
     0 -> RcCyan
     1 -> RcPink
-    else -> RcLime
+    2 -> RcLime
+    3 -> RcAmber
+    else -> RcViolet
 }
+
+/** Светлая версия неонового цвета для жилы мачты: оттенок сохраняется (раньше всё било в белый и сливалось в «кашу»). */
+private fun rcLight(c: Color): Color = Color(c.red * 0.55f + 0.45f, c.green * 0.55f + 0.45f, c.blue * 0.55f + 0.45f, 1f)
 
 /** Приближение для страны: крупные страны видны целиком (около 1.8x), маленькие приближаются до потолка. */
 fun rcZoomFor(radiusKm: Double): Float {
@@ -95,15 +106,23 @@ class RadioCountryLayer {
      */
     fun setStations(list: List<RadioStation>, currentId: String?, fallbackCode: String = ""): List<String> {
         val names = ArrayList<String>(RC_MAX)
+        // 1) кандидаты: точка станции (как у слоя сигнала: далёкие от своей страны координаты - в центр страны)
         var k = 0
         for (s in list) {
             if (k >= RC_MAX) break
             val p = s.mapLatLon() ?: continue
-            val la0 = p.first * 0.017453292f
-            val lo0 = p.second * 0.017453292f
-            ex[k] = kotlin.math.cos(la0) * kotlin.math.cos(lo0)
-            ey[k] = kotlin.math.cos(la0) * kotlin.math.sin(lo0)
-            ez[k] = kotlin.math.sin(la0)
+            var la0 = p.first.toDouble()
+            var lo0 = p.second.toDouble()
+            val sc = s.countryCode.trim().uppercase(java.util.Locale.ROOT)
+            if (sc.length == 2) {
+                val c = RadioBrowserApi.centerOf(sc)
+                if (c != null && RadioBrowserApi.distanceKm(la0, lo0, c.lat, c.lon) > RadioBrowserApi.radiusKmOf(sc) * 2.2 + 120.0) {
+                    la0 = c.lat
+                    lo0 = c.lon
+                }
+            }
+            pLat[k] = la0
+            pLon[k] = lo0
             stations[k] = s
             codes[k] = s.countryCode.ifBlank { fallbackCode }
             names.add(radioTruncate(s.name.trim(), 24))
@@ -114,6 +133,40 @@ class RadioCountryLayer {
             codes[i] = ""
         }
         n = k
+        // 2) разводим вышки: станции одной страны часто стоят в одной точке (столица или центр страны) и сливались в кашу.
+        // Активную не двигаем (её вышку рисует слой сигнала в той же точке), остальных раздвигаем по кругу.
+        val rKm = RadioBrowserApi.radiusKmOf(fallbackCode.ifBlank { stations[0]?.countryCode.orEmpty() })
+        val minSep = (rKm * 0.22).coerceIn(45.0, 350.0)
+        sepKm = minSep
+        val done = BooleanArray(RC_MAX)
+        fun place(i: Int) {
+            val baseLa = pLat[i]
+            val baseLo = pLon[i]
+            var la1 = baseLa
+            var lo1 = baseLo
+            var attempt = 0
+            while (attempt < 14 && tooClose(la1, lo1, done, i)) {
+                val ang = (attempt + i * 2) * 2.399963
+                val dist = minSep * (1.0 + 0.55 * (attempt / 3))
+                val dLat = dist * cos(ang) / 111.0
+                val dLon = dist * kotlin.math.sin(ang) / (111.0 * cos(Math.toRadians(baseLa)).coerceAtLeast(0.25))
+                la1 = (baseLa + dLat).coerceIn(-80.0, 80.0)
+                lo1 = baseLo + dLon
+                attempt++
+            }
+            pLat[i] = la1
+            pLon[i] = lo1
+            done[i] = true
+        }
+        for (i in 0 until n) if (stations[i]?.id == currentId) place(i)
+        for (i in 0 until n) if (!done[i]) place(i)
+        for (i in 0 until n) {
+            val la0 = (pLat[i] * 0.017453292519943295).toFloat()
+            val lo0 = (pLon[i] * 0.017453292519943295).toFloat()
+            ex[i] = cos(la0) * cos(lo0)
+            ey[i] = cos(la0) * kotlin.math.sin(lo0)
+            ez[i] = kotlin.math.sin(la0)
+        }
         for (i in 0 until RC_MAX) {
             la[i] = 0f
             ha[i] = 0f
@@ -121,6 +174,19 @@ class RadioCountryLayer {
         setActive(currentId)
         touch()
         return names
+    }
+
+    private val pLat = DoubleArray(RC_MAX)
+    private val pLon = DoubleArray(RC_MAX)
+
+    /** Есть ли уже размещённая вышка ближе [minSepKm] к точке (используется только в setStations, не в кадре). */
+    private var sepKm = 60.0
+    private fun tooClose(la1: Double, lo1: Double, done: BooleanArray, self: Int): Boolean {
+        for (j in 0 until n) {
+            if (j == self || !done[j]) continue
+            if (RadioBrowserApi.distanceKm(la1, lo1, pLat[j], pLon[j]) < sepKm) return true
+        }
+        return false
     }
 
     /** Очистка списка: в HOME вышки страны не рисуются. */
@@ -230,11 +296,11 @@ class RadioCountryLayer {
             }
 
             // основание
-            ds.drawCircle(col.copy(alpha = 0.12f * a), 16f * u, base)
-            ds.drawCircle(col.copy(alpha = 0.50f * a), 3.2f * u, base)
+            ds.drawCircle(col.copy(alpha = 0.20f * a), 18f * u, base)
+            ds.drawCircle(col.copy(alpha = 0.85f * a), 4.2f * u, base)
             // мачта: широкое свечение и тонкая яркая жила
-            ds.drawLine(col.copy(alpha = 0.22f * a), base, tip, 6f * u, StrokeCap.Round)
-            ds.drawLine(RcWhite.copy(alpha = 0.90f * a), base, tip, 1.5f * u, StrokeCap.Round)
+            ds.drawLine(col.copy(alpha = 0.35f * a), base, tip, 8f * u, StrokeCap.Round)
+            ds.drawLine(rcLight(col).copy(alpha = 0.95f * a), base, tip, 2.2f * u, StrokeCap.Round)
             // перекладины
             val dx = tx - bx
             val dy = ty - by
@@ -244,10 +310,10 @@ class RadioCountryLayer {
             crossbar(ds, col, bx + dx * 0.55f, by + dy * 0.55f, px, py, 5.0f * u, a)
             crossbar(ds, col, bx + dx * 0.78f, by + dy * 0.78f, px, py, 3.2f * u, a)
             // верхушка
-            ds.drawCircle(col.copy(alpha = 0.10f * a), (14f + 6f * pulse) * u, tip)
-            ds.drawCircle(col.copy(alpha = 0.26f * a), (8f + 3f * pulse) * u, tip)
-            ds.drawCircle(col.copy(alpha = 0.65f * a), 4.2f * u, tip)
-            ds.drawCircle(RcWhite.copy(alpha = a), 1.9f * u, tip)
+            ds.drawCircle(col.copy(alpha = 0.18f * a), (15f + 6f * pulse) * u, tip)
+            ds.drawCircle(col.copy(alpha = 0.40f * a), (9f + 3f * pulse) * u, tip)
+            ds.drawCircle(col.copy(alpha = 0.95f * a), 5.4f * u, tip)
+            ds.drawCircle(RcWhite.copy(alpha = a), 1.8f * u, tip)
 
             // флаг страны у основания вышки
             val fc = codes[i]
@@ -359,7 +425,7 @@ fun RadioCountryLabels(names: List<String>, layer: RadioCountryLayer, tick: Long
                 style = TextStyle(shadow = Shadow(color = col, blurRadius = 10f)),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .widthIn(max = RC_LABEL_W_DP.dp)
+                    .widthIn(max = (RC_LABEL_W_DP + 12f).dp)
                     .graphicsLayer {
                         @Suppress("UNUSED_VARIABLE")
                         val tk = tick.longValue
@@ -367,6 +433,8 @@ fun RadioCountryLabels(names: List<String>, layer: RadioCountryLayer, tick: Long
                         translationX = layer.labelX(i) - size.width * 0.5f
                         translationY = layer.labelY(i) - size.height
                     }
+                    .background(col.copy(alpha = 0.30f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
     }
