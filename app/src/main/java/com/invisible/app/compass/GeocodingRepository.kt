@@ -12,10 +12,16 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+/** Список городов страны; [remoteFailed] - не удалось связаться с сервером (список может быть неполным). */
+class CityList(val places: List<Place>, val remoteFailed: Boolean)
+
 /**
- * Поиск городов и стран: Nominatim (OpenStreetMap) для произвольного поиска и Overpass API
- * для списка городов выбранной страны. Результаты кэшируются в памяти и на диске
- * (JSON-файл в filesDir) с LRU-лимитом.
+ * Поиск мест для экрана «Планета»:
+ *  - встроенный список (assets/planet_places.tsv): мгновенные подсказки без интернета;
+ *  - Open-Meteo Geocoding: подсказки по мере набора на русском, украинском и английском;
+ *  - Overpass API (с зеркалами): города выбранной страны;
+ *  - Nominatim: запасной вариант, когда остальное не дало результата.
+ * Удачные ответы кэшируются на диске (JSON-файл в filesDir) с LRU-лимитом; пустые ответы и ошибки не кэшируются.
  */
 class GeocodingRepository(context: Context) {
 
@@ -36,10 +42,27 @@ class GeocodingRepository(context: Context) {
 
     private val overpass: OverpassApi = Retrofit.Builder()
         .baseUrl("https://overpass-api.de/api/")
-        .client(client)
+        .client(
+            client.newBuilder()
+                .readTimeout(28, TimeUnit.SECONDS)
+                .callTimeout(30, TimeUnit.SECONDS)
+                .build()
+        )
         .addConverterFactory(GsonConverterFactory.create())
         .build()
         .create(OverpassApi::class.java)
+
+    private val openMeteo: OpenMeteoGeoApi = Retrofit.Builder()
+        .baseUrl("https://geocoding-api.open-meteo.com/")
+        .client(client)
+        .addConverterFactory(GsonConverterFactory.create())
+        .build()
+        .create(OpenMeteoGeoApi::class.java)
+
+    @Volatile private var index: PlaceIndex? = null
+    private val omCache = object : LinkedHashMap<String, List<Place>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Place>>?): Boolean = size > 60
+    }
 
     private val gson = Gson()
     private val cacheFile = File(appContext.filesDir, "geo_cache_v3.json")
@@ -56,7 +79,7 @@ class GeocodingRepository(context: Context) {
         synchronized(lock) {
             ensureLoaded()
             val cached = entries.remove(key)
-            if (cached != null && !cached.expired()) {
+            if (cached != null && !cached.expired() && cached.places.isNotEmpty()) {
                 entries[key] = cached // наверх (самый свежий)
                 return@withContext cached.places.map { it.toPlace() }
             }
@@ -68,7 +91,7 @@ class GeocodingRepository(context: Context) {
             // если среди результатов есть что-то на суше.
             val land = raw.filterNot { it.category in WATER_CLASSES }
             val places = (if (land.isNotEmpty()) land else raw).map { it.toPlace() }
-            cacheLocked(key, places)
+            if (places.isNotEmpty()) cacheLocked(key, places)
             places
         } catch (e: CancellationException) {
             throw e
@@ -78,57 +101,135 @@ class GeocodingRepository(context: Context) {
         }
     }
 
+    // ---------- подсказки при вводе ----------
+
+    private suspend fun ensureIndex(): PlaceIndex? {
+        index?.let { return it }
+        return withContext(Dispatchers.IO) {
+            val loaded = runCatching {
+                appContext.assets.open("planet_places.tsv").bufferedReader(Charsets.UTF_8).useLines { PlaceIndex.parse(it) }
+            }.getOrNull()
+            index = loaded
+            loaded
+        }
+    }
+
+    /** Мгновенные подсказки из встроенного списка. Если запрос - страна, ниже идут её города по алфавиту. */
+    suspend fun suggestLocal(query: String): SuggestResult = withContext(Dispatchers.Default) {
+        ensureIndex()?.suggest(query) ?: SuggestResult.EMPTY
+    }
+
+    /** Города страны из встроенного списка (без интернета), строго по алфавиту. */
+    suspend fun localCitiesOf(country: Place): List<Place> = withContext(Dispatchers.Default) {
+        ensureIndex()?.citiesOf(country) ?: emptyList()
+    }
+
+    /** Подсказки: встроенный список + интернет (Open-Meteo), без дублей. Для страны - её города по алфавиту. */
+    suspend fun suggestRemote(query: String, local: SuggestResult): List<Place> = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        val expanded = local.expanded
+        if (expanded != null) {
+            return@withContext listOf(expanded) + citiesOf(expanded).places
+        }
+        val remote: List<Place>? = try {
+            openMeteoSearch(q, PlaceNames.detectLang(q))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        var merged = if (remote != null) PlaceNames.dedupe(local.places + remote) else local.places
+        if (remote == null && merged.isEmpty()) merged = search(q) // запасной путь, только при сбое Open-Meteo
+        merged.take(30)
+    }
+
+    private suspend fun openMeteoSearch(q: String, lang: String): List<Place> {
+        val key = lang + "|" + PlaceNames.fold(q)
+        synchronized(omCache) { omCache[key] }?.let { return it }
+        val found = openMeteo.search(q, 20, lang).results.orEmpty().mapNotNull { it.toPlace() }
+        if (found.isNotEmpty()) synchronized(omCache) { omCache[key] = found }
+        return found
+    }
+
+    private fun OpenMeteoPlace.toPlace(): Place? {
+        val fc = featureCode.orEmpty()
+        val isCountry = fc == "PCLI"
+        if (!isCountry && fc !in CITY_FEATURES) return null
+        val n = name?.takeIf { it.isNotBlank() } ?: return null
+        return Place(
+            ru = n,
+            en = n,
+            lat = latitude ?: return null,
+            lon = longitude ?: return null,
+            tzId = timezone.orEmpty(),
+            isCountry = isCountry,
+            countryName = country,
+            countryCode = countryCode
+        )
+    }
+
     /**
-     * Список крупнейших городов страны по её ISO-коду (например, "UA") через Overpass API.
-     * Сортировка по населению (если тег population заполнен).
+     * Все города страны по алфавиту: встроенный список + Overpass (с зеркалами), без дублей.
+     * Если интернета нет, возвращается встроенная часть, а [CityList.remoteFailed] = true.
      */
-    suspend fun citiesInCountry(countryCode: String, limit: Int = 60): List<Place> = withContext(Dispatchers.IO) {
+    suspend fun citiesOf(country: Place): CityList = withContext(Dispatchers.IO) {
+        val idx = ensureIndex()
+        val local = idx?.citiesOf(country) ?: emptyList()
+        val code = (country.countryCode?.takeIf { it.isNotBlank() } ?: idx?.codeOf(country))?.uppercase(Locale.ROOT)
+        var remote: List<Place> = emptyList()
+        var failed = false
+        if (code != null) {
+            val r = overpassCities(code, country.ru)
+            remote = r.first
+            failed = r.second
+        } else {
+            failed = local.isEmpty()
+        }
+        CityList(PlaceNames.alphabetical(PlaceNames.dedupe(local + remote)), failed)
+    }
+
+    /** Города и крупные посёлки (от 10 000 жителей) страны по её ISO-коду. Пара: список и признак сбоя. */
+    private suspend fun overpassCities(countryCode: String, countryName: String): Pair<List<Place>, Boolean> {
         val code = countryCode.trim().uppercase(Locale.ROOT)
-        if (code.length !in 2..3 || code.any { !it.isLetter() }) return@withContext emptyList()
+        if (code.length !in 2..3 || code.any { !it.isLetter() }) return Pair(emptyList(), false)
         val key = "country:$code"
 
         synchronized(lock) {
             ensureLoaded()
             val cached = entries.remove(key)
-            if (cached != null && !cached.expired()) {
+            if (cached != null && !cached.expired() && cached.places.isNotEmpty()) {
                 entries[key] = cached
-                return@withContext cached.places.map { it.toPlace() }
+                return Pair(cached.places.map { it.toPlace() }, false)
             }
         }
 
-        try {
-            val query = "[out:json][timeout:25];" +
-                "area[\"ISO3166-1\"=\"$code\"][admin_level=2]->.a;" +
-                "node[\"place\"~\"city|town|village\"](area.a);" +
-                "out body 600;"
-            val elements = overpass.citiesInArea(query).elements
-            val parsed = elements.mapNotNull { el ->
-                val t = el.tags ?: return@mapNotNull null
-                val lat = el.lat ?: return@mapNotNull null
-                val lon = el.lon ?: return@mapNotNull null
-                val ru = t["name:ru"]?.takeIf { it.isNotBlank() } ?: t["name"]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val en = t["name:en"]?.takeIf { it.isNotBlank() } ?: t["name"]?.takeIf { it.isNotBlank() } ?: ru
-                val population = t["population"]?.filter { it.isDigit() }?.toLongOrNull() ?: 0L
-                val placeType = t["place"] ?: ""
-                Triple(Place(ru, en, lat, lon, "", false, null, code), population, placeType)
+        val query = "[out:json][timeout:25];" +
+            "area[\"ISO3166-1\"=\"$code\"][admin_level=2]->.a;" +
+            "(node[\"place\"=\"city\"](area.a);" +
+            "node[\"place\"=\"town\"][\"population\"~\"^[0-9]{5,}$\"](area.a););" +
+            "out body 900;"
+
+        for (url in OVERPASS_URLS) {
+            try {
+                val resp = overpass.query(url, query)
+                if (resp.elements.isEmpty() && !resp.remark.isNullOrBlank()) continue // сервер не успел: пробуем зеркало
+                val places = resp.elements.mapNotNull { el ->
+                    val t = el.tags ?: return@mapNotNull null
+                    val lat = el.lat ?: return@mapNotNull null
+                    val lon = el.lon ?: return@mapNotNull null
+                    val ru = t["name:ru"]?.takeIf { it.isNotBlank() } ?: t["name"]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val en = t["name:en"]?.takeIf { it.isNotBlank() } ?: t["name"]?.takeIf { it.isNotBlank() } ?: ru
+                    Place(ru, en, lat, lon, "", false, countryName, code)
+                }
+                if (places.isNotEmpty()) cacheLocked(key, places)
+                return Pair(places, false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // следующее зеркало
             }
-            // Сначала города, потом крупные по населению
-            val places = parsed
-                .sortedWith(
-                    compareByDescending<Triple<Place, Long, String>> { it.second }
-                        .thenByDescending { if (it.third == "city") 2 else if (it.third == "town") 1 else 0 }
-                        .thenBy { it.first.ru }
-                )
-                .take(limit)
-                .map { it.first }
-            cacheLocked(key, places)
-            places
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            e.printStackTrace()
-            emptyList()
         }
+        return Pair(emptyList(), true)
     }
 
     private fun cacheLocked(key: String, places: List<Place>) {
@@ -269,9 +370,15 @@ class GeocodingRepository(context: Context) {
 
     companion object {
         private const val MAX_ENTRIES = 300
-        private const val CACHE_VERSION = 1
+        private const val CACHE_VERSION = 2
         private const val TTL_MS = 30L * 24L * 60L * 60L * 1000L
         private val WATER_CLASSES = setOf("natural", "waterway", "water", "seamark", "marine")
+        private val CITY_FEATURES = setOf("PPLC", "PPLA", "PPLA2", "PPLA3", "PPLA4", "PPLA5", "PPL", "PPLG", "PPLS", "PPLL")
+        private val OVERPASS_URLS = listOf(
+            "https://overpass-api.de/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter"
+        )
         private const val MAX_BYTES = 1_000_000L // ~1 МБ на диске
     }
 }

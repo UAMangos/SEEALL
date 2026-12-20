@@ -4,6 +4,7 @@ import com.google.gson.annotations.SerializedName
 import retrofit2.http.GET
 import retrofit2.http.Headers
 import retrofit2.http.Query
+import retrofit2.http.Url
 
 interface GeocodingApi {
     @Headers("User-Agent: SEEALL-App/1.0 (com.invisible.app)")
@@ -18,10 +19,38 @@ interface GeocodingApi {
 }
 
 interface OverpassApi {
+    /** [url] - полный адрес интерпретатора (основной сервер или зеркало). */
     @Headers("User-Agent: SEEALL-App/1.0 (com.invisible.app)")
-    @GET("interpreter")
-    suspend fun citiesInArea(@Query("data") data: String): OverpassResponse
+    @GET
+    suspend fun query(@Url url: String, @Query("data") data: String): OverpassResponse
 }
+
+/** Open-Meteo Geocoding: бесплатный поиск мест без ключа, годится для подсказок при вводе. */
+interface OpenMeteoGeoApi {
+    @Headers("User-Agent: SEEALL-App/1.0 (com.invisible.app)")
+    @GET("v1/search")
+    suspend fun search(
+        @Query("name") name: String,
+        @Query("count") count: Int = 20,
+        @Query("language") language: String = "ru",
+        @Query("format") format: String = "json"
+    ): OpenMeteoResponse
+}
+
+data class OpenMeteoResponse(val results: List<OpenMeteoPlace>? = null)
+
+data class OpenMeteoPlace(
+    val id: Long? = null,
+    val name: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    @SerializedName("feature_code") val featureCode: String? = null,
+    @SerializedName("country_code") val countryCode: String? = null,
+    val country: String? = null,
+    val admin1: String? = null,
+    val timezone: String? = null,
+    val population: Long? = null
+)
 
 data class NominatimPlace(
     @SerializedName("place_id") val id: Long,
@@ -43,7 +72,9 @@ data class NominatimAddress(
 )
 
 data class OverpassResponse(
-    val elements: List<OverpassElement> = emptyList()
+    val elements: List<OverpassElement> = emptyList(),
+    /** Сообщение сервера о сбое (например, превышено время): при пустом списке это ошибка, а не «городов нет». */
+    val remark: String? = null
 )
 
 data class OverpassElement(

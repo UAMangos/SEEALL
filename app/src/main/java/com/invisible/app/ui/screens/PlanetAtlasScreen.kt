@@ -112,6 +112,7 @@ import com.invisible.app.compass.CompassLocation
 import com.invisible.app.compass.EarthGlobe
 import com.invisible.app.compass.GeocodingRepository
 import com.invisible.app.compass.Place
+import com.invisible.app.compass.PlaceNames
 import com.invisible.app.ui.components.Neon3DButton
 import com.invisible.app.ui.theme.BgVoid
 import com.invisible.app.ui.theme.NeonAmber
@@ -164,8 +165,6 @@ private val SoftShadow = Shadow(color = Color(0xD9000000), offset = Offset(0f, 2
 private const val SPIN_DEG_PER_SEC = 3f
 /** Период «дыхания» мигающей точки «моя позиция», с. */
 private const val MY_DOT_PERIOD_SEC = 3.0
-/** Записи одного названия ближе этого расстояния считаются дублями, км. */
-private const val DEDUPE_KM = 30.0
 private val BtnTextStyle = UiText.copy(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 
 private data class TargetCardInfo(
@@ -180,7 +179,8 @@ private data class SuggestionsUi(
     val countryPick: Place?,
     val countryLoading: Boolean,
     val searchLoading: Boolean,
-    val visiblePlaces: List<Place>
+    val visiblePlaces: List<Place>,
+    val countryError: Boolean
 )
 
 /** Несостояние-держатель последнего значения: нужно, чтобы карточка/панель успели анимированно уйти. */
@@ -200,28 +200,16 @@ private fun formatLatWords(lat: Double): String =
 private fun formatLonWords(lon: Double): String =
     String.format(Locale.US, "%.4f\u00B0 %s", abs(lon), if (lon >= 0) "восточной долготы" else "западной долготы")
 
-/**
- * Убирает дубли в списке подсказок: страна — по названию, город — по названию, коду страны
- * и близости координат (одно и то же место приходит и как узел, и как граница).
- */
-private fun dedupePlaces(src: List<Place>): List<Place> {
-    if (src.size < 2) return src
-    val out = ArrayList<Place>(src.size)
-    for (p in src) {
-        val ru = p.ru.trim().lowercase(Locale.ROOT)
-        val en = p.en.trim().lowercase(Locale.ROOT)
-        val code = (p.countryCode ?: "").lowercase(Locale.ROOT)
-        val duplicate = out.any { q ->
-            q.isCountry == p.isCountry &&
-                (q.ru.trim().lowercase(Locale.ROOT) == ru || q.en.trim().lowercase(Locale.ROOT) == en) &&
-                (p.isCountry || (
-                    (q.countryCode ?: "").lowercase(Locale.ROOT) == code &&
-                        distanceKm(q.lat, q.lon, p.lat, p.lon) < DEDUPE_KM
-                    ))
-        }
-        if (!duplicate) out.add(p)
-    }
-    return out
+/** Убирает дубли в списке подсказок (одно и то же место из разных источников и на разных языках). */
+private fun dedupePlaces(src: List<Place>): List<Place> = PlaceNames.dedupe(src)
+
+/** Хвост названия, которым серым дописывается введённое слово («Бров» → «ары»); пусто, если [name] не начинается с [typed]. */
+private fun ghostRest(typed: String, name: String): String {
+    if (typed.isEmpty() || typed.length >= name.length) return ""
+    val ft = PlaceNames.fold(typed)
+    val fn = PlaceNames.fold(name)
+    if (ft.length != typed.length || fn.length != name.length || !fn.startsWith(ft)) return ""
+    return name.substring(typed.length)
 }
 
 /** «Киев, Украина» по системному геокодеру (нужен интернет); без ответа — null, подпись не показывается. */
@@ -386,6 +374,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     var countryPick by remember { mutableStateOf<Place?>(null) }
     var countryCities by remember { mutableStateOf<List<Place>>(emptyList()) }
     var countryLoading by remember { mutableStateOf(false) }
+    var countryError by remember { mutableStateOf(false) }
     var searchLoading by remember { mutableStateOf(false) }
     // Плашка цели через 10 секунд уезжает вниз (остаётся «язычок»); поиск после выбора места сворачивается в кнопку.
     var cardHidden by remember { mutableStateOf(false) }
@@ -471,12 +460,17 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     val suggestions = if (resultsQuery == query) searchResults.value else emptyList()
 
     LaunchedEffect(query, countryPick, searchFocused) {
-        if (countryPick == null && searchFocused && query.trim().length > 2 && parsedCoords == null && !partialCoord) {
-            delay(450)
+        if (countryPick == null && searchFocused && query.trim().length >= 2 && parsedCoords == null && !partialCoord) {
+            // 1) мгновенные подсказки из встроенного списка (без интернета)
+            val local = repo.suggestLocal(query)
+            searchResults.value = local.places
+            resultsQuery = query
+            // 2) если продолжили печатать, этот запуск отменится; иначе дополняем подсказки из интернета
+            delay(300)
             searchLoading = true
             try {
-                val found = repo.search(query)
-                searchResults.value = found
+                val full = repo.suggestRemote(query, local)
+                searchResults.value = full
                 resultsQuery = query
             } finally {
                 searchLoading = false
@@ -489,14 +483,18 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     }
     LaunchedEffect(countryPick) {
         val cp = countryPick
+        countryError = false
         if (cp == null) {
             countryCities = emptyList()
             countryLoading = false
         } else {
-            countryCities = emptyList()
-            countryLoading = true
-            val code = cp.countryCode
-            countryCities = if (code.isNullOrBlank()) emptyList() else repo.citiesInCountry(code)
+            // сначала города из встроенного списка (мгновенно), затем добавляем найденные в интернете
+            val local = repo.localCitiesOf(cp)
+            countryCities = local
+            countryLoading = local.isEmpty()
+            val full = repo.citiesOf(cp)
+            countryCities = full.places
+            countryError = full.remoteFailed && full.places.isEmpty()
             countryLoading = false
         }
     }
@@ -605,17 +603,20 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
 
     BackHandler(enabled = fullscreen) { goBack() }
 
-    val inlineGrayHint = remember(query, suggestions, partialCoord, countryPick) {
+    // Серая подсказка в строке: дописывает слово («Бров» → «ары · Украина») и показывает тип или страну.
+    val inlineGhost: Pair<String, String?>? = remember(query, suggestions, partialCoord, countryPick) {
         if (partialCoord) {
-            "долгота, напр. -0.1278"
+            "" to "долгота, напр. -0.1278"
         } else if (countryPick != null) {
             null
         } else {
             val first = suggestions.firstOrNull()
-            when {
-                first == null -> null
-                first.isCountry -> "страна"
-                else -> first.countryName
+            if (first == null) {
+                null
+            } else {
+                val rest = ghostRest(query, first.ru)
+                val hint = if (first.isCountry) "страна" else first.countryName
+                if (rest.isEmpty() && hint.isNullOrBlank()) null else rest to hint
             }
         }
     }
@@ -626,7 +627,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     val searchSettled = resultsQuery == query
     val showSuggestions = fullscreen && (
         countryPick != null ||
-            (searchFocused && query.trim().length > 2 && parsedCoords == null && !partialCoord &&
+            (searchFocused && query.trim().length >= 2 && parsedCoords == null && !partialCoord &&
                 !(sel != null && query == sel.ru))
         )
 
@@ -684,7 +685,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         }
         TargetCardInfo(sel?.title ?: "Координаты", targetLat, targetLon, timeStr, distStr)
     } else null
-    val liveSuggestionsUi = SuggestionsUi(countryPick, countryLoading, searchLoading || !searchSettled, visiblePlaces)
+    val liveSuggestionsUi = SuggestionsUi(countryPick, countryLoading, searchLoading || !searchSettled, visiblePlaces, countryError)
     // Последние непустые данные: нужны, чтобы карточка и панель успели анимированно уйти при закрытии.
     val lastTargetInfo = remember { LastValue<TargetCardInfo>() }
     val lastSuggestions = remember { LastValue<SuggestionsUi>() }
@@ -930,7 +931,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                            } else if (inlineGrayHint != null) {
+                            } else if (inlineGhost != null) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = query,
@@ -938,12 +939,23 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                                         maxLines = 1,
                                         softWrap = false
                                     )
-                                    Text(
-                                        text = " · $inlineGrayHint",
-                                        style = UiText.copy(color = Color.White.copy(alpha = 0.45f), fontSize = 13.sp),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    if (inlineGhost.first.isNotEmpty()) {
+                                        Text(
+                                            text = inlineGhost.first,
+                                            style = UiText.copy(color = Color.White.copy(alpha = 0.38f), fontSize = 14.sp),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    val ghostHint = inlineGhost.second
+                                    if (!ghostHint.isNullOrBlank()) {
+                                        Text(
+                                            text = " · $ghostHint",
+                                            style = UiText.copy(color = Color.White.copy(alpha = 0.45f), fontSize = 13.sp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                             BasicTextField(
@@ -1047,6 +1059,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                             searchLoading = ui.searchLoading,
                             visiblePlaces = ui.visiblePlaces,
                             countryCitiesEmpty = ui.countryPick != null && !ui.countryLoading && ui.visiblePlaces.isEmpty(),
+                            countryError = ui.countryError,
                             maxListHeight = listMaxHeight,
                             onCloseCountry = {
                                 AudioEngine.back()
@@ -1323,6 +1336,7 @@ private fun SuggestionsPanel(
     searchLoading: Boolean,
     visiblePlaces: List<Place>,
     countryCitiesEmpty: Boolean,
+    countryError: Boolean,
     maxListHeight: Dp,
     onCloseCountry: () -> Unit,
     onPickCountry: (Place) -> Unit,
@@ -1421,12 +1435,12 @@ private fun SuggestionsPanel(
             }
             countryPick != null && countryCitiesEmpty -> {
                 Text(
-                    text = "Города не найдены",
+                    text = if (countryError) "Нет связи с сервером. Проверь интернет и открой страну ещё раз" else "Города не найдены",
                     style = UiText.copy(color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 )
             }
-            countryPick == null && searchLoading -> {
+            countryPick == null && searchLoading && visiblePlaces.isEmpty() -> {
                 Text(
                     text = "Поиск…",
                     style = UiText.copy(color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp),
