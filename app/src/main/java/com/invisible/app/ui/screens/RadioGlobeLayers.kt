@@ -230,7 +230,10 @@ class RadioGlobeOverlay {
     fun glow(): Float = (0.55f * breath + 0.9f * kick).coerceIn(0f, 1f)
 
     /** Множитель ореола и вышки: 1 + не больше 0.35. */
-    private fun haloScale(): Float = 1f + minOf(0.35f, 0.10f * breath + 0.25f * kick)
+    private fun haloScale(): Float = 1f + minOf(0.35f, 0.14f * breath + 0.30f * kick)
+
+    /** Прибавка яркости ореола на ударе: ритм виден и по свету, не только по размеру. */
+    private fun haloGain(): Float = 1f + 1.1f * kick + 0.5f * breath
 
     /**
      * Шаг анимации за кадр. [bass] - общий бас 0..1 (MusicPulse.bass), [beatSeq] и [beatStrength] - детектор бочки.
@@ -242,7 +245,7 @@ class RadioGlobeOverlay {
         if (focus && focusAmt > 0.999f) focusAmt = 1f
         if (!focus && focusAmt < 0.001f) focusAmt = 0f
         val bassIn = if (playing) bass.coerceIn(0f, 1f) else 0f
-        breath += (bassIn - breath) * (1f - exp(-dt / 1.2f))
+        breath += (bassIn - breath) * (1f - exp(-dt / (if (bassIn > breath) 0.06f else 0.35f)))
 
         if (lastBeatSeq < 0) lastBeatSeq = beatSeq
         if (beatSeq != lastBeatSeq) {
@@ -250,15 +253,15 @@ class RadioGlobeOverlay {
             lastBeatSeq = beatSeq
         }
         if (kickGoal > 0f) {
-            // нарастание: до цели за ~100 мс
-            kick += dt / 0.10f * kickGoal
+            // нарастание: до цели за ~40 мс
+            kick += dt / 0.04f * kickGoal
             if (kick >= kickGoal) {
                 kick = kickGoal
                 kickGoal = 0f
             }
         } else if (kick > 0f) {
-            // спад: постоянная 0.2 с, то есть ~600 мс до практического нуля
-            kick *= exp(-dt / 0.20f)
+            // спад: постоянная 0.16 с, то есть ~500 мс до практического нуля
+            kick *= exp(-dt / 0.16f)
             if (kick < 0.002f) kick = 0f
         }
 
@@ -338,7 +341,8 @@ class RadioGlobeOverlay {
         val bx = o[0]
         val by = o[1]
         val hs = haloScale()
-        val h = rad * 0.14f
+        val hg = haloGain()
+        val h = rad * 0.14f * (1f + (hs - 1f) * 0.5f)
         // вышка растёт от поверхности наружу; у центра диска она идёт вверх по экрану
         val tx = bx + o[3] * h
         val ty = by - o[4] * h - h * 0.5f * maxOf(vz, 0f)
@@ -346,8 +350,8 @@ class RadioGlobeOverlay {
         val tip = Offset(tx, ty)
 
         // ореол у основания
-        ds.drawCircle(color = RgCyan.copy(alpha = 0.10f * vis), radius = 26f * u * hs, center = base)
-        ds.drawCircle(color = RgCyan.copy(alpha = 0.18f * vis), radius = 14f * u * hs, center = base)
+        ds.drawCircle(color = RgCyan.copy(alpha = (0.10f * hg).coerceAtMost(0.5f) * vis), radius = 26f * u * hs, center = base)
+        ds.drawCircle(color = RgCyan.copy(alpha = (0.18f * hg).coerceAtMost(0.8f) * vis), radius = 14f * u * hs, center = base)
         ds.drawCircle(color = RgCyan.copy(alpha = 0.60f * vis), radius = 3.6f * u, center = base)
 
         // ствол вышки
@@ -366,9 +370,9 @@ class RadioGlobeOverlay {
         }
 
         // верхушка: пульсирующий ореол
-        ds.drawCircle(color = RgCyan.copy(alpha = 0.10f * vis), radius = 22f * u * hs, center = tip)
-        ds.drawCircle(color = RgCyan.copy(alpha = 0.22f * vis), radius = 12f * u * hs, center = tip)
-        ds.drawCircle(color = RgCyan.copy(alpha = 0.55f * vis), radius = 5.5f * u, center = tip)
+        ds.drawCircle(color = RgCyan.copy(alpha = (0.10f * hg).coerceAtMost(0.5f) * vis), radius = 22f * u * hs, center = tip)
+        ds.drawCircle(color = RgCyan.copy(alpha = (0.22f * hg).coerceAtMost(0.8f) * vis), radius = 12f * u * hs, center = tip)
+        ds.drawCircle(color = RgCyan.copy(alpha = 0.55f * vis), radius = 5.5f * u * (1f + (hs - 1f) * 0.6f), center = tip)
         ds.drawCircle(color = RgWhite.copy(alpha = vis), radius = 2.4f * u, center = tip)
     }
 
