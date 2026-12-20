@@ -21,7 +21,7 @@ private const val RG_TWO_PI = 6.2831855f
 private const val RG_SWAY_DEG = 0f
 private const val RG_SWAY_PERIOD_S = 42f
 private const val RG_FREE_SPIN_DPS = 0f
-private const val RG_GLIDE_TAU_S = 0.8f
+private const val RG_GLIDE_TAU_S = 1.3f
 private const val RG_REST_LAT = 18f
 private const val RG_MAX_DOTS = 400
 
