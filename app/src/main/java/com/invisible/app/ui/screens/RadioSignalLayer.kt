@@ -235,6 +235,7 @@ class RadioSignalLayer {
     private var driftOff = 0f
     private var driftOffGoal = 0f
     private var reactGoal = 0f
+    private var stLabelHidden = false
     private var reactK = 0f
     private var loudSm = 0f
     private var tCol = SgCyan
@@ -363,6 +364,11 @@ class RadioSignalLayer {
         } else {
             morphK = 1f
         }
+    }
+
+    /** В COUNTRY подпись станции рисует слой страны (вместе с линиями), поэтому подпись слоя сигнала скрывается. */
+    fun setStationLabelHidden(hidden: Boolean) {
+        stLabelHidden = hidden
     }
 
     /** Кнопка «в такт музыке»: ореол и кольца ещё и очень плавно следуют за громкостью. Выключена - только мягкое дыхание. */
@@ -534,6 +540,7 @@ class RadioSignalLayer {
             val uz = if (hasArc) nz[SG_SEG] else bz
             drawTower(ds, earth, ux, uy, uz, cx, cy, u, alpha, hs, false, 1)
         }
+        if (stLabelHidden) labelAs[0] = 0f
     }
 
     private fun projectArc(earth: EarthGlobe, cx: Float, cy: Float, u: Float) {

@@ -183,8 +183,23 @@ object RadioBrowserApi {
         val path = "/json/stations/search?hidebroken=true&order=votes&reverse=true" +
             "&limit=$limit&offset=$offset" + params.toString()
         val raw = get(path) ?: return@withContext RadioStationsResult(emptyList(), failed = true)
+        var list = RadioStation.fromJsonArray(raw)
+        val cc = countryCode?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        if (cc.isNotEmpty()) {
+            // Страж: если сервер проигнорировал фильтр и отдал мировой топ, оставляем только станции нужной страны.
+            list = list.filter { it.countryCode.equals(cc, ignoreCase = true) }
+            if (list.isEmpty() && query.isNullOrBlank()) {
+                val alt = get(
+                    "/json/stations/bycountrycodeexact/" + encode(cc) +
+                        "?hidebroken=true&order=votes&reverse=true&limit=$limit&offset=$offset"
+                )
+                if (alt != null) {
+                    list = RadioStation.fromJsonArray(alt).filter { it.countryCode.equals(cc, ignoreCase = true) }
+                }
+            }
+        }
         RadioStationsResult(
-            stations = RadioStation.fromJsonArray(raw).sortedBy { if (it.isHttps) 0 else 1 },
+            stations = list.sortedBy { if (it.isHttps) 0 else 1 },
             failed = false
         )
     }
@@ -312,6 +327,84 @@ RE -21.1 55.5;AX 60.2 20
         val dl = Math.toRadians(lon2 - lon1)
         val a = sin(dp / 2).pow(2) + cos(p1) * cos(p2) * sin(dl / 2).pow(2)
         return 2 * EARTH_R_KM * asin(min(1.0, sqrt(a)))
+    }
+
+
+    // ─── Поиск стран офлайн: синонимы, е/ё, регистр ───
+
+    /** Синонимы и города: нормализованное слово -> код страны. Дополняют названия по ISO (русские, английские, системные). */
+    private val SYNONYMS: Map<String, String> = mapOf(
+        "англия" to "GB", "британия" to "GB", "великобритания" to "GB", "соединенное королевство" to "GB",
+        "лондон" to "GB", "шотландия" to "GB", "уэльс" to "GB", "england" to "GB", "britain" to "GB", "uk" to "GB",
+        "london" to "GB", "scotland" to "GB", "wales" to "GB",
+        "сша" to "US", "америка" to "US", "штаты" to "US", "нью-йорк" to "US", "вашингтон" to "US", "usa" to "US",
+        "america" to "US", "new york" to "US",
+        "россия" to "RU", "рф" to "RU", "москва" to "RU", "russia" to "RU",
+        "украина" to "UA", "україна" to "UA", "киев" to "UA", "київ" to "UA", "kyiv" to "UA", "kiev" to "UA", "ukraine" to "UA",
+        "германия" to "DE", "берлин" to "DE", "germany" to "DE", "deutschland" to "DE",
+        "франция" to "FR", "париж" to "FR", "france" to "FR", "paris" to "FR",
+        "италия" to "IT", "рим" to "IT", "italy" to "IT",
+        "испания" to "ES", "мадрид" to "ES", "spain" to "ES",
+        "польша" to "PL", "варшава" to "PL", "poland" to "PL",
+        "китай" to "CN", "пекин" to "CN", "china" to "CN",
+        "япония" to "JP", "токио" to "JP", "japan" to "JP",
+        "индия" to "IN", "дели" to "IN", "india" to "IN",
+        "турция" to "TR", "анкара" to "TR", "стамбул" to "TR", "turkey" to "TR",
+        "египет" to "EG", "каир" to "EG", "egypt" to "EG",
+        "бразилия" to "BR", "brazil" to "BR", "канада" to "CA", "canada" to "CA",
+        "мексика" to "MX", "mexico" to "MX", "австралия" to "AU", "australia" to "AU",
+        "нидерланды" to "NL", "голландия" to "NL", "амстердам" to "NL", "holland" to "NL",
+        "чехия" to "CZ", "прага" to "CZ", "беларусь" to "BY", "белоруссия" to "BY", "минск" to "BY",
+        "казахстан" to "KZ", "грузия" to "GE", "тбилиси" to "GE", "молдавия" to "MD", "молдова" to "MD",
+        "австрия" to "AT", "вена" to "AT", "греция" to "GR", "афины" to "GR", "португалия" to "PT", "лиссабон" to "PT",
+        "ирландия" to "IE", "дублин" to "IE", "израиль" to "IL", "оаэ" to "AE", "эмираты" to "AE", "дубай" to "AE",
+        "южная корея" to "KR", "корея" to "KR", "сеул" to "KR", "юар" to "ZA", "южная африка" to "ZA",
+        "сербия" to "RS", "белград" to "RS", "тайвань" to "TW", "таиланд" to "TH", "тайланд" to "TH",
+        "иран" to "IR", "тегеран" to "IR", "саудовская аравия" to "SA", "швейцария" to "CH", "швеция" to "SE",
+        "норвегия" to "NO", "финляндия" to "FI", "дания" to "DK", "бельгия" to "BE", "румыния" to "RO",
+        "болгария" to "BG", "венгрия" to "HU", "словакия" to "SK", "хорватия" to "HR", "литва" to "LT",
+        "латвия" to "LV", "эстония" to "EE", "кипр" to "CY"
+    )
+
+    private fun normQuery(s: String): String =
+        s.trim().lowercase(Locale.ROOT).replace('ё', 'е').replace('\u0451', 'е')
+
+    /**
+     * Подсказки стран без сети: по таблице ~190 стран (название на языке системы и английское), синонимам и городам, а также по
+     * названиям из ответа Radio Browser ([online]). Регистр и е/ё не различаются; подсказки работают уже после первой буквы.
+     * Сначала страны, чьё название или синоним начинается с запроса, затем содержащие его.
+     */
+    fun matchCountries(query: String, online: List<CountryInfo> = emptyList(), limit: Int = 4): List<CountryInfo> {
+        val q = normQuery(query)
+        if (q.isEmpty()) return emptyList()
+        val starts = LinkedHashSet<String>()
+        val has = LinkedHashSet<String>()
+        fun test(name: String, code: String) {
+            val n = normQuery(name)
+            if (n.isEmpty()) return
+            if (n.startsWith(q)) starts.add(code) else if (q.length >= 2 && n.contains(q)) has.add(code)
+        }
+        for (e in SYNONYMS) test(e.key, e.value)
+        for (l in LAND) {
+            test(countryName(l.code), l.code)
+            val en = try {
+                Locale.Builder().setRegion(l.code).build().getDisplayCountry(Locale.ENGLISH)
+            } catch (_: Exception) {
+                ""
+            }
+            test(en, l.code)
+        }
+        for (c in online) test(c.name, c.code.uppercase(Locale.ROOT))
+        val out = ArrayList<CountryInfo>(limit)
+        for (c in starts) {
+            if (out.size >= limit) break
+            out.add(CountryInfo(c, countryName(c)))
+        }
+        for (c in has) {
+            if (out.size >= limit) break
+            if (c !in starts) out.add(CountryInfo(c, countryName(c)))
+        }
+        return out
     }
 
     private fun encode(s: String): String =

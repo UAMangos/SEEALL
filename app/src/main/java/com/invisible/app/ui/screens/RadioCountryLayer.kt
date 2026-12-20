@@ -32,29 +32,30 @@ import kotlin.math.sin
 
 private val RcCyan = Color(0xFF39F0FF)
 private val RcPink = Color(0xFFFF4FD8)
-private val RcLime = Color(0xFFB6FF3C)
+private val RcTeal = Color(0xFF2FE3D2)
 private val RcWhite = Color(0xFFEFFFFF)
 private val RcAmber = Color(0xFFFFB347)
 private val RcViolet = Color(0xFFA78BFF)
 
-/** Сколько вышек рисует слой страны: активная станция + 4 других (или 5 топ, если активная из другой страны). */
-const val RC_MAX = 5
+/** Сколько вышек рисует слой страны: активная станция + 2 других (или 3 топ, если активная из другой страны). */
+const val RC_MAX = 3
 
 /** Через сколько секунд без касаний и смены станции COUNTRY сам возвращается в FOCUS. */
 const val RC_IDLE_S = 10f
 
-private const val RC_LABEL_W_DP = 112f
-private const val RC_LABEL_GAP_DP = 17f
+private const val RC_LABEL_W_DP = 118f
+private const val RC_LABEL_H_DP = 24f
+private const val RC_LABEL_OFF_DP = 18f
 private const val RC_TOWER_DP = 34f
 private const val RC_EARTH_KM = 6371.0
 
-/** Неоновый цвет вышки и подписи по номеру (циан, розовый, лайм). */
+/** Неоновый цвет вышки и подписи по номеру (циан, розовый, фиолетовый, бирюзовый, янтарь; яркой зелени нет). */
 internal fun rcNeon(i: Int): Color = when (i % 5) {
     0 -> RcCyan
     1 -> RcPink
-    2 -> RcLime
-    3 -> RcAmber
-    else -> RcViolet
+    2 -> RcViolet
+    3 -> RcTeal
+    else -> RcAmber
 }
 
 /** Светлая версия неонового цвета для жилы мачты: оттенок сохраняется (раньше всё било в белый и сливалось в «кашу»). */
@@ -67,7 +68,7 @@ fun rcZoomFor(radiusKm: Double): Float {
 }
 
 /**
- * Режим COUNTRY: неоновые вышки до 5 станций выбранной страны и пул подписей.
+ * Режим COUNTRY: неоновые вышки до 3 станций выбранной страны и пул подписей.
  * Все массивы создаются один раз; в кадре (update, draw, labelX/labelY/labelAlpha, hitTower) нет аллокаций.
  * Позиция вышки = [mapLatLon] станции, то же место, где слой сигнала ставит антенну активной станции.
  */
@@ -89,6 +90,13 @@ class RadioCountryLayer {
     private val ha = FloatArray(RC_MAX)
     private val order = IntArray(RC_MAX)
     private val placed = IntArray(RC_MAX)
+    private val tipX = FloatArray(RC_MAX)
+    private val tipY = FloatArray(RC_MAX)
+    private val side = FloatArray(RC_MAX)
+    private val lw = FloatArray(RC_MAX)
+    private val nameLen = IntArray(RC_MAX)
+    private val ox = FloatArray(RC_MAX)
+    private val oy = FloatArray(RC_MAX)
 
     private var activeIdx = -1
     private var activeId: String? = null
@@ -99,6 +107,7 @@ class RadioCountryLayer {
 
     private var strokeU = 0f
     private var ringStroke = Stroke(1.5f)
+    private var leadStroke = Stroke(1f)
 
     /**
      * Список страны (до [RC_MAX]); возвращает подписи в том же порядке, что и вышки.
@@ -125,7 +134,9 @@ class RadioCountryLayer {
             pLon[k] = lo0
             stations[k] = s
             codes[k] = s.countryCode.ifBlank { fallbackCode }
-            names.add(radioTruncate(s.name.trim(), 24))
+            val label = (radioFlag(codes[k]) + " " + radioTruncate(s.name.trim(), 18)).trim()
+            nameLen[k] = label.length
+            names.add(label)
             k++
         }
         for (i in k until RC_MAX) {
@@ -248,10 +259,14 @@ class RadioCountryLayer {
     fun labelY(i: Int): Float = ly[i]
     fun labelAlpha(i: Int): Float = la[i]
 
+    /** +1: подпись растёт вправо от точки привязки, -1: влево (её край стоит у конца линии к вышке). */
+    fun labelSide(i: Int): Float = side[i]
+
     private fun ensureStroke(u: Float) {
         if (strokeU == u) return
         strokeU = u
         ringStroke = Stroke(1.6f * u)
+        leadStroke = Stroke(1.1f * u, cap = StrokeCap.Round)
     }
 
     /** Рисовать после [EarthGlobe.drawGlobe] и до слоя сигнала. */
@@ -286,12 +301,15 @@ class RadioCountryLayer {
             ha[i] = a
 
             if (i == activeIdx) {
-                // кольцо вокруг активной вышки (сама антенна рисуется слоем сигнала)
+                // кольцо вокруг активной вышки (сама антенна рисуется слоем сигнала); подпись и линия - как у остальных
                 for (r in 0..1) {
                     val ph = (t * 0.8f + r * 0.5f) % 1f
                     val k = 1f - ph
                     ds.drawCircle(RcPink.copy(alpha = 0.85f * k * k * a), (8f + 24f * ph) * u, base, style = ringStroke)
                 }
+                tipX[i] = bx
+                tipY[i] = by - 10f * u
+                la[i] = a
                 continue
             }
 
@@ -319,12 +337,20 @@ class RadioCountryLayer {
             val fc = codes[i]
             if (fc.isNotBlank()) RadioFlagBadge.draw(ds, bx + 10f * u, by + 7f * u, u, fc, 8f, a, col)
 
-            // место подписи: над верхушкой
-            lx[i] = tx
-            ly[i] = ty - 9f * u
+            tipX[i] = tx
+            tipY[i] = ty
             la[i] = a
         }
-        declutter(u, hgt)
+        placeLabels(u, w, hgt, cx)
+        // у каждой подписи своя тонкая линия к вышке
+        for (i in 0 until n) {
+            if (la[i] <= 0.01f) continue
+            val col = rcNeon(i)
+            val ex2 = lx[i]
+            val ey2 = ly[i] - RC_LABEL_H_DP * u * 0.5f
+            ds.drawLine(col.copy(alpha = 0.55f * la[i]), Offset(tipX[i], tipY[i]), Offset(ex2, ey2), leadStroke.width, StrokeCap.Round)
+            ds.drawCircle(col.copy(alpha = 0.9f * la[i]), 1.8f * u, Offset(ex2, ey2))
+        }
     }
 
     private fun crossbar(ds: DrawScope, col: Color, mx: Float, my: Float, px: Float, py: Float, half: Float, a: Float) {
@@ -338,14 +364,28 @@ class RadioCountryLayer {
     }
 
     /**
-     * Простое расталкивание подписей: видимые подписи сортируются по Y (сверху вниз), перекрывшаяся
-     * по горизонтали сдвигается вниз под уже размещённую. Если сдвиг получается слишком большим
-     * (подпись «уезжает» от своей вышки) или выходит за нижний край экрана — подпись скрывается.
+     * Раскладка подписей без пересечений: подпись стоит сбоку от своей вышки (к внешнему краю экрана), её край - у конца
+     * тонкой линии к вышке. Подписи сортируются по Y; если две пересекаются по горизонтали и вертикали, нижняя уходит вниз.
+     * Подписи вышек за горизонтом не получают прозрачности (la = 0) и не раскладываются.
      */
-    private fun declutter(u: Float, screenH: Float) {
+    private fun placeLabels(u: Float, w: Float, screenH: Float, cx: Float) {
+        val hh = RC_LABEL_H_DP * u
+        val off = RC_LABEL_OFF_DP * u
+        val minY = 118f * u
+        val maxY = screenH - 10f * u
         var m = 0
         for (i in 0 until n) {
             if (la[i] <= 0.01f) continue
+            val sd = if (tipX[i] < cx) -1f else 1f
+            side[i] = sd
+            lw[i] = minOf(RC_LABEL_W_DP, 14f + 6.4f * nameLen[i]) * u
+            var ax = tipX[i] + sd * off
+            // подпись целиком на экране
+            if (sd > 0f && ax + lw[i] > w - 6f * u) ax = w - 6f * u - lw[i]
+            if (sd < 0f && ax - lw[i] < 6f * u) ax = 6f * u + lw[i]
+            lx[i] = ax
+            ly[i] = (tipY[i] - 6f * u).coerceIn(minY, maxY)
+            // порядок по Y (вставкой, без аллокаций)
             var j = m
             while (j > 0 && ly[order[j - 1]] > ly[i]) {
                 order[j] = order[j - 1]
@@ -354,27 +394,22 @@ class RadioCountryLayer {
             order[j] = i
             m++
         }
-        val gap = RC_LABEL_GAP_DP * u
-        val wd = RC_LABEL_W_DP * u * 0.9f
-        val maxShift = gap * 2.2f
         var pc = 0
         for (a in 0 until m) {
             val ia = order[a]
-            val baseY = ly[ia]
-            var needY = baseY
+            val l0 = if (side[ia] > 0f) lx[ia] else lx[ia] - lw[ia]
+            val r0 = l0 + lw[ia]
+            var needY = ly[ia]
             for (b in 0 until pc) {
                 val ib = placed[b]
-                if (abs(lx[ia] - lx[ib]) < wd) {
-                    val below = ly[ib] + gap
+                val l1 = if (side[ib] > 0f) lx[ib] else lx[ib] - lw[ib]
+                val r1 = l1 + lw[ib]
+                if (l0 < r1 + 4f * u && r0 > l1 - 4f * u) {
+                    val below = ly[ib] + hh + 4f * u
                     if (below > needY) needY = below
                 }
             }
-            if (needY - baseY > maxShift || needY > screenH - 4f * u) {
-                // не помещается рядом со своей вышкой — скрываем подпись (сама вышка остаётся и нажимается)
-                la[ia] = 0f
-                continue
-            }
-            ly[ia] = needY
+            ly[ia] = needY.coerceAtMost(screenH - 4f * u)
             placed[pc++] = ia
         }
     }
@@ -395,10 +430,10 @@ class RadioCountryLayer {
             }
         }
         if (best >= 0) return best
-        val halfW = RC_LABEL_W_DP * u * 0.3f
         for (i in 0 until n) {
             if (la[i] < 0.25f) continue
-            if (abs(x - lx[i]) <= halfW && y <= ly[i] + 4f * u && y >= ly[i] - 20f * u) return i
+            val l0 = if (side[i] > 0f) lx[i] else lx[i] - lw[i]
+            if (x >= l0 - 4f * u && x <= l0 + lw[i] + 4f * u && y <= ly[i] + 4f * u && y >= ly[i] - RC_LABEL_H_DP * u) return i
         }
         return -1
     }
@@ -425,12 +460,13 @@ fun RadioCountryLabels(names: List<String>, layer: RadioCountryLayer, tick: Long
                 style = TextStyle(shadow = Shadow(color = col, blurRadius = 10f)),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .widthIn(max = (RC_LABEL_W_DP + 12f).dp)
+                    .widthIn(max = RC_LABEL_W_DP.dp)
                     .graphicsLayer {
                         @Suppress("UNUSED_VARIABLE")
                         val tk = tick.longValue
                         alpha = if (text.isEmpty()) 0f else layer.labelAlpha(i)
-                        translationX = layer.labelX(i) - size.width * 0.5f
+                        // край подписи стоит у конца линии к вышке; сама подпись растёт наружу
+                        translationX = if (layer.labelSide(i) > 0f) layer.labelX(i) else layer.labelX(i) - size.width
                         translationY = layer.labelY(i) - size.height
                     }
                     .background(col.copy(alpha = 0.30f), RoundedCornerShape(8.dp))

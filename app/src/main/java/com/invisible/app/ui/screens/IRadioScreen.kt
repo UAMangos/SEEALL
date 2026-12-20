@@ -188,19 +188,42 @@ fun IRadioScreen(
         }
     }
 
-    val n = activeList.size
-    val idx = activeList.indexOfFirst { it.id == current.id }
+    // Плейлист привязан к стране текущей станции: «назад» и «вперёд» ходят по её станциям по кругу.
+    // Мировой топ и запасные станции листаются, только если в стране станций нет. Избранное листается как есть.
+    var countryLists by remember { mutableStateOf<Map<String, List<RadioStation>>>(emptyMap()) }
+    val navCode = current.countryCode.trim().uppercase(Locale.ROOT)
+    val navList: List<RadioStation> = remember(listMode, navCode, airList, favorites, countryLists) {
+        if (listMode == RadioListMode.FAV) {
+            favorites
+        } else if (navCode.length == 2) {
+            val fetched = countryLists[navCode].orEmpty()
+            val merged = if (fetched.isNotEmpty()) mergeStations(fetched, airList.filter { it.countryCode.equals(navCode, true) })
+            else airList.filter { it.countryCode.equals(navCode, true) }
+            if (merged.size >= 2) merged else airList
+        } else {
+            airList
+        }
+    }
+    val n = navList.size
+    val idx = navList.indexOfFirst { it.id == current.id }
     val prevStation: RadioStation? = when {
         n == 0 -> null
-        idx < 0 -> activeList[n - 1]
+        idx < 0 -> navList[n - 1]
         n == 1 -> null
-        else -> activeList[(idx - 1 + n) % n]
+        else -> navList[(idx - 1 + n) % n]
     }
     val nextStation: RadioStation? = when {
         n == 0 -> null
-        idx < 0 -> activeList[0]
+        idx < 0 -> navList[0]
         n == 1 -> null
-        else -> activeList[(idx + 1) % n]
+        else -> navList[(idx + 1) % n]
+    }
+    // станции страны текущей станции подгружаются заранее (список страны общий с режимом COUNTRY)
+    LaunchedEffect(navCode) {
+        if (navCode.length == 2 && countryLists[navCode] == null) {
+            val res = RadioBrowserApi.searchStationsResult(countryCode = navCode, limit = 40)
+            if (!res.failed && res.stations.isNotEmpty()) countryLists = countryLists + (navCode to res.stations)
+        }
     }
 
     // ---- поиск ----
@@ -212,15 +235,21 @@ fun IRadioScreen(
 
     LaunchedEffect(query) {
         val q = query.trim()
-        if (q.length < 2) {
+        if (q.isEmpty()) {
             hits = emptyList()
+            searching = false
+            searchFailed = false
+            return@LaunchedEffect
+        }
+        // подсказки стран сразу и без сети: таблица ~190 стран, синонимы (Англия, Америка, Лондон), е/ё и регистр не важны
+        hits = RadioBrowserApi.matchCountries(q, countriesCache).map { RadioSearchHit(it, null) }
+        if (q.length < 2) {
             searching = false
             searchFailed = false
             return@LaunchedEffect
         }
         searching = true
         searchFailed = false
-        hits = emptyList()
         delay(350)
         val (cs, ssRes) = coroutineScope {
             val countriesJob = async {
@@ -230,11 +259,7 @@ fun IRadioScreen(
             val newCountries = countriesJob.await()
             val stationsResult = stationsJob.await()
             if (countriesCache.isEmpty() && newCountries.isNotEmpty()) countriesCache = newCountries
-            val countryHits = newCountries
-                .filter { it.name.contains(q, ignoreCase = true) || RadioBrowserApi.countryName(it.code).contains(q, ignoreCase = true) }
-                .take(4)
-                .map { RadioSearchHit(it, null) }
-            countryHits to stationsResult
+            RadioBrowserApi.matchCountries(q, newCountries).map { RadioSearchHit(it, null) } to stationsResult
         }
         val stationHits = ssRes.stations.map { RadioSearchHit(null, it) }
         hits = cs + stationHits
@@ -329,14 +354,26 @@ fun IRadioScreen(
     }
 
     // место пользователя: GPS (если разрешение уже выдано) или центр страны устройства; обновляется при каждом входе в FOCUS
+    // Точное место, как в погоде: при первом входе в радио один раз просим доступ к геолокации, потом перестаём.
+    var locTick by remember { mutableIntStateOf(0) }
+    val locLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { locTick++ }
+    LaunchedEffect(Unit) {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted && !uiPrefs.getBoolean("loc_asked", false)) {
+            uiPrefs.edit().putBoolean("loc_asked", true).apply()
+            locLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+    }
     val inGlobe = mode != RadioMode.HOME
-    LaunchedEffect(inGlobe) {
+    LaunchedEffect(inGlobe, locTick) {
         // сразу (и на главном экране): кэш общего определителя или страна; точное место - при входе в FOCUS
         if (userSpot == null) {
             val quick = withContext(Dispatchers.IO) { quickRadioUserSpot(context) }
             if (quick != null && userSpot == null) userSpot = quick
         }
-        if (inGlobe) {
+        if (inGlobe || locTick > 0) {
             val spot = withContext(Dispatchers.IO) { resolveRadioUserSpot(context) }
             if (spot != null) userSpot = spot
         }
@@ -382,18 +419,21 @@ fun IRadioScreen(
         val list = if (cached != null) {
             cached
         } else {
-            val res = RadioBrowserApi.searchStationsResult(countryCode = code, limit = RC_MAX)
+            val res = RadioBrowserApi.searchStationsResult(countryCode = code, limit = 40)
             if (res.failed) {
                 countryLoading = false
                 countryError = true
                 return@LaunchedEffect
             }
-            if (res.stations.isNotEmpty()) countryCache[code] = res.stations
+            if (res.stations.isNotEmpty()) {
+                countryCache[code] = res.stations
+                countryLists = countryLists + (code to res.stations)
+            }
             res.stations
         }
         countryLoading = false
-        // 1 + 4: если текущая станция из этой страны, она занимает один слот (её вышку рисует слой сигнала),
-        // а к ней добавляются 4 лучших станции страны; иначе показываем топ-5.
+        // максимум 3 вышки: если текущая станция из этой страны, она занимает один слот (её вышку рисует слой сигнала),
+        // а к ней добавляются 2 лучших станции страны; иначе показываем топ-3.
         val display = ArrayList<RadioStation>(RC_MAX)
         val cur = current
         if (cur.countryCode.equals(code, ignoreCase = true)) {
@@ -537,6 +577,7 @@ fun IRadioScreen(
             val beatStrength = if (livePulse) MusicPulse.beatStrength else 0f
             overlay.update(dt, player.isPlaying, bass, beatSeq, beatStrength)
             signal.setReactive(beatOn && pulsePermission)
+            signal.setStationLabelHidden(mode == RadioMode.COUNTRY && countryNames.isNotEmpty())
             signal.update(dt, player.isPlaying, player.isBuffering, bass)
             // 10 секунд без касаний и смены станции: COUNTRY плавно возвращается в FOCUS на точку пользователя
             // (загрузку и ошибку не прерываем); последняя станция продолжает эфир.
