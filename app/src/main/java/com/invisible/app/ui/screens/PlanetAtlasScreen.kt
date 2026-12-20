@@ -117,7 +117,9 @@ import com.invisible.app.ui.theme.BgVoid
 import com.invisible.app.ui.theme.NeonAmber
 import com.invisible.app.ui.theme.NeonCyan
 import com.invisible.app.ui.theme.NeonGreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
@@ -396,6 +398,10 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     val targetLon = selected?.lon ?: customCoords?.second
 
     val frame = remember { mutableLongStateOf(0L) }
+    // Подписи городов и стран: список читается из assets один раз, в фоне.
+    var labelLayer by remember { mutableStateOf<PlanetLabelLayer?>(null) }
+    LaunchedEffect(Unit) { labelLayer = withContext(Dispatchers.Default) { PlanetLabelLayer.load(appContext) } }
+    val avoidBuf = remember { FloatArray(4) }
     // Единичный вектор «моей точки» в системе Земли и буфер проекции (без аллокаций в кадре).
     val myVec = remember(myLat, myLon) {
         val la = Math.toRadians(myLat)
@@ -790,6 +796,19 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 }
             }
             if (f > 0.001f) {
+                labelLayer?.let { layer ->
+                    var an = 0
+                    earth.project(myVec[0], myVec[1], myVec[2], cx, cy, projBuf)
+                    if (projBuf[2] > 0f) {
+                        avoidBuf[0] = projBuf[0]
+                        avoidBuf[1] = projBuf[1]
+                        an = 1
+                    }
+                    val sl = selected?.let { p ->
+                        PlanetSelLabel(if (p.isCountry || p.countryName.isNullOrBlank()) p.ru else "${p.ru} (${p.countryName})", p.lat, p.lon)
+                    }
+                    layer.draw(this, earth, cx, cy, u, f, sl, avoidBuf, an)
+                }
                 if (orthodromeEnabled && targetLat != null && targetLon != null) {
                     earth.drawOrthodrome(
                         this, cx, cy, rad, myLat, myLon, targetLat, targetLon, u,

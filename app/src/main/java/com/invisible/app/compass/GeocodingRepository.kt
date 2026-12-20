@@ -56,7 +56,7 @@ class GeocodingRepository(context: Context) {
         synchronized(lock) {
             ensureLoaded()
             val cached = entries.remove(key)
-            if (cached != null) {
+            if (cached != null && !cached.expired()) {
                 entries[key] = cached // наверх (самый свежий)
                 return@withContext cached.places.map { it.toPlace() }
             }
@@ -90,7 +90,7 @@ class GeocodingRepository(context: Context) {
         synchronized(lock) {
             ensureLoaded()
             val cached = entries.remove(key)
-            if (cached != null) {
+            if (cached != null && !cached.expired()) {
                 entries[key] = cached
                 return@withContext cached.places.map { it.toPlace() }
             }
@@ -136,8 +136,7 @@ class GeocodingRepository(context: Context) {
             ensureLoaded()
             entries.remove(key)
             entries[key] = CacheEntry(key, System.currentTimeMillis(), places.map { CachedPlace.from(it) })
-            trimToLimits()
-            persistLocked()
+            trimAndPersistLocked()
         }
     }
 
@@ -149,46 +148,54 @@ class GeocodingRepository(context: Context) {
         if (!cacheFile.exists()) return
         try {
             val file = gson.fromJson(cacheFile.readText(), CacheFile::class.java) ?: return
-            for (e in file.entries) {
-                entries[e.key] = e
+            // другая версия формата: просто начинаем с чистого кэша, переименовывать файл не нужно
+            if (file.version != CACHE_VERSION) {
+                cacheFile.delete()
+                return
             }
-            trimToLimits()
+            for (e in file.entries) {
+                if (!e.expired()) entries[e.key] = e
+            }
+            while (entries.size > MAX_ENTRIES) {
+                val it = entries.entries.iterator()
+                it.next()
+                it.remove()
+            }
         } catch (e: Exception) {
             entries.clear()
             cacheFile.delete()
         }
     }
 
-    /** Ограничиваем число записей и общий размер файла; вытесняем самые старые. */
-    private fun trimToLimits() {
-        while (entries.size > MAX_ENTRIES) {
-            val it = entries.entries.iterator()
-            it.next()
-            it.remove()
-        }
-        var bytes = estimateBytes()
-        while (bytes > MAX_BYTES && entries.size > 1) {
-            val it = entries.entries.iterator()
-            it.next()
-            it.remove()
-            bytes = estimateBytes()
-        }
-    }
-
-    private fun estimateBytes(): Long {
-        val file = CacheFile(entries.values.toList())
-        return gson.toJson(file).toByteArray().size.toLong()
-    }
-
-    private fun persistLocked() {
+    /**
+     * Ограничивает число записей и размер файла (вытесняются самые старые) и пишет файл. Кэш сериализуется один раз:
+     * если он больше лимита, по среднему размеру записи считаем, сколько убрать, и сериализуем ещё раз.
+     */
+    private fun trimAndPersistLocked() {
         try {
-            val json = gson.toJson(CacheFile(entries.values.toList()))
+            while (entries.size > MAX_ENTRIES) dropOldest()
+            var json = gson.toJson(CacheFile(CACHE_VERSION, entries.values.toList()))
+            var bytes = json.toByteArray(Charsets.UTF_8).size
+            if (bytes > MAX_BYTES && entries.size > 1) {
+                val avg = bytes / entries.size
+                val drop = ((bytes - MAX_BYTES) / avg + 1).coerceAtMost(entries.size - 1)
+                repeat(drop) { dropOldest() }
+                json = gson.toJson(CacheFile(CACHE_VERSION, entries.values.toList()))
+            }
             val tmp = File(cacheFile.parentFile, cacheFile.name + ".tmp")
             tmp.writeText(json)
             if (cacheFile.exists()) cacheFile.delete()
             tmp.renameTo(cacheFile)
         } catch (e: Exception) {
             e.printStackTrace()
+        }
+    }
+
+    private fun dropOldest() {
+        val it = entries.entries.iterator()
+        if (it.hasNext()) {
+            it.next()
+            it.remove()
         }
     }
 
@@ -228,13 +235,16 @@ class GeocodingRepository(context: Context) {
         }
     }
 
-    private data class CacheFile(val entries: List<CacheEntry> = emptyList())
+    private data class CacheFile(val version: Int = CACHE_VERSION, val entries: List<CacheEntry> = emptyList())
 
     private data class CacheEntry(
         val key: String = "",
         val ts: Long = 0L,
         val places: List<CachedPlace> = emptyList()
-    )
+    ) {
+        /** Запись старше [TTL_MS] считается устаревшей: город мог переименоваться, а ошибочный ответ - исправиться. */
+        fun expired(): Boolean = System.currentTimeMillis() - ts > TTL_MS
+    }
 
     private data class CachedPlace(
         val ru: String = "",
@@ -259,6 +269,8 @@ class GeocodingRepository(context: Context) {
 
     companion object {
         private const val MAX_ENTRIES = 300
+        private const val CACHE_VERSION = 1
+        private const val TTL_MS = 30L * 24L * 60L * 60L * 1000L
         private val WATER_CLASSES = setOf("natural", "waterway", "water", "seamark", "marine")
         private const val MAX_BYTES = 1_000_000L // ~1 МБ на диске
     }
