@@ -186,6 +186,9 @@ object AudioEngine {
                 cached("planet_ortho_off", 0.44 * WIDGET_GAIN) { genPlanetOrthoOff() }
                 cached("planet_line", 0.46 * WIDGET_GAIN) { genPlanetLineTap() }
                 cached("planet_whoosh", 0.30 * WIDGET_GAIN) { genPlanetWhoosh() }
+                cached("planet_breath", 0.40 * WIDGET_GAIN) { genPlanetBreath() }
+                cached("planet_warm", 0.50 * WIDGET_GAIN) { genPlanetWarmChime() }
+                cached("planet_arc", 0.34 * WIDGET_GAIN) { genPlanetArcWhisper() }
                 pcmWifi1()
                 pcmLan1()
                 pcmGps1()
@@ -275,6 +278,21 @@ object AudioEngine {
     /** «Планета»: очень тихий воздушный whoosh перелёта к выбранной точке. */
     fun planetWhoosh() {
         playLazy(stereo = false) { cached("planet_whoosh", 0.30 * WIDGET_GAIN) { genPlanetWhoosh() } }
+    }
+
+    /** «Планета»: мягкий низкий «вдох» при открытии расширенного режима (атака ~150 мс). */
+    fun planetBreath() {
+        playLazy { cached("planet_breath", 0.40 * WIDGET_GAIN) { genPlanetBreath() } }
+    }
+
+    /** «Планета»: тихий тёплый звон при выборе города, страны или точки. */
+    fun planetWarmChime() {
+        playLazy { cached("planet_warm", 0.50 * WIDGET_GAIN) { genPlanetWarmChime() } }
+    }
+
+    /** «Планета»: едва слышный шелест, пока прочерчивается дуга ортодромии. */
+    fun planetArcWhisper() {
+        playLazy { cached("planet_arc", 0.34 * WIDGET_GAIN) { genPlanetArcWhisper() } }
     }
 
     /**
@@ -1550,6 +1568,41 @@ object AudioEngine {
         val r = reverb(buf, 0.25, 0.9, 0.70)
         softLowpass(r, 1800.0, 2)
         fadeEnd(r, 0.18)
+        return r
+    }
+
+    /** Вдох расширенного режима: тёплый воздух снизу вверх и три низкие ноты D3 · A3 · D4, атака 150 мс. */
+    private fun genPlanetBreath(): DoubleArray {
+        val buf = DoubleArray((1.5 * SR).toInt())
+        addAirSweep(buf, 0.00, 1.10, 260.0, 780.0, 0.22, 2718281828L)
+        addVelvet(buf, 0.04, 146.83, 1.25, 0.20, 0.150, 0.25, 0.50, 0.60, 0.0)   // D3
+        addVelvet(buf, 0.04, 220.00, 1.20, 0.16, 0.150, 0.25, 0.50, 0.60, 0.0)   // A3
+        addVelvet(buf, 0.10, 293.66, 1.10, 0.10, 0.150, 0.25, 0.45, 0.60, 0.0)   // D4
+        val r = reverb(buf, 0.36, 1.0, 0.76)
+        finishSoft(r, 125.0, 1700.0, 2, 0.35)
+        return r
+    }
+
+    /** Тёплый звон выбора: C5 и G5 с мягкой атакой, под ними тихая основа C4. */
+    private fun genPlanetWarmChime(): DoubleArray {
+        val buf = DoubleArray((1.35 * SR).toInt())
+        addVelvet(buf, 0.000, 523.25, 1.10, 0.26, 0.060, 0.16, 0.45, 0.70)         // C5
+        addVelvet(buf, 0.110, 783.99, 1.00, 0.20, 0.060, 0.16, 0.40, 0.70)         // G5
+        addVelvet(buf, 0.000, 261.63, 1.00, 0.10, 0.080, 0.20, 0.45, 0.70, 0.0)    // C4
+        val r = reverb(buf, 0.40, 1.0, 0.78)
+        softLowpass(r, 2800.0, 2)
+        fadeEnd(r, 0.25)
+        return r
+    }
+
+    /** Шелест дуги: воздушный свип по времени прочерчивания (0.6 с) и тихая нота E5 в конце. */
+    private fun genPlanetArcWhisper(): DoubleArray {
+        val buf = DoubleArray((1.25 * SR).toInt())
+        addAirSweep(buf, 0.00, 0.70, 650.0, 2000.0, 0.30, 1618033988L)
+        addVelvet(buf, 0.52, 659.25, 0.70, 0.12, 0.060, 0.14, 0.40, 0.55)          // E5
+        val r = reverb(buf, 0.30, 0.9, 0.72)
+        softLowpass(r, 2400.0, 2)
+        fadeEnd(r, 0.22)
         return r
     }
 

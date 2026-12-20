@@ -1,6 +1,9 @@
 package com.invisible.app.ui.screens
 
 import android.Manifest
+import android.content.Context
+import android.location.Address
+import android.location.Geocoder
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,6 +70,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -93,6 +97,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -110,11 +115,15 @@ import com.invisible.app.ui.theme.NeonAmber
 import com.invisible.app.ui.theme.NeonCyan
 import com.invisible.app.ui.theme.NeonGreen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.cos
@@ -135,10 +144,19 @@ private const val EARTH_KM = 6371.0088
 private const val ORTHO_OFF_LABEL = "Провести ортодромию"
 private const val ORTHO_ON_LABEL = "Отключить"
 
-/** Единый шрифт экрана: без Monospace и без раздутого межбуквенного интервала. */
-private val UiText = TextStyle(fontFamily = FontFamily.SansSerif, letterSpacing = 0.sp)
-/** То же, но с табличными цифрами — часы и координаты не «прыгают» при обновлении. */
-private val UiDigits = UiText.copy(fontFeatureSettings = "tnum")
+/** Основной шрифт надписей — Manrope, без раздутого межбуквенного интервала. */
+private val UiText = TextStyle(fontFamily = PlanetTextFont, letterSpacing = 0.sp)
+/** Шрифт цифр — Exo 2 с табличными цифрами: часы и координаты не «прыгают» при обновлении. */
+private val UiDigits = TextStyle(fontFamily = PlanetDigitsFont, letterSpacing = 0.sp, fontFeatureSettings = "tnum")
+/** Мягкая тень: текст без подложки читается на любом участке глобуса. */
+private val SoftShadow = Shadow(color = Color(0xD9000000), offset = Offset(0f, 2f), blurRadius = 10f)
+
+/** Автовращение глобуса на главном экране, °/с (оборот за 2 минуты). */
+private const val SPIN_DEG_PER_SEC = 3f
+/** Период «дыхания» мигающей точки «моя позиция», с. */
+private const val MY_DOT_PERIOD_SEC = 3.0
+/** Записи одного названия ближе этого расстояния считаются дублями, км. */
+private const val DEDUPE_KM = 30.0
 private val BtnTextStyle = UiText.copy(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
 
 private data class TargetCardInfo(
@@ -161,14 +179,73 @@ private class LastValue<T> {
     var value: T? = null
 }
 
-/** «50.450° с. ш., 30.523° в. д.» */
-private fun formatCoords(lat: Double, lon: Double): String =
-    String.format(
-        Locale.US,
-        "%.3f\u00B0 %s, %.3f\u00B0 %s",
-        abs(lat), if (lat >= 0) "с. ш." else "ю. ш.",
-        abs(lon), if (lon >= 0) "в. д." else "з. д."
-    )
+/** «50.4501, 30.5234» — числа, которые можно вставить в поиск или карты. */
+private fun formatCoordsPlain(lat: Double, lon: Double): String =
+    String.format(Locale.US, "%.4f, %.4f", lat, lon)
+
+/** «50.4501° северной широты» — всё словами, без сокращений. */
+private fun formatLatWords(lat: Double): String =
+    String.format(Locale.US, "%.4f\u00B0 %s", abs(lat), if (lat >= 0) "северной широты" else "южной широты")
+
+/** «30.5234° восточной долготы» — всё словами, без сокращений. */
+private fun formatLonWords(lon: Double): String =
+    String.format(Locale.US, "%.4f\u00B0 %s", abs(lon), if (lon >= 0) "восточной долготы" else "западной долготы")
+
+/**
+ * Убирает дубли в списке подсказок: страна — по названию, город — по названию, коду страны
+ * и близости координат (одно и то же место приходит и как узел, и как граница).
+ */
+private fun dedupePlaces(src: List<Place>): List<Place> {
+    if (src.size < 2) return src
+    val out = ArrayList<Place>(src.size)
+    for (p in src) {
+        val ru = p.ru.trim().lowercase(Locale.ROOT)
+        val en = p.en.trim().lowercase(Locale.ROOT)
+        val code = (p.countryCode ?: "").lowercase(Locale.ROOT)
+        val duplicate = out.any { q ->
+            q.isCountry == p.isCountry &&
+                (q.ru.trim().lowercase(Locale.ROOT) == ru || q.en.trim().lowercase(Locale.ROOT) == en) &&
+                (p.isCountry || (
+                    (q.countryCode ?: "").lowercase(Locale.ROOT) == code &&
+                        distanceKm(q.lat, q.lon, p.lat, p.lon) < DEDUPE_KM
+                    ))
+        }
+        if (!duplicate) out.add(p)
+    }
+    return out
+}
+
+/** «Киев, Украина» по системному геокодеру (нужен интернет); без ответа — null, подпись не показывается. */
+private suspend fun reverseGeocodeLabel(context: Context, lat: Double, lon: Double): String? {
+    if (!Geocoder.isPresent()) return null
+    val address: Address? = withTimeoutOrNull(8_000L) {
+        suspendCancellableCoroutine<Address?> { cont ->
+            try {
+                Geocoder(context, Locale.forLanguageTag("ru")).getFromLocation(
+                    lat, lon, 1,
+                    object : Geocoder.GeocodeListener {
+                        override fun onGeocode(addresses: MutableList<Address>) {
+                            if (cont.isActive) cont.resume(addresses.firstOrNull())
+                        }
+
+                        override fun onError(errorMessage: String?) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+    val a = address ?: return null
+    val city = a.locality ?: a.subAdminArea ?: a.adminArea
+    return listOfNotNull(city, a.countryName)
+        .filter { it.isNotBlank() }
+        .distinct()
+        .joinToString(", ")
+        .takeIf { it.isNotBlank() }
+}
 
 /** Расстояние по большому кругу, км (гаверсинус). */
 private fun distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -180,8 +257,8 @@ private fun distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): 
     return 2 * EARTH_KM * asin(sqrt(a.coerceIn(0.0, 1.0)))
 }
 
-private const val ZOOM_город = 2.6f
-private const val ZOOM_страна = 1.7f
+private const val ZOOM_CITY = 3.6f
+private const val ZOOM_COUNTRY = 2.1f
 
 private fun parseCoordinates(raw: String): Pair<Double, Double>? {
     val cleaned = raw.trim()
@@ -270,6 +347,14 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     val myLat = me?.latitude ?: 50.4501
     val myLon = me?.longitude ?: 30.5234
 
+    // Подпись «город, страна» под координатами: только по реальному GPS-фиксу, обновляется при смещении на ~5 км.
+    val appContext = context.applicationContext
+    var placeLabel by remember { mutableStateOf<String?>(null) }
+    val hasFix = me != null
+    LaunchedEffect(hasFix, (myLat * 20.0).roundToInt(), (myLon * 20.0).roundToInt()) {
+        if (hasFix) reverseGeocodeLabel(appContext, myLat, myLon)?.let { placeLabel = it }
+    }
+
     var fullscreen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Place?>(null) }
@@ -307,7 +392,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 val dt = if (prevNs == 0L) 0.016f else ((ns - prevNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 prevNs = ns
                 if (!fullscreen) {
-                    spinLon = ((spinLon + 12f * dt + 540f) % 360f) - 180f
+                    spinLon = ((spinLon + SPIN_DEG_PER_SEC * dt + 540f) % 360f) - 180f
                     earth.setExternalView(myLat.toFloat(), spinLon)
                 }
                 frame.longValue = ns
@@ -415,7 +500,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             keyboard?.hide()
             return
         }
-        AudioEngine.planetSelect()
+        AudioEngine.planetWarmChime()
         if (!AudioEngine.isMusicPlaying()) AudioEngine.planetWhoosh()
         countryPick = null
         selected = p
@@ -424,11 +509,11 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         query = p.ru
         focus.clearFocus()
         keyboard?.hide()
-        earth.flyTo(p.lat, p.lon, ZOOM_город)
+        earth.flyTo(p.lat, p.lon, ZOOM_CITY)
     }
 
     fun chooseCountry(p: Place) {
-        AudioEngine.planetSelect()
+        AudioEngine.planetWarmChime()
         if (!AudioEngine.isMusicPlaying()) AudioEngine.planetWhoosh()
         countryPick = null
         selected = p
@@ -437,20 +522,20 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         query = p.ru
         focus.clearFocus()
         keyboard?.hide()
-        earth.flyTo(p.lat, p.lon, ZOOM_страна)
+        earth.flyTo(p.lat, p.lon, ZOOM_COUNTRY)
     }
 
     fun chooseCoords(coords: Pair<Double, Double>) {
-        AudioEngine.planetSelect()
+        AudioEngine.planetWarmChime()
         if (!AudioEngine.isMusicPlaying()) AudioEngine.planetWhoosh()
         countryPick = null
         customCoords = coords
         selected = null
         orthodromeHighlighted = false
-        query = formatCoords(coords.first, coords.second)
+        query = formatCoordsPlain(coords.first, coords.second)
         focus.clearFocus()
         keyboard?.hide()
-        earth.flyTo(coords.first, coords.second, ZOOM_город)
+        earth.flyTo(coords.first, coords.second, ZOOM_CITY)
     }
 
     fun submitSearch() {
@@ -471,7 +556,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         } else {
             orthodromeEnabled = true
             orthodromeHighlighted = false
-            AudioEngine.planetOrthoOn()
+            AudioEngine.planetArcWhisper()
         }
     }
 
@@ -492,7 +577,9 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         }
     }
     val sel = selected
-    val visiblePlaces = if (countryPick != null) countryCities else suggestions
+    val visiblePlaces = remember(countryPick, countryCities, suggestions) {
+        dedupePlaces(if (countryPick != null) countryCities else suggestions)
+    }
     val searchSettled = resultsQuery == query
     val showSuggestions = fullscreen && (
         countryPick != null ||
@@ -507,8 +594,13 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             delay(1_000)
         }
     }
-    val myDateTime = remember(nowMs) {
-        DateTimeFormatter.ofPattern("HH:mm:ss · dd.MM.yyyy")
+    val myTime = remember(nowMs) {
+        DateTimeFormatter.ofPattern("HH:mm:ss")
+            .withZone(ZoneId.systemDefault())
+            .format(Instant.ofEpochMilli(nowMs))
+    }
+    val myDate = remember(nowMs) {
+        DateTimeFormatter.ofPattern("dd.MM.yyyy")
             .withZone(ZoneId.systemDefault())
             .format(Instant.ofEpochMilli(nowMs))
     }
@@ -616,7 +708,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             val fsTop = fsTopAnim.value
             val fsBottom = fsBottomAnim.value
             val fsAvailH = (fsBottom - fsTop).coerceAtLeast(h * 0.18f)
-            val fullRad = minOf(w * 0.45f, fsAvailH * 0.47f)
+            val fullRad = minOf(w * 0.49f, fsAvailH * 0.47f)
             val fullCy = (fsTop + fsBottom) * 0.5f
 
             val rad = lerpF(mainRad, fullRad, f)
@@ -628,6 +720,30 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             drawCircle(Color(0x1A38E8FF), radius = rad * 1.035f, center = Offset(cx, cy))
 
             earth.drawGlobe(this, cx, cy, rad, 0f, 0f, 0f, 1f, u, 1f)
+
+            // Главный экран: мигающая (плавно «дышащая») точка «моя позиция». Вид центрирован на (myLat, spinLon),
+            // поэтому точка считается ортографической проекцией; на обратной стороне глобуса она скрыта.
+            if (f < 0.999f) {
+                val phi = Math.toRadians(myLat)
+                val dl = Math.toRadians(myLon - spinLon.toDouble())
+                val sinP = sin(phi)
+                val cosP = cos(phi)
+                val cosDl = cos(dl)
+                val facing = sinP * sinP + cosP * cosP * cosDl
+                if (facing > 0.03) {
+                    val edge = ((facing - 0.03) / 0.22).coerceIn(0.0, 1.0).toFloat()
+                    val al = (1f - f) * edge
+                    val px = cx + rad * (cosP * sin(dl)).toFloat()
+                    val py = cy - rad * (cosP * sinP * (1.0 - cosDl)).toFloat()
+                    val secs = (tick % 60_000_000_000L) / 1_000_000_000.0
+                    val ph = (0.5 + 0.5 * sin(2.0 * PI * secs / MY_DOT_PERIOD_SEC)).toFloat()
+                    val c = Offset(px, py)
+                    drawCircle(NeonGreen.copy(alpha = 0.10f * al), radius = (9f + 13f * ph) * u, center = c)
+                    drawCircle(NeonGreen.copy(alpha = 0.22f * al), radius = (5.5f + 5f * ph) * u, center = c)
+                    drawCircle(NeonGreen.copy(alpha = (0.70f + 0.30f * ph) * al), radius = 3.2f * u, center = c)
+                    drawCircle(Color.White.copy(alpha = 0.85f * al), radius = 1.3f * u, center = c)
+                }
+            }
             if (f > 0.001f) {
                 if (orthodromeEnabled && targetLat != null && targetLon != null) {
                     earth.drawOrthodrome(
@@ -674,14 +790,22 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                             softWrap = false
                         )
                     }
+                    Spacer(Modifier.weight(1f))
+                    ClockBlock(
+                        timeStr = myTime,
+                        dateStr = myDate,
+                        horizontalAlignment = Alignment.End,
+                        timeSize = 22.sp,
+                        dateSize = 12.sp
+                    )
                 }
                 Spacer(Modifier.weight(1f))
-                MainScreenCard(
+                MainInfoBlock(
                     myLat = myLat,
                     myLon = myLon,
-                    myDateTime = myDateTime,
+                    placeLabel = placeLabel,
                     onExpand = {
-                        AudioEngine.click()
+                        AudioEngine.planetBreath()
                         fullscreen = true
                     },
                     modifier = Modifier.onGloballyPositioned {
@@ -706,7 +830,8 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 val listMaxHeight = (maxHeight - 310.dp).coerceIn(140.dp, 340.dp)
                 Column(Modifier.fillMaxSize()) {
                     FullTopBar(
-                        myDateTime = myDateTime,
+                        myTime = myTime,
+                        myDate = myDate,
                         onBack = { goBack() },
                         onMyPoint = {
                             AudioEngine.click()
@@ -786,7 +911,11 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                         }
                     }
 
-                    if (parsedCoords != null && customCoords != parsedCoords) {
+                    val pc = parsedCoords
+                    val alreadyThere = pc != null && customCoords?.let {
+                        abs(it.first - pc.first) < 1e-4 && abs(it.second - pc.second) < 1e-4
+                    } == true
+                    if (pc != null && !alreadyThere) {
                         val cShape = RoundedCornerShape(12.dp)
                         Row(
                             modifier = Modifier
@@ -796,13 +925,13 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                                 .background(PanelGradient)
                                 .border(1.dp, NeonGreen.copy(alpha = 0.6f), cShape)
                                 .clickable {
-                                    chooseCoords(parsedCoords)
+                                    chooseCoords(pc)
                                 }
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Перейти к точке: ${formatCoords(parsedCoords.first, parsedCoords.second)}",
+                                text = "Перейти к точке: ${formatCoordsPlain(pc.first, pc.second)}",
                                 style = UiDigits.copy(color = NeonGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             )
                         }
@@ -876,58 +1005,106 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     }
 }
 
+/** Время (крупно) и дата (мельче) в две строки; тень вместо подложки. */
 @Composable
-private fun MainScreenCard(
+private fun ClockBlock(
+    timeStr: String,
+    dateStr: String,
+    horizontalAlignment: Alignment.Horizontal,
+    timeSize: TextUnit,
+    dateSize: TextUnit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier, horizontalAlignment = horizontalAlignment) {
+        Text(
+            text = timeStr,
+            style = UiDigits.copy(
+                color = NeonAmber,
+                fontSize = timeSize,
+                fontWeight = FontWeight.SemiBold,
+                shadow = SoftShadow
+            ),
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = dateStr,
+            style = UiDigits.copy(
+                color = NeonAmber.copy(alpha = 0.72f),
+                fontSize = dateSize,
+                fontWeight = FontWeight.Medium,
+                shadow = SoftShadow
+            ),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/**
+ * Нижний блок главного экрана: без рамки и подложки, чистый текст с мягкой тенью.
+ * «ваши координаты» → цифры → те же координаты словами → «город, страна» (если определился).
+ */
+@Composable
+private fun MainInfoBlock(
     myLat: Double,
     myLon: Double,
-    myDateTime: String,
+    placeLabel: String?,
     onExpand: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardShape = RoundedCornerShape(18.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(cardShape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xD9101829), Color(0xE6090D16))
-                )
-            )
-            .border(
-                width = 1.2.dp,
-                brush = Brush.horizontalGradient(
-                    listOf(Cyan.copy(alpha = 0.65f), NeonAmber.copy(alpha = 0.55f), NeonGreen.copy(alpha = 0.65f))
-                ),
-                shape = cardShape
-            )
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Text(
-            text = formatCoords(myLat, myLon),
-            style = UiDigits.copy(
-                color = Cyan,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
+            text = "ваши координаты",
+            style = UiText.copy(
+                color = Color.White.copy(alpha = 0.55f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                shadow = SoftShadow
             ),
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            maxLines = 1
         )
         Text(
-            text = myDateTime,
+            text = formatCoordsPlain(myLat, myLon),
             style = UiDigits.copy(
-                color = NeonAmber,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
+                color = Cyan,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                shadow = SoftShadow
             ),
             maxLines = 1,
-            softWrap = false,
+            softWrap = false
+        )
+        Text(
+            text = formatLatWords(myLat) + "\n" + formatLonWords(myLon),
+            style = UiText.copy(
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                shadow = SoftShadow
+            ),
+            textAlign = TextAlign.Center,
+            maxLines = 2
+        )
+        // Строка резервируется всегда (неразрывный пробел), чтобы глобус не «подпрыгивал», когда город определится.
+        Text(
+            text = placeLabel ?: "\u00A0",
+            style = UiText.copy(
+                color = Color.White.copy(alpha = 0.50f),
+                fontSize = 12.sp,
+                shadow = SoftShadow
+            ),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
         Neon3DButton(
             color = Cyan,
             onClick = onExpand,
@@ -948,7 +1125,8 @@ private fun MainScreenCard(
 
 @Composable
 private fun FullTopBar(
-    myDateTime: String,
+    myTime: String,
+    myDate: String,
     onBack: () -> Unit,
     onMyPoint: () -> Unit
 ) {
@@ -972,18 +1150,13 @@ private fun FullTopBar(
                 softWrap = false
             )
         }
-        Text(
-            text = myDateTime,
-            modifier = Modifier.weight(1f),
-            style = UiDigits.copy(
-                color = NeonAmber,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            ),
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center
+        ClockBlock(
+            timeStr = myTime,
+            dateStr = myDate,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            timeSize = 16.sp,
+            dateSize = 11.sp,
+            modifier = Modifier.weight(1f)
         )
         Neon3DButton(
             color = NeonGreen,
@@ -1220,12 +1393,22 @@ private fun TargetCard(
                 )
             }
         }
-        Text(
-            text = "Координаты: ${formatCoords(info.lat, info.lon)}",
+        Column(
             modifier = Modifier.padding(end = 12.dp),
-            style = UiDigits.copy(color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Medium),
-            maxLines = 2
-        )
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = formatCoordsPlain(info.lat, info.lon),
+                style = UiDigits.copy(color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = formatLatWords(info.lat) + " · " + formatLonWords(info.lon),
+                style = UiText.copy(color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp),
+                maxLines = 2
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
