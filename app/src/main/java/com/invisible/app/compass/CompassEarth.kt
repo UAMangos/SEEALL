@@ -75,6 +75,11 @@ private const val GLOBE_MAX_LAT = 85.05
 private const val D2R_D = 0.017453292519943295
 private const val R2D_D = 57.29577951308232
 private const val GLOBE_INERTIA_TAU = 0.55f
+
+/** Радио (dragGrab): быстрее гаснет инерция, ниже потолок скорости, медленное отпускание не катит глобус. */
+private const val GRAB_INERTIA_TAU = 0.22f
+private const val GRAB_MAX_DPS = 140f
+private const val GRAB_MIN_FLING_DPS = 25f
 private const val GLOBE_R2D = 57.29578f
 
 /** Число звёзд на небесной сфере (видна примерно половина). */
@@ -298,6 +303,8 @@ class EarthGlobe {
     private var offLat = 0.0
     private var offLon = 0.0
     private var velLat = 0f
+    /** true, если последний жест шёл через [dragGrab] (радио): мягкая инерция, скорость зависит от зума. */
+    private var grabInertia = false
     private var velLon = 0f
     private var dragging = false
     private var lastDragNs = 0L
@@ -813,12 +820,20 @@ class EarthGlobe {
         if (stale) {
             velLat = 0f
             velLon = 0f
+        } else if (grabInertia) {
+            // медленное отпускание = «остановиться в точке»: инерции нет; быстрый бросок докручивается мягко
+            val sp = hypot(velLat, velLon * cos(centerLat * D2R_D).toFloat())
+            if (sp < GRAB_MIN_FLING_DPS / userZoom.coerceAtLeast(1f)) {
+                velLat = 0f
+                velLon = 0f
+            }
         }
     }
 
     /** Сдвиг пальцем на (dxPx, dyPx): поверхность идёт за пальцем, экранный сдвиг переводится в север/восток с учётом курса. */
     fun dragBy(dxPx: Float, dyPx: Float) {
         if (!manualEnabled || lastRad < 8f) return
+        grabInertia = false
         val k = 1f / lastRad
         val rho = -lastHeading * DEG2RAD
         val sr = sin(rho)
@@ -847,6 +862,7 @@ class EarthGlobe {
      */
     fun dragGrab(dxPx: Float, dyPx: Float) {
         if (!manualEnabled || lastRad < 8f) return
+        grabInertia = true
         val k = 1f / lastRad
         var vx = -dxPx * k
         var vy = dyPx * k
@@ -867,9 +883,13 @@ class EarthGlobe {
         applyOffset(dLat, dLon)
         val now = System.nanoTime()
         if (lastDragNs != 0L) {
-            val dtd = ((now - lastDragNs) / 1_000_000_000f).coerceIn(0.004f, 0.1f)
-            velLat = mixF(velLat, (dLat / dtd).toFloat(), 0.5f).coerceIn(-400f, 400f)
-            velLon = mixF(velLon, (dLon / dtd).toFloat(), 0.5f).coerceIn(-400f, 400f)
+            // Скорость для инерции: события приходят на 120 Гц, dt берём не меньше 12 мс (иначе всплески),
+            // сглаживаем сильнее и ограничиваем угловую скорость: чем больше зум, тем медленнее.
+            val dtd = ((now - lastDragNs) / 1_000_000_000f).coerceIn(0.012f, 0.1f)
+            val cap = GRAB_MAX_DPS / userZoom.coerceAtLeast(1f)
+            val capLon = cap / cos(centerLat * D2R_D).coerceAtLeast(0.25).toFloat()
+            velLat = mixF(velLat, (dLat / dtd).toFloat(), 0.3f).coerceIn(-cap, cap)
+            velLon = mixF(velLon, (dLon / dtd).toFloat(), 0.3f).coerceIn(-capLon, capLon)
         }
         lastDragNs = now
     }
@@ -909,7 +929,7 @@ class EarthGlobe {
         if (manualEnabled) {
             if (!dragging && (velLat != 0f || velLon != 0f)) {
                 applyOffset((velLat * dt).toDouble(), (velLon * dt).toDouble())
-                val d = exp(-dt / GLOBE_INERTIA_TAU)
+                val d = exp(-dt / (if (grabInertia) GRAB_INERTIA_TAU else GLOBE_INERTIA_TAU))
                 velLat *= d
                 velLon *= d
                 val vEps = 5f / lastRad.coerceAtLeast(8f) * GLOBE_R2D
