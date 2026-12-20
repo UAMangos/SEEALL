@@ -167,7 +167,7 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                 val rowHeightPx = with(density) { (side + TILE_EXTRA_H).toPx() }
                 val viewportPx = with(density) { maxHeight.toPx() }
                 // более плавная и немного более медленная инерция прокрутки, чем стандартная
-                val fling = remember { SmoothFling(exponentialDecay(frictionMultiplier = FLING_FRICTION), FLING_VELOCITY_SCALE) }
+                val fling = remember { SmoothFling(exponentialDecay(frictionMultiplier = FLING_FRICTION), FLING_VELOCITY_SCALE, FLING_MAX_VELOCITY) }
 
                 Column(
                     modifier = Modifier.verticalScroll(scrollState, flingBehavior = fling),
@@ -356,19 +356,26 @@ private fun Modifier.drumBend(
     }
 }
 
-/** Сила трения инерции: больше значение, раньше останавливается список (стандартная прокрутка заметно «скользит» дальше). */
-private const val FLING_FRICTION = 0.75f
+/** Сила трения инерции: больше значение, раньше останавливается список. */
+private const val FLING_FRICTION = 1.0f
 
 /** Доля скорости броска, с которой начинается инерция (меньше 1 - спокойнее). */
-private const val FLING_VELOCITY_SCALE = 0.9f
+private const val FLING_VELOCITY_SCALE = 0.8f
+
+/**
+ * Потолок скорости инерции, px/с. Как бы резко ни смахнули, список проедет не больше примерно одного ряда:
+ * путь инерции = скорость / (4.2 * FLING_FRICTION).
+ */
+private const val FLING_MAX_VELOCITY = 2200f
 
 /** Плавная экспоненциальная инерция вместо стандартной: без резкого начала, чуть короче и медленнее. */
 private class SmoothFling(
     private val decay: DecayAnimationSpec<Float>,
-    private val velocityScale: Float
+    private val velocityScale: Float,
+    private val maxVelocity: Float
 ) : FlingBehavior {
     override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
-        val v0 = initialVelocity * velocityScale
+        val v0 = (initialVelocity * velocityScale).coerceIn(-maxVelocity, maxVelocity)
         if (abs(v0) < 1f) return 0f
         var last = 0f
         var left = 0f
