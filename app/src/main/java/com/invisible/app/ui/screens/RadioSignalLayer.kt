@@ -254,6 +254,9 @@ class RadioSignalLayer {
     /** Множитель высоты над поверхностью: 1/зум, чтобы дуга и вышки не уезжали за экран при приближении. */
     private var hz = 1f
 
+    /** Рост вышки при приближении (в пикселях она не должна становиться мельче). */
+    private var towerK = 1f
+
     // ---- результат последнего draw для плавающих подписей ----
     private val labelXs = FloatArray(2)
     private val labelYs = FloatArray(2)
@@ -543,8 +546,13 @@ class RadioSignalLayer {
         labelAs[1] = 0f
         if (alpha <= 0.01f || !hasSt) return
         if (earth.projectedRadius < 8f) return
-        ensureStrokes(u)
-        hz = 1f / earth.userZoom.coerceAtLeast(1f)
+        val zoom = earth.userZoom.coerceAtLeast(1f)
+        // при приближении дуга и импульсы тоньше (до 0,4 от обычной), вышки крупнее (до 1,5)
+        val zk = (1f / sqrt(zoom)).coerceIn(0.4f, 1f)
+        val tk = (1f + 0.2f * (zoom - 1f)).coerceIn(1f, 1.5f)
+        ensureStrokes(u * (Math.round(zk * 20f) / 20f))
+        hz = 1f / zoom
+        towerK = tk
         // цвет вышки станции: медленный дрейф по палитре; при включённой кнопке насыщенность чуть следует за громкостью
         val sat = 1f - 0.18f * (1f - loudSm) * reactK
         tCol = sgPalette(drift + driftOff, sat)
@@ -552,19 +560,19 @@ class RadioSignalLayer {
         val ap = appear * appear * (3f - 2f * appear)
         if (hasArc && !near) {
             projectArc(earth, cx, cy, u)
-            drawArc(ds, u, alpha * ap)
+            drawArc(ds, u * (Math.round(zk * 20f) / 20f), alpha * ap)
         }
         val hs = 1f + 0.18f * loudSm * playK
         if (oldK > 0.01f) {
             val oe = oldK * oldK * (3f - 2f * oldK)
-            drawTower(ds, earth, oax, oay, oaz, cx, cy, u, alpha * oe, hs, true, -1)
+            drawTower(ds, earth, oax, oay, oaz, cx, cy, u * tk, alpha * oe, hs, true, -1)
         }
-        drawTower(ds, earth, ax, ay, az, cx, cy, u, alpha * ap, hs, true, 0)
+        drawTower(ds, earth, ax, ay, az, cx, cy, u * tk, alpha * ap, hs, true, 0)
         if (hasUser && !near) {
             val ux = if (hasArc) nx[SG_SEG] else bx
             val uy = if (hasArc) ny[SG_SEG] else by
             val uz = if (hasArc) nz[SG_SEG] else bz
-            drawTower(ds, earth, ux, uy, uz, cx, cy, u, alpha, hs, false, 1)
+            drawTower(ds, earth, ux, uy, uz, cx, cy, u * tk, alpha, hs, false, 1)
         }
         if (stLabelHidden) labelAs[0] = 0f
     }
@@ -712,7 +720,7 @@ class RadioSignalLayer {
         val byp = o[1]
         val fade = ((bvz + 0.02f) * 6f).coerceIn(0f, 1f) * alpha
         if (fade <= 0.005f) return
-        val th = 1f + SG_TOWER_H * hz
+        val th = 1f + SG_TOWER_H * hz * towerK
         earth.project(vx * th, vy * th, vz * th, cx, cy, o)
         val tx = o[0]
         val ty = o[1]

@@ -17,8 +17,12 @@ private const val AU_TWO_PI = 6.2831855f
 private const val AU_SEG = 72
 
 /** Вихрей над горизонтом на главном экране и сегментов в каждом. */
-private const val AU_RAYS = 7
-private const val AU_RAY_SEG = 12
+private const val AU_RAYS = 15
+private const val AU_RAY_SEG = 10
+
+/** Языки пламени по ободку в полноэкранном режиме и сегментов в каждом. */
+private const val AU_FLAMES = 26
+private const val AU_FLAME_SEG = 6
 
 /**
  * Опорные цвета (цикл замкнут): голубой, фиолетовый, пурпурный, бирюзовый, синий.
@@ -137,49 +141,87 @@ class RadioAurora {
     }
 
     /**
-     * Вихри над верхним краем глобуса. [alpha] 0..1 - степень главного экрана, [topSpace] - свободная высота над глобусом
-     * в пикселях (вихри не лезут под верхнюю панель).
+     * Один язык пламени: сужается к кончику, раскачивается и завихряется несколькими частотами сразу (периоды 1,5-5 с,
+     * все делят 600 с), яркость мерцает. [nx], [ny] - направление от поверхности наружу.
+     */
+    private fun flame(
+        ds: DrawScope, bx: Float, by: Float, nx: Float, ny: Float, len: Float,
+        i: Int, segs: Int, gain: Float, u: Float, hue: Float, thick: Float
+    ) {
+        val tx = -ny
+        val ty = nx
+        val ph = i * 0.37f
+        // мерцание всего языка: три частоты, не даёт «ровного» свечения
+        val fl = 0.62f + 0.38f * (0.5f * sin(AU_TWO_PI * (time / 1.5f + ph)) + 0.3f * sin(AU_TWO_PI * (time / 2.5f + ph * 1.7f)) + 0.2f * sin(AU_TWO_PI * (time / 4f + ph * 0.6f)))
+        // «дыхание» длины: кончик то вытягивается, то съёживается
+        val lenK = 0.72f + 0.28f * sin(AU_TWO_PI * (time / 3f + ph)) + 0.10f * sin(AU_TWO_PI * (time / 1.5f + ph * 2.3f))
+        val L = len * lenK
+        var pxp = bx
+        var pyp = by
+        for (k in 1..segs) {
+            val s = k.toFloat() / segs
+            // сильнее качается верхушка; два слагаемых с разной скоростью дают «лизание» огня
+            val sway = sin(AU_TWO_PI * (1.3f * s - time / 2f + ph)) * 0.20f * L * s +
+                sin(AU_TWO_PI * (2.6f * s - time / 1.5f + ph * 1.9f)) * 0.07f * L * s * s
+            val x = bx + nx * L * s + tx * sway
+            val y = by + ny * L * s + ty * sway
+            val inv = 1f - s
+            val a = inv * (0.35f + 0.65f * minOf(1f, s * 6f)) * gain * fl
+            if (a > 0.01f) {
+                // у основания цвет палитры, к кончику теплеет в розовый/белый
+                val col = auPal(hue + 0.12f * s)
+                val ws = inv * 0.9f + 0.1f
+                val s0 = Offset(pxp, pyp)
+                val e0 = Offset(x, y)
+                ds.drawLine(color = col, start = s0, end = e0, strokeWidth = 9f * u * ws * thick * (0.9f + 0.3f * grow), cap = StrokeCap.Round, alpha = 0.22f * a, blendMode = BlendMode.Plus)
+                ds.drawLine(color = col, start = s0, end = e0, strokeWidth = 2.4f * u * ws * thick, cap = StrokeCap.Round, alpha = 0.85f * a)
+                if (s < 0.55f) {
+                    ds.drawLine(color = Color.White, start = s0, end = e0, strokeWidth = 0.9f * u * ws * thick, cap = StrokeCap.Round, alpha = 0.45f * a * (1f - s * 1.6f))
+                }
+            }
+            pxp = x
+            pyp = y
+        }
+    }
+
+    /**
+     * Пламя над верхним краем глобуса (главный экран): [AU_RAYS] языков. [alpha] 0..1 - степень главного экрана,
+     * [topSpace] - свободная высота над глобусом (языки не лезут под верхнюю панель).
      */
     fun drawSwirls(ds: DrawScope, cx: Float, cy: Float, rad: Float, u: Float, alpha: Float, topSpace: Float) {
         if (alpha <= 0.01f || rad < 8f || topSpace < 20f) return
-        val vigor = 0.55f + 0.45f * live
-        val sizeK = (0.80f + 0.45f * grow) * (0.70f + 0.30f * live)
+        val vigor = 0.60f + 0.40f * live
+        val sizeK = (0.85f + 0.40f * grow) * (0.75f + 0.25f * live)
         val gain = alpha * vigor * (0.85f + 0.15f * loud)
         for (i in 0 until AU_RAYS) {
             val f = (i + 0.5f) / AU_RAYS * 2f - 1f
-            val dxr = f * rad * 0.62f
+            val dxr = f * rad * 0.74f
             val h = sqrt((rad * rad - dxr * dxr).coerceAtLeast(1f))
-            val bx = cx + dxr
-            val by = cy - h * 0.995f
             val nx0 = dxr / rad
             val ny0 = -h / rad
-            val tx0 = -ny0
-            val ty0 = nx0
-            val per = 14f + 2f * (i % 3)
-            val len0 = rad * (0.30f + 0.18f * (1f - kotlin.math.abs(f))) * (0.78f + 0.22f * sin(AU_TWO_PI * (time / per + i * 0.31f)))
+            // языки разной длины: центральные выше, соседние чередуются
+            val alt = if (i % 2 == 0) 1f else 0.72f
+            val len0 = rad * (0.26f + 0.16f * (1f - kotlin.math.abs(f))) * alt
             val len = minOf(len0 * sizeK, topSpace * 0.95f)
-            var pxp = bx
-            var pyp = by
-            for (k in 1..AU_RAY_SEG) {
-                val s = k.toFloat() / AU_RAY_SEG
-                val sway = sin(AU_TWO_PI * (1.1f * s - time / 10f + i * 0.43f)) * 0.16f * len * s
-                val curl = sin(AU_TWO_PI * (0.55f * s - time / 15f + i * 0.2f)) * 0.07f * len * s * s
-                val off = sway + curl
-                val x = bx + nx0 * len * s + tx0 * off
-                val y = by + ny0 * len * s + ty0 * off
-                val inv = 1f - s
-                val a = inv * inv * (0.4f + 0.6f * minOf(1f, s * 5f)) * gain
-                if (a > 0.01f) {
-                    val col = auPal(i * 0.17f + time / 50f + 0.1f * s)
-                    val ws = 1f - 0.55f * s
-                    val s0 = Offset(pxp, pyp)
-                    val e0 = Offset(x, y)
-                    ds.drawLine(color = col, start = s0, end = e0, strokeWidth = 11f * u * ws * (0.9f + 0.3f * grow), cap = StrokeCap.Round, alpha = 0.20f * a, blendMode = BlendMode.Plus)
-                    ds.drawLine(color = col, start = s0, end = e0, strokeWidth = 2.6f * u * ws, cap = StrokeCap.Round, alpha = 0.85f * a)
-                }
-                pxp = x
-                pyp = y
-            }
+            flame(ds, cx + dxr, cy - h * 0.995f, nx0, ny0, len, i, AU_RAY_SEG, gain, u, i * 0.067f + time / 40f, 1f)
+        }
+    }
+
+    /**
+     * Пламя по всему ободку (полноэкранный режим). Число языков [AU_FLAMES], в каждом [AU_FLAME_SEG] сегментов:
+     * около 300 линий за кадр. [alpha] 0..1 - степень включения полного глобуса.
+     */
+    fun drawFlames(ds: DrawScope, cx: Float, cy: Float, rad: Float, u: Float, alpha: Float) {
+        if (alpha <= 0.01f || rad < 8f) return
+        val gain = alpha * (0.55f + 0.45f * live) * (0.85f + 0.15f * loud)
+        val sizeK = (0.85f + 0.35f * grow) * (0.80f + 0.20f * live)
+        for (i in 0 until AU_FLAMES) {
+            val a = AU_TWO_PI * i / AU_FLAMES + 0.07f * sin(AU_TWO_PI * (time / 20f + i * 0.13f))
+            val nx0 = cos(a)
+            val ny0 = sin(a)
+            val alt = 0.65f + 0.35f * (0.5f + 0.5f * sin(AU_TWO_PI * (3f * i / AU_FLAMES + time / 12f)))
+            val len = rad * 0.13f * alt * sizeK
+            flame(ds, cx + nx0 * rad * 1.005f, cy + ny0 * rad * 1.005f, nx0, ny0, len, i, AU_FLAME_SEG, gain, u, i.toFloat() / AU_FLAMES + time / 50f, 0.85f)
         }
     }
 }

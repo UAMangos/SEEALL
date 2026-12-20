@@ -41,6 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -68,6 +70,10 @@ internal val RadioCyan = Color(0xFF39F0FF)
 internal val RadioPink = Color(0xFFFF4FD8)
 internal val RadioGlass = Color(0xB3081020)
 internal val RadioGlassEdge = Color(0x3339F0FF)
+
+/** Объём рамок: стекло светлее сверху и темнее снизу, кромка циан -> прозрачный -> розовый, снаружи мягкая тень-свечение. */
+internal val RadioVolumeBrush = Brush.verticalGradient(listOf(Color(0xE61C3050), Color(0xE6070F20)))
+internal val RadioRimBrush = Brush.linearGradient(listOf(Color(0xCC39F0FF), Color(0x2239F0FF), Color(0x88FF4FD8)))
 
 /** Флаг-эмодзи по двухбуквенному коду страны; пустая строка, если код не подходит. */
 fun radioFlag(code: String): String {
@@ -98,15 +104,24 @@ fun RadioStationPlate(
     var widthPx by remember { mutableFloatStateOf(1f) }
     val prevCb by rememberUpdatedState(onPrev)
     val nextCb by rememberUpdatedState(onNext)
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(18.dp)
 
     Box(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 92.dp)
+            .heightIn(min = 66.dp)
+            .shadow(8.dp, shape, ambientColor = RadioCyan, spotColor = RadioCyan)
             .clip(shape)
-            .background(RadioGlass)
-            .border(1.dp, RadioGlassEdge, shape)
+            .background(RadioVolumeBrush)
+            .border(1.2.dp, RadioRimBrush, shape)
+            .drawWithCache {
+                // верхний блик: тонкая светлая линия под кромкой даёт ощущение выпуклого стекла
+                val r = 18.dp.toPx()
+                onDrawWithContent {
+                    drawContent()
+                    drawLine(Color.White.copy(alpha = 0.22f), Offset(r, 2.dp.toPx()), Offset(size.width - r, 2.dp.toPx()), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
+                }
+            }
             .onSizeChanged { widthPx = it.width.toFloat() }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
@@ -141,7 +156,7 @@ fun RadioStationPlate(
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 92.dp)
+                .heightIn(min = 66.dp)
                 .graphicsLayer { translationX = dragX },
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -195,8 +210,8 @@ private fun PlateSlot(label: String, st: RadioStation?, alpha: Float, modifier: 
             Text(
                 text = title,
                 color = RadioInk.copy(alpha = alpha),
-                fontSize = if (big) 17.sp else 12.sp,
-                lineHeight = if (big) 20.sp else 14.sp,
+                fontSize = if (big) 15.sp else 11.sp,
+                lineHeight = if (big) 18.sp else 13.sp,
                 fontWeight = if (big) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -209,7 +224,7 @@ private fun PlateSlot(label: String, st: RadioStation?, alpha: Float, modifier: 
                 Text(
                     text = sub,
                     color = RadioDim,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center
@@ -240,15 +255,15 @@ fun RadioTransportButtons(
 ) {
     Row(
         modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(30.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TransportButton(56.dp, KIND_PREV, false, false, "Предыдущая станция", onPrev)
+        TransportButton(46.dp, KIND_PREV, false, false, "Предыдущая станция", onPrev)
         TransportButton(
-            78.dp, KIND_TOGGLE, isActive, isBuffering,
+            62.dp, KIND_TOGGLE, isActive, isBuffering,
             if (isActive) "Пауза" else "Слушать", onToggle
         )
-        TransportButton(56.dp, KIND_NEXT, false, false, "Следующая станция", onNext)
+        TransportButton(46.dp, KIND_NEXT, false, false, "Следующая станция", onNext)
     }
 }
 
@@ -268,7 +283,6 @@ private fun TransportButton(
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val sc by animateFloatAsState(if (pressed) 0.92f else 1f, label = "radioBtnPress")
-    val edge = if (kind == KIND_TOGGLE) RadioCyan.copy(alpha = 0.55f) else RadioGlassEdge
 
     Box(
         Modifier
@@ -277,9 +291,10 @@ private fun TransportButton(
                 scaleX = sc
                 scaleY = sc
             }
+            .shadow(if (kind == KIND_TOGGLE) 10.dp else 6.dp, CircleShape, ambientColor = RadioCyan, spotColor = RadioCyan)
             .clip(CircleShape)
-            .background(RadioGlass)
-            .border(1.5.dp, edge, CircleShape)
+            .background(Brush.linearGradient(listOf(Color(0xF0264468), Color(0xF0070F20))))
+            .border(1.3.dp, RadioRimBrush, CircleShape)
             .semantics { contentDescription = desc }
             .clickable(interactionSource = src, indication = null, onClick = onClick)
             .drawWithCache {

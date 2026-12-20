@@ -54,12 +54,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -698,11 +701,15 @@ fun IRadioScreen(
     var lastActionMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var idleDim by remember { mutableStateOf(false) }
     val wantDim = idleDim && mode == RadioMode.HOME && !imeVisible
-    val dimAlpha by animateFloatAsState(
-        targetValue = if (wantDim) 0.10f else 1f,
-        animationSpec = tween(if (wantDim) 1500 else 250),
-        label = "radioDim"
+    // 0 = плашка на месте, 1 = плашка уехала вниз и глобус вырос; поиск сверху остаётся
+    val hideK by animateFloatAsState(
+        targetValue = if (wantDim) 1f else 0f,
+        animationSpec = tween(if (wantDim) 900 else 300),
+        label = "radioHide"
     )
+    val wantDimState = rememberUpdatedState(wantDim)
+    // первое касание при скрытой плашке только возвращает её и не открывает глобус
+    val swallowTap = remember { BooleanArray(1) }
     LaunchedEffect(mode, imeVisible) { lastActionMs = SystemClock.elapsedRealtime() }
     LaunchedEffect(Unit) {
         while (true) {
@@ -719,8 +726,12 @@ fun IRadioScreen(
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
-                        awaitPointerEvent(PointerEventPass.Initial)
+                        val ev0 = awaitPointerEvent(PointerEventPass.Initial)
                         lastActionMs = SystemClock.elapsedRealtime()
+                        if (ev0.changes.any { it.pressed && !it.previousPressed }) {
+                            swallowTap[0] = wantDimState.value
+                            if (wantDimState.value) idleDim = false
+                        }
                     }
                 }
             }
@@ -732,7 +743,9 @@ fun IRadioScreen(
                     if (mode == RadioMode.HOME) {
                         // HOME: одиночный тап по глобусу открывает FOCUS
                         detectTapGestures { off ->
-                            if (overlay.hitGlobe(off.x, off.y)) {
+                            if (swallowTap[0]) {
+                                swallowTap[0] = false
+                            } else if (overlay.hitGlobe(off.x, off.y)) {
                                 overlay.ping()
                                 focus.clearFocus()
                                 query = ""
@@ -772,15 +785,22 @@ fun IRadioScreen(
             val h = size.height
             val f = overlay.focusEase()
             val band = h * 0.51f
-            val homeCy = h * 0.19f + band * 0.5f
-            val homeRad = minOf(w * 0.345f, band * 0.52f)
+            val hk = hideK
+            val homeCy0 = h * 0.19f + band * 0.5f
+            val homeRad0 = minOf(w * 0.345f, band * 0.52f)
+            // плашка скрыта: глобус плавно растёт и опускается ближе к центру экрана
+            val homeCy = homeCy0 + (h * 0.50f - homeCy0) * hk
+            val homeRad = homeRad0 + (minOf(w * 0.46f, h * 0.31f) - homeRad0) * hk
             val focusRad = minOf(w * 0.47f, h * 0.36f)
             val cx = w * 0.5f
             val cy = homeCy + (h * 0.5f - homeCy) * f
             val rad = (homeRad + (focusRad - homeRad) * f) * overlay.globeScale()
             earth.drawGlobe(this, cx, cy, rad, 0f, 0f, 0f, 1f, u, 1f)
             val rimR = earth.projectedRadius
-            if (rimR < w * 1.25f) aurora.drawRim(this, cx, cy, rimR, u, f)
+            if (rimR < w * 1.25f) {
+                aurora.drawRim(this, cx, cy, rimR, u, f)
+                aurora.drawFlames(this, cx, cy, rimR, u, f)
+            }
             aurora.drawSwirls(this, cx, cy, rimR, u, 1f - f, (cy - rimR - h * 0.13f).coerceAtLeast(0f))
             // радиус для попадания пальцем берём с учётом ручного зума
             overlay.setGeom(cx, cy, earth.projectedRadius)
@@ -830,7 +850,10 @@ fun IRadioScreen(
 
             Column(
                 Modifier
-                    .graphicsLayer { alpha = dimAlpha }
+                    .graphicsLayer {
+                        translationY = hideK * (size.height + 80.dp.toPx())
+                        alpha = 1f - hideK
+                    }
                     .pointerInput(wantDim) {
                         // пока плашка почти невидима, первое касание только будит её и не нажимает кнопки
                         if (wantDim) {
@@ -903,11 +926,12 @@ fun IRadioScreen(
                     Box(
                         Modifier
                             .align(Alignment.CenterHorizontally)
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = 40.dp)
                             .padding(bottom = 6.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(RadioGlass)
-                            .border(1.dp, if (beatOn) RadioCyan.copy(alpha = 0.65f) else RadioGlassEdge, RoundedCornerShape(24.dp))
+                            .shadow(6.dp, RoundedCornerShape(20.dp), ambientColor = RadioCyan, spotColor = RadioCyan)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(RadioVolumeBrush)
+                            .border(1.dp, if (beatOn) SolidColor(RadioCyan.copy(alpha = 0.75f)) else RadioRimBrush, RoundedCornerShape(20.dp))
                             .semantics {
                                 contentDescription = if (beatOn) "В такт музыке: включено. Выключить" else "В такт музыке: выключено. Включить"
                             }
