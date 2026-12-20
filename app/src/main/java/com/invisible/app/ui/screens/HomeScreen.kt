@@ -2,6 +2,12 @@ package com.invisible.app.ui.screens
 
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.DecayAnimationSpec
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -93,6 +99,7 @@ import com.invisible.app.ui.theme.neonColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -157,42 +164,46 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                 val scrollState = rememberScrollState()
                 val density = LocalDensity.current
                 val rowStepPx = with(density) { (side + TILE_EXTRA_H + gap).toPx() }
+                val rowHeightPx = with(density) { (side + TILE_EXTRA_H).toPx() }
+                val viewportPx = with(density) { maxHeight.toPx() }
+                // более плавная и немного более медленная инерция прокрутки, чем стандартная
+                val fling = remember { SmoothFling(exponentialDecay(frictionMultiplier = FLING_FRICTION), FLING_VELOCITY_SCALE) }
 
                 Column(
-                    modifier = Modifier.verticalScroll(scrollState),
+                    modifier = Modifier.verticalScroll(scrollState, flingBehavior = fling),
                     verticalArrangement = Arrangement.spacedBy(gap),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(
-                        modifier = Modifier.drumBend(0, scrollState, rowStepPx),
+                        modifier = Modifier.drumBend(0, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
                         NeonTile("Мой телефон", "память · батарея", 0, phaseState, 0.00f, side) { onNavigate("device") }
                         NeonTile("Wi-Fi", "сети · радар", 1, phaseState, 0.20f, side) { onNavigate("wifi") }
                     }
                     Row(
-                        modifier = Modifier.drumBend(1, scrollState, rowStepPx),
+                        modifier = Modifier.drumBend(1, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
                         NeonTile("Bluetooth", "устройства рядом", 2, phaseState, 0.40f, side) { onNavigate("bluetooth") }
                         NeonTile("GPS", "координаты · сонар", 3, phaseState, 0.60f, side) { onNavigate("gps") }
                     }
                     Row(
-                        modifier = Modifier.drumBend(2, scrollState, rowStepPx),
+                        modifier = Modifier.drumBend(2, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
                         NeonTile("SOTA", "сигнал · дистанция", 4, phaseState, 0.80f, side) { onNavigate("cellular") }
                         NeonTile("Погода", "небо · что надеть", 5, phaseState, 0.90f, side) { onNavigate("weather") }
                     }
                     Row(
-                        modifier = Modifier.drumBend(3, scrollState, rowStepPx),
+                        modifier = Modifier.drumBend(3, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
                         NeonTile("Compass", "азимут · север", COMPASS_KIND, phaseState, 0.30f, side) { onNavigate("compass") }
                         NeonTile("IRadio", "эфир · станции", IRADIO_KIND, phaseState, 0.70f, side) { onNavigate("iradio") }
                     }
                     Row(
-                        modifier = Modifier.drumBend(4, scrollState, rowStepPx),
+                        modifier = Modifier.drumBend(4, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
                         NeonTile("Планета", "атлас · города мира", ATLAS_KIND, phaseState, 0.50f, side) { onNavigate("atlas") }
@@ -306,22 +317,71 @@ private fun CopyrightFooter(phaseState: State<Float>, onClick: () -> Unit) {
     )
 }
 
-/** Вариант 1: эффект 3D-барабана у верхней границы при прокрутке вверх. */
+/**
+ * Эффект 3D-барабана у верхней и нижней границы списка: ряд, уходящий за край, заваливается назад
+ * (сверху вращение вокруг нижней кромки ряда, снизу вокруг верхней), сужается и плавно гаснет.
+ * Читает прокрутку только в графическом слое, поэтому экран не перекомпонуется.
+ */
 private fun Modifier.drumBend(
     rowIndex: Int,
     scrollState: androidx.compose.foundation.ScrollState,
-    rowStepPx: Float
+    rowStepPx: Float,
+    rowHeightPx: Float,
+    viewportPx: Float
 ): Modifier = this.graphicsLayer {
+    if (rowStepPx <= 1f) return@graphicsLayer
     val rowTop = rowIndex * rowStepPx - scrollState.value
-    if (rowTop < 0f && rowStepPx > 1f) {
-        val t = (-rowTop / (rowStepPx * 0.92f)).coerceIn(0f, 1f)
+    val rowBottom = rowTop + rowHeightPx
+    val zone = rowStepPx * 0.92f
+    val aboveTop = -rowTop
+    val belowBottom = rowBottom - viewportPx
+    if (aboveTop > 0f) {
+        val t = (aboveTop / zone).coerceIn(0f, 1f)
         val c = cos(t * (PI.toFloat() * 0.38f))
         rotationX = t * 68f
         scaleX = 0.86f + 0.14f * c
         alpha = (1f - t * t * 0.92f).coerceIn(0f, 1f)
-        translationY = (-rowTop) * 0.18f * t
+        translationY = aboveTop * 0.18f * t
         cameraDistance = 12f * density
         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+    } else if (belowBottom > 0f) {
+        val t = (belowBottom / zone).coerceIn(0f, 1f)
+        val c = cos(t * (PI.toFloat() * 0.38f))
+        rotationX = -t * 68f
+        scaleX = 0.86f + 0.14f * c
+        alpha = (1f - t * t * 0.92f).coerceIn(0f, 1f)
+        translationY = -belowBottom * 0.18f * t
+        cameraDistance = 12f * density
+        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+    }
+}
+
+/** Сила трения инерции: больше значение, раньше останавливается список (стандартная прокрутка заметно «скользит» дальше). */
+private const val FLING_FRICTION = 0.75f
+
+/** Доля скорости броска, с которой начинается инерция (меньше 1 - спокойнее). */
+private const val FLING_VELOCITY_SCALE = 0.9f
+
+/** Плавная экспоненциальная инерция вместо стандартной: без резкого начала, чуть короче и медленнее. */
+private class SmoothFling(
+    private val decay: DecayAnimationSpec<Float>,
+    private val velocityScale: Float
+) : FlingBehavior {
+    override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+        val v0 = initialVelocity * velocityScale
+        if (abs(v0) < 1f) return 0f
+        var last = 0f
+        var left = 0f
+        AnimationState(initialValue = 0f, initialVelocity = v0).animateDecay(decay) {
+            val delta = value - last
+            last = value
+            val consumed = scrollBy(delta)
+            if (abs(delta - consumed) > 0.5f) {
+                left = velocity // упёрлись в край списка
+                cancelAnimation()
+            }
+        }
+        return left
     }
 }
 
