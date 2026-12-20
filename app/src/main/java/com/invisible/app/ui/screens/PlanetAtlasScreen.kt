@@ -307,7 +307,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
 
-    val earth = remember { EarthGlobe().also { it.manualEnabled = false } }
+    val earth = remember { EarthGlobe().also { it.manualEnabled = false; it.cloudBoost = 1f } }
     LaunchedEffect(earth) { earth.loadTextures(context) }
     LaunchedEffect(earth) {
         while (true) {
@@ -371,6 +371,13 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     val targetLon = selected?.lon ?: customCoords?.second
 
     val frame = remember { mutableLongStateOf(0L) }
+    // Единичный вектор «моей точки» в системе Земли и буфер проекции (без аллокаций в кадре).
+    val myVec = remember(myLat, myLon) {
+        val la = Math.toRadians(myLat)
+        val lo = Math.toRadians(myLon)
+        floatArrayOf((cos(la) * cos(lo)).toFloat(), (cos(la) * sin(lo)).toFloat(), sin(la).toFloat())
+    }
+    val projBuf = remember { FloatArray(5) }
     var spinLon by remember { mutableFloatStateOf(myLon.toFloat()) }
 
     // Развёрнутый режим: отпускаем внешний вид (автоспин), чтобы вид корректно следовал за целью и «Моей точкой».
@@ -721,23 +728,16 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
 
             earth.drawGlobe(this, cx, cy, rad, 0f, 0f, 0f, 1f, u, 1f)
 
-            // Главный экран: мигающая (плавно «дышащая») точка «моя позиция». Вид центрирован на (myLat, spinLon),
-            // поэтому точка считается ортографической проекцией; на обратной стороне глобуса она скрыта.
+            // Главный экран: мигающая (плавно «дышащая») точка «моя позиция». Положение даёт сам глобус
+            // (earth.project учитывает его реальный вид), на обратной стороне шара точка скрыта.
             if (f < 0.999f) {
-                val phi = Math.toRadians(myLat)
-                val dl = Math.toRadians(myLon - spinLon.toDouble())
-                val sinP = sin(phi)
-                val cosP = cos(phi)
-                val cosDl = cos(dl)
-                val facing = sinP * sinP + cosP * cosP * cosDl
-                if (facing > 0.03) {
-                    val edge = ((facing - 0.03) / 0.22).coerceIn(0.0, 1.0).toFloat()
-                    val al = (1f - f) * edge
-                    val px = cx + rad * (cosP * sin(dl)).toFloat()
-                    val py = cy - rad * (cosP * sinP * (1.0 - cosDl)).toFloat()
+                earth.project(myVec[0], myVec[1], myVec[2], cx, cy, projBuf)
+                val depth = projBuf[2]
+                if (depth > 0.03f) {
+                    val al = (1f - f) * ((depth - 0.03f) / 0.22f).coerceIn(0f, 1f)
                     val secs = (tick % 60_000_000_000L) / 1_000_000_000.0
                     val ph = (0.5 + 0.5 * sin(2.0 * PI * secs / MY_DOT_PERIOD_SEC)).toFloat()
-                    val c = Offset(px, py)
+                    val c = Offset(projBuf[0], projBuf[1])
                     drawCircle(NeonGreen.copy(alpha = 0.10f * al), radius = (9f + 13f * ph) * u, center = c)
                     drawCircle(NeonGreen.copy(alpha = 0.22f * al), radius = (5.5f + 5f * ph) * u, center = c)
                     drawCircle(NeonGreen.copy(alpha = (0.70f + 0.30f * ph) * al), radius = 3.2f * u, center = c)

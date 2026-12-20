@@ -110,6 +110,7 @@ uniform float4 uSun;
 uniform float4 uTex;
 uniform float uAtm;
 uniform float uClouds;
+uniform float uCloudBoost;
 
 const float PI = 3.14159265;
 // запас столбцов по бокам битмапа (копия противоположного края карты), см. TEX_PAD в Kotlin
@@ -178,6 +179,12 @@ float cloudFbm3(float3 p) {
     }
     return v;
 }
+// поворот вокруг оси Земли (z): облака плывут над поверхностью
+float3 rotZ(float3 p, float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return float3(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
+}
 half4 main(float2 fc) {
     float R = uGeo.z;
     float2 q = (fc - uGeo.xy) / R;
@@ -201,13 +208,19 @@ half4 main(float2 fc) {
     float3 dayC = float3(dayTex.eval(tp).rgb);
     float3 nightC = float3(nightTex.eval(texPos(uv, uTex.z, uTex.w)).rgb);
 
-    // 3D spherical clouds, fade out when zoomed in
-    float3 cp = e * 3.1 + float3(uGeo.w * 0.004, -uGeo.w * 0.002, 0.5);
-    float warp = cloudFbm3(cp * 1.35);
-    float cl = smoothstep(0.49, 0.78, cloudFbm3(cp + float3(warp * 0.55, -warp * 0.45, warp * 0.30)));
+    // 3D spherical clouds, fade out when zoomed in.
+    // uCloudBoost > 0 (экран «Планета»): слои дрейфуют на восток над сушей с разной скоростью (~1.0 и ~1.5 °/с),
+    // облака плывут и медленно меняют форму; чуть выше контраст. При 0 картина прежняя (радио, GPS).
+    float kB = uCloudBoost;
+    float aW = fract(uGeo.w * 0.0175 * kB / 6.2831853) * 6.2831853;
+    float aM = fract(uGeo.w * 0.0262 * kB / 6.2831853) * 6.2831853;
+    float3 cpW = (rotZ(e, -aW) * 3.1 + float3(uGeo.w * 0.004, -uGeo.w * 0.002, 0.5)) * 1.35;
+    float warp = cloudFbm3(cpW);
+    float3 cp = rotZ(e, -aM) * 3.1 + float3(uGeo.w * 0.004, -uGeo.w * 0.002, 0.5);
+    float cl = smoothstep(0.49 - 0.03 * kB, 0.78 - 0.04 * kB, cloudFbm3(cp + float3(warp * 0.55, -warp * 0.45, warp * 0.30)));
     float clMask = cl * uAtm * uClouds;
-    dayC = dayC * (1.0 - clMask * 0.16);
-    dayC = mix(dayC, float3(0.95, 0.97, 1.0), clMask * 0.68);
+    dayC = dayC * (1.0 - clMask * (0.16 + 0.05 * kB));
+    dayC = mix(dayC, float3(0.95, 0.97, 1.0), clMask * (0.68 + 0.08 * kB));
 
     float3 sunD = uSun.xyz;
     // ndl = sin(высоты Солнца в этой точке). Граница восхода и заката — центр Солнца на -0.833° (sin = -0.0145),
@@ -287,6 +300,9 @@ class EarthGlobe {
     private var lastNs = 0L
     private var dt = 0.016f
     private var time = 0f
+
+    /** Заметный дрейф и чуть больший контраст облаков: 0 — как раньше (радио, GPS), 1 — экран «Планета». */
+    var cloudBoost = 0f
 
     /** Atmosphere strength 0..1 (halo around the disc and the bright rim); the GPS screen fades it out while zooming. */
     var atmosphere = 1f
@@ -550,6 +566,7 @@ class EarthGlobe {
                 sh.setFloatUniform("uSun", sunX, sunY, sunZ, 0f)
                 sh.setFloatUniform("uAtm", atmosphere.coerceIn(0f, 1f))
                 sh.setFloatUniform("uClouds", cloudFade())
+                sh.setFloatUniform("uCloudBoost", cloudBoost.coerceIn(0f, 1f))
                 ds.drawCircle(br, rad * 1.14f, Offset(cx, cy))
                 return
             } catch (t: Throwable) {
