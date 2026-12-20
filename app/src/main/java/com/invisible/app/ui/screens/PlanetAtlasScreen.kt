@@ -66,6 +66,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -73,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -138,11 +141,15 @@ private val PanelBorder = Brush.linearGradient(
     listOf(Cyan.copy(alpha = 0.60f), Color.White.copy(alpha = 0.12f), Accent.copy(alpha = 0.45f))
 )
 private val TileBg = Color(0x99060A12)
+private val NeonRed = Color(0xFFFF3B5C)
+
+/** Неоновое свечение текста цветом [c]. */
+private fun neonGlow(c: Color) = Shadow(color = c.copy(alpha = 0.75f), offset = Offset.Zero, blurRadius = 14f)
 
 private val MONTHS_SHORT = arrayOf("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
 private const val EARTH_KM = 6371.0088
 private const val ORTHO_OFF_LABEL = "Провести ортодромию"
-private const val ORTHO_ON_LABEL = "Отключить"
+private const val ORTHO_ON_LABEL = "отключить"
 
 /** Основной шрифт надписей — Manrope, без раздутого межбуквенного интервала. */
 private val UiText = TextStyle(fontFamily = PlanetTextFont, letterSpacing = 0.sp)
@@ -366,6 +373,12 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     var countryCities by remember { mutableStateOf<List<Place>>(emptyList()) }
     var countryLoading by remember { mutableStateOf(false) }
     var searchLoading by remember { mutableStateOf(false) }
+    // Плашка цели через 10 секунд уезжает вниз (остаётся «язычок»); поиск после выбора места сворачивается в кнопку.
+    var cardHidden by remember { mutableStateOf(false) }
+    var lastActMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var searchExpanded by remember { mutableStateOf(true) }
+    var wantSearchFocus by remember { mutableStateOf(false) }
+    val searchFocusReq = remember { FocusRequester() }
 
     val targetLat = selected?.lat ?: customCoords?.first
     val targetLon = selected?.lon ?: customCoords?.second
@@ -485,6 +498,8 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     }
 
     fun clearSelection() {
+        searchExpanded = true
+        cardHidden = false
         selected = null
         customCoords = null
         countryPick = null
@@ -514,6 +529,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         customCoords = null
         orthodromeHighlighted = false
         query = p.ru
+        searchExpanded = false
         focus.clearFocus()
         keyboard?.hide()
         earth.flyTo(p.lat, p.lon, ZOOM_CITY)
@@ -527,6 +543,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         customCoords = null
         orthodromeHighlighted = false
         query = p.ru
+        searchExpanded = false
         focus.clearFocus()
         keyboard?.hide()
         earth.flyTo(p.lat, p.lon, ZOOM_COUNTRY)
@@ -540,6 +557,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         selected = null
         orthodromeHighlighted = false
         query = formatCoordsPlain(coords.first, coords.second)
+        searchExpanded = false
         focus.clearFocus()
         keyboard?.hide()
         earth.flyTo(coords.first, coords.second, ZOOM_CITY)
@@ -612,20 +630,27 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             .format(Instant.ofEpochMilli(nowMs))
     }
     val hasTarget = targetLat != null && targetLon != null
-
-    // Тап по линии ортодромии переключает подсветку (тусклая <-> яркая), с хаптикой и тихим «тингом».
-    val tapHandler = rememberUpdatedState(newValue = { pos: Offset ->
-        if (orthodromeEnabled && targetLat != null && targetLon != null &&
-            earth.hitOrthodrome(pos.x, pos.y, 22f * u, myLat, myLon, targetLat, targetLon)
-        ) {
-            orthodromeHighlighted = !orthodromeHighlighted
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            AudioEngine.planetLineTap()
-            true
-        } else {
-            false
+    LaunchedEffect(targetLat, targetLon) {
+        cardHidden = false
+        lastActMs = System.currentTimeMillis()
+    }
+    LaunchedEffect(fullscreen, hasTarget, cardHidden) {
+        while (fullscreen && hasTarget && !cardHidden) {
+            delay(500)
+            if (System.currentTimeMillis() - lastActMs >= 10_000L && !searchFocused) cardHidden = true
         }
-    })
+    }
+    LaunchedEffect(wantSearchFocus, searchExpanded) {
+        if (wantSearchFocus && searchExpanded) {
+            delay(60)
+            runCatching { searchFocusReq.requestFocus() }
+            keyboard?.show()
+            wantSearchFocus = false
+        }
+    }
+
+    // Линия ортодромии пульсирует сама; касаться её не нужно.
+    val tapHandler = rememberUpdatedState(newValue = { _: Offset -> false })
 
     val liveTargetInfo: TargetCardInfo? = if (targetLat != null && targetLon != null) {
         val km = distanceKm(myLat, myLon, targetLat, targetLon)
@@ -660,6 +685,14 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         Modifier
             .fillMaxSize()
             .background(BgVoid)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        lastActMs = System.currentTimeMillis()
+                    }
+                }
+            }
             .onGloballyPositioned {
                 rootTop = it.positionInRoot().y
             }
@@ -749,7 +782,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     earth.drawOrthodrome(
                         this, cx, cy, rad, myLat, myLon, targetLat, targetLon, u,
                         progress = orthoDraw.value,
-                        highlight = highlightState.value
+                        highlight = 0.55f + 0.45f * sin(2.0 * PI * ((tick % 60_000_000_000L) / 1_000_000_000.0) / 2.4).toFloat()
                     )
                 }
                 earth.drawMarker(this, cx, cy, rad, 1f, u)
@@ -841,6 +874,8 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     )
                     Spacer(Modifier.height(10.dp))
 
+                    val showSearchField = searchExpanded || !hasTarget
+                    if (showSearchField) {
                     val searchShape = RoundedCornerShape(12.dp)
                     val focusGlow = searchFocusState.value
                     Row(
@@ -891,6 +926,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                                 keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusRequester(searchFocusReq)
                                     .onFocusChanged { searchFocused = it.isFocused }
                             )
                         }
@@ -906,6 +942,35 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                                 Text(
                                     text = "\u2715",
                                     style = UiText.copy(color = Color.White.copy(alpha = 0.7f), fontSize = 15.sp)
+                                )
+                            }
+                        }
+                    }
+
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { fsSearchBottomPx = it.boundsInRoot().bottom - rootTop },
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Neon3DButton(
+                                color = Cyan,
+                                onClick = {
+                                    AudioEngine.click()
+                                    searchExpanded = true
+                                    wantSearchFocus = true
+                                },
+                                depth = 4.dp,
+                                cornerRadius = 12.dp,
+                                horizontalPadding = 12.dp,
+                                verticalPadding = 7.dp
+                            ) {
+                                Text(
+                                    text = "поиск",
+                                    style = UiText.copy(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -962,7 +1027,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
 
                     Spacer(Modifier.weight(1f))
                     AnimatedVisibility(
-                        visible = hasTarget,
+                        visible = hasTarget && !cardHidden,
                         enter = fadeIn(tween(200)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 3 },
                         exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 4 },
                         modifier = Modifier.onGloballyPositioned {
@@ -974,9 +1039,47 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                             TargetCard(
                                 info = info,
                                 orthodromeEnabled = orthodromeEnabled,
-                                orthodromeHighlighted = orthodromeHighlighted,
                                 onClose = { clearSelection() },
+                                onHide = { AudioEngine.click(); cardHidden = true },
                                 onToggleOrthodrome = { toggleOrthodrome() }
+                            )
+                        }
+                    }
+                    // «Язычок» со скрытой плашки: тап возвращает её на место.
+                    AnimatedVisibility(
+                        visible = hasTarget && cardHidden,
+                        enter = fadeIn(tween(200)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it },
+                        exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it },
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .onGloballyPositioned { fsCardTopPx = it.boundsInRoot().top - rootTop }
+                    ) {
+                        val tabInfo = liveTargetInfo ?: lastTargetInfo.value
+                        val tabShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+                        Row(
+                            modifier = Modifier
+                                .clip(tabShape)
+                                .background(PanelGradient)
+                                .border(1.dp, PanelBorder, tabShape)
+                                .clickable(role = Role.Button) {
+                                    AudioEngine.click()
+                                    cardHidden = false
+                                    lastActMs = System.currentTimeMillis()
+                                }
+                                .semantics { contentDescription = "Показать карточку цели" }
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "\u25B2",
+                                style = UiText.copy(color = Cyan, fontSize = 11.sp)
+                            )
+                            Text(
+                                text = tabInfo?.title ?: "",
+                                style = UiText.copy(color = NeonAmber, fontSize = 14.sp, fontWeight = FontWeight.Bold, shadow = neonGlow(NeonAmber)),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1071,35 +1174,21 @@ private fun MainInfoBlock(
             maxLines = 1
         )
         Text(
-            text = formatCoordsPlain(myLat, myLon),
-            style = UiDigits.copy(
-                color = Cyan,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                shadow = SoftShadow
-            ),
-            maxLines = 1,
-            softWrap = false
+            text = formatLatWords(myLat),
+            style = UiText.copy(color = Cyan, fontSize = 17.sp, fontWeight = FontWeight.Bold, shadow = neonGlow(Cyan)),
+            textAlign = TextAlign.Center,
+            maxLines = 1
         )
         Text(
-            text = formatLatWords(myLat) + "\n" + formatLonWords(myLon),
-            style = UiText.copy(
-                color = Color.White.copy(alpha = 0.78f),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                shadow = SoftShadow
-            ),
+            text = formatLonWords(myLon),
+            style = UiText.copy(color = NeonGreen, fontSize = 17.sp, fontWeight = FontWeight.Bold, shadow = neonGlow(NeonGreen)),
             textAlign = TextAlign.Center,
-            maxLines = 2
+            maxLines = 1
         )
         // Строка резервируется всегда (неразрывный пробел), чтобы глобус не «подпрыгивал», когда город определится.
         Text(
             text = placeLabel ?: "\u00A0",
-            style = UiText.copy(
-                color = Color.White.copy(alpha = 0.50f),
-                fontSize = 12.sp,
-                shadow = SoftShadow
-            ),
+            style = UiText.copy(color = NeonAmber, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, shadow = neonGlow(NeonAmber)),
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1346,42 +1435,45 @@ private fun SuggestionsPanel(
 private fun TargetCard(
     info: TargetCardInfo,
     orthodromeEnabled: Boolean,
-    orthodromeHighlighted: Boolean,
     onClose: () -> Unit,
+    onHide: () -> Unit,
     onToggleOrthodrome: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val bShape = RoundedCornerShape(18.dp)
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val layoutDir = LocalLayoutDirection.current
-    val u = density.density
-    // Стабильная ширина кнопки: считаем по самой длинной подписи, чтобы при переключении ничего не дёргалось.
-    val buttonW = remember(measurer, density, layoutDir) {
-        val w1 = measurer.measure(ORTHO_OFF_LABEL, BtnTextStyle, density = density, layoutDirection = layoutDir).size.width
-        val w2 = measurer.measure(ORTHO_ON_LABEL, BtnTextStyle, density = density, layoutDirection = layoutDir).size.width
-        (maxOf(w1, w2) / u + 28f + 2f).dp
-    }
+    val bShape = RoundedCornerShape(16.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(bShape)
             .background(PanelGradient)
             .border(1.2.dp, PanelBorder, bShape)
-            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(start = 14.dp, end = 2.dp, top = 0.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = info.title,
                 modifier = Modifier.weight(1f),
-                style = UiText.copy(color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                style = UiText.copy(color = NeonAmber, fontSize = 15.sp, fontWeight = FontWeight.Bold, shadow = neonGlow(NeonAmber)),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { onHide() }
+                    .semantics { contentDescription = "Скрыть карточку цели вниз" },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "\u25BC",
+                    style = UiText.copy(color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button) { onClose() }
                     .semantics { contentDescription = "Закрыть карточку цели" },
@@ -1393,20 +1485,20 @@ private fun TargetCard(
                 )
             }
         }
+        // Координаты: две неоновые строки словами, общая строка с цифрами убрана.
         Column(
             modifier = Modifier.padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             Text(
-                text = formatCoordsPlain(info.lat, info.lon),
-                style = UiDigits.copy(color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                maxLines = 1,
-                softWrap = false
+                text = formatLatWords(info.lat),
+                style = UiText.copy(color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold, shadow = neonGlow(Cyan)),
+                maxLines = 1
             )
             Text(
-                text = formatLatWords(info.lat) + " · " + formatLonWords(info.lon),
-                style = UiText.copy(color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp),
-                maxLines = 2
+                text = formatLonWords(info.lon),
+                style = UiText.copy(color = NeonGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold, shadow = neonGlow(NeonGreen)),
+                maxLines = 1
             )
         }
         Row(
@@ -1415,58 +1507,66 @@ private fun TargetCard(
                 .padding(end = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // расстояние появляется только после «Провести ортодромию»
+            if (orthodromeEnabled) {
+                MetricTile(
+                    label = "расстояние",
+                    value = info.distStr,
+                    valueColor = NeonGreen,
+                    valueSize = 16,
+                    valueWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             MetricTile(
-                label = "Расстояние",
-                value = info.distStr,
-                valueColor = NeonGreen,
-                valueSize = 18,
-                valueWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            MetricTile(
-                label = "Местное время",
+                label = "местное время",
                 value = info.timeStr,
                 valueColor = Color.White.copy(alpha = 0.95f),
-                valueSize = 14,
+                valueSize = 13,
                 valueWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f)
             )
         }
-        Spacer(Modifier.height(1.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(end = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Spacer(Modifier.weight(1f))
             if (orthodromeEnabled) {
-                Text(
-                    text = if (orthodromeHighlighted) "Линия подсвечена" else "Коснитесь линии, чтобы подсветить",
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 10.dp),
-                    style = UiText.copy(color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                // красная, компактнее и правее
+                Neon3DButton(
+                    color = NeonRed,
+                    onClick = onToggleOrthodrome,
+                    depth = 3.dp,
+                    cornerRadius = 10.dp,
+                    horizontalPadding = 10.dp,
+                    verticalPadding = 5.dp
+                ) {
+                    Text(
+                        text = ORTHO_ON_LABEL,
+                        style = BtnTextStyle.copy(fontSize = 12.sp),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             } else {
-                Spacer(Modifier.weight(1f))
-            }
-            Neon3DButton(
-                color = if (orthodromeEnabled) NeonGreen else Cyan,
-                onClick = onToggleOrthodrome,
-                modifier = Modifier.width(buttonW),
-                depth = 4.dp,
-                cornerRadius = 12.dp,
-                horizontalPadding = 14.dp,
-                verticalPadding = 8.dp
-            ) {
-                Text(
-                    text = if (orthodromeEnabled) ORTHO_ON_LABEL else ORTHO_OFF_LABEL,
-                    style = BtnTextStyle,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Neon3DButton(
+                    color = Cyan,
+                    onClick = onToggleOrthodrome,
+                    depth = 4.dp,
+                    cornerRadius = 12.dp,
+                    horizontalPadding = 14.dp,
+                    verticalPadding = 7.dp
+                ) {
+                    Text(
+                        text = ORTHO_OFF_LABEL,
+                        style = BtnTextStyle,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }
@@ -1488,8 +1588,8 @@ private fun MetricTile(
             .clip(tileShape)
             .background(TileBg)
             .border(1.dp, Color.White.copy(alpha = 0.08f), tileShape)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         Text(
             text = label,

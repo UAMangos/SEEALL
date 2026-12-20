@@ -29,6 +29,7 @@ data class NominatimPlace(
     val lat: String,
     val lon: String,
     val type: String? = null,
+    @SerializedName("class") val category: String? = null,
     val addresstype: String? = null,
     val address: NominatimAddress? = null
 )

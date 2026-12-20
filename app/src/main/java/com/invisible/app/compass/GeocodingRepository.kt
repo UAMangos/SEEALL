@@ -42,7 +42,7 @@ class GeocodingRepository(context: Context) {
         .create(OverpassApi::class.java)
 
     private val gson = Gson()
-    private val cacheFile = File(appContext.filesDir, "geo_cache_v2.json")
+    private val cacheFile = File(appContext.filesDir, "geo_cache_v3.json")
     private val lock = Any()
 
     /** LRU-кэш: ключ запроса -> запись. Порядок в LinkedHashMap = порядок использования. */
@@ -63,7 +63,11 @@ class GeocodingRepository(context: Context) {
         }
 
         try {
-            val places = api.search(query).map { it.toPlace() }
+            val raw = api.search(query)
+            // Заливы, проливы и прочие водные объекты (например, «Донегал-Бэй») имеют центр в океане: отбрасываем их,
+            // если среди результатов есть что-то на суше.
+            val land = raw.filterNot { it.category in WATER_CLASSES }
+            val places = (if (land.isNotEmpty()) land else raw).map { it.toPlace() }
             cacheLocked(key, places)
             places
         } catch (e: CancellationException) {
@@ -255,6 +259,7 @@ class GeocodingRepository(context: Context) {
 
     companion object {
         private const val MAX_ENTRIES = 300
+        private val WATER_CLASSES = setOf("natural", "waterway", "water", "seamark", "marine")
         private const val MAX_BYTES = 1_000_000L // ~1 МБ на диске
     }
 }
