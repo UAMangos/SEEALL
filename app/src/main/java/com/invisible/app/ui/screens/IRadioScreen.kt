@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
@@ -60,7 +62,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.semantics.Role
@@ -293,6 +297,7 @@ fun IRadioScreen(
     val earth = remember { EarthGlobe().also { it.manualEnabled = false } }
     val overlay = remember { RadioGlobeOverlay() }
     val signal = remember { RadioSignalLayer() }
+    val aurora = remember { RadioAurora() }
     val countryLayer = remember { RadioCountryLayer() }
     val unp = remember { DoubleArray(2) }
     val countryCache = remember { HashMap<String, List<RadioStation>>() }
@@ -385,6 +390,7 @@ fun IRadioScreen(
         val p = current.mapLatLon()
         val spot = userSpot
         signal.setEndpoints(p?.first, p?.second, spot?.lat, spot?.lon, current.countryCode, spot?.code.orEmpty())
+        overlay.setSpread(signal.spreadDeg)
         signal.setUserFocus(focusOnUser)
         if (focusOnUser && spot != null) {
             overlay.setFocusGoal(spot.lat.toFloat(), spot.lon.toFloat())
@@ -392,6 +398,14 @@ fun IRadioScreen(
             overlay.setFocusGoal(signal.midLat, signal.midLon)
         } else {
             overlay.clearFocusGoal()
+        }
+    }
+
+    // FOCUS: при смене станции (или когда стало известно ваше место) камера по умолчанию встаёт так, чтобы были видны обе антенны
+    LaunchedEffect(current.id, userSpot) {
+        if (mode == RadioMode.FOCUS && !focusOnUser && signal.hasMid) {
+            overlay.adoptCamera(earth)
+            earth.setZoomGoal(1f)
         }
     }
 
@@ -579,6 +593,7 @@ fun IRadioScreen(
             signal.setReactive(beatOn && pulsePermission)
             signal.setStationLabelHidden(mode == RadioMode.COUNTRY && countryNames.isNotEmpty())
             signal.update(dt, player.isPlaying, player.isBuffering, bass)
+            aurora.update(dt, player.isPlaying, bass)
             // 10 секунд без касаний и смены станции: COUNTRY плавно возвращается в FOCUS на точку пользователя
             // (загрузку и ошибку не прерываем); последняя станция продолжает эфир.
             val countryIdle = mode == RadioMode.COUNTRY && !countryLoading && !countryError
@@ -589,7 +604,7 @@ fun IRadioScreen(
                 val zNow = earth.userZoom
                 if (zNow > RADIO_FOCUS_MAX_ZOOM * 1.002f) earth.zoomBy(RADIO_FOCUS_MAX_ZOOM / zNow)
             }
-            earth.atmosphere = 0.70f + 0.30f * overlay.glow()
+            earth.atmosphere = 0.85f
             frame.longValue = ns
         }
         while (true) withFrameNanos(onFrame)
@@ -677,7 +692,39 @@ fun IRadioScreen(
     }
     val userLabel = remember(userSpot) { (radioFlag(userSpot?.code ?: "") + " Вы").trim() }
 
-    Box(Modifier.fillMaxSize().background(RadioBg)) {
+    // Клавиатура открыта: плашка и кнопки уходят, а не поднимаются над ней.
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    // 10 секунд без действий при играющей музыке: плашка плеера почти исчезает; любое касание возвращает её.
+    var lastActionMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var idleDim by remember { mutableStateOf(false) }
+    val wantDim = idleDim && mode == RadioMode.HOME && !imeVisible
+    val dimAlpha by animateFloatAsState(
+        targetValue = if (wantDim) 0.10f else 1f,
+        animationSpec = tween(if (wantDim) 1500 else 250),
+        label = "radioDim"
+    )
+    LaunchedEffect(mode, imeVisible) { lastActionMs = SystemClock.elapsedRealtime() }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(300)
+            val idle = SystemClock.elapsedRealtime() - lastActionMs >= 10_000L && player.isPlaying && query.isEmpty()
+            if (idle != idleDim) idleDim = idle
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(RadioBg)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        lastActionMs = SystemClock.elapsedRealtime()
+                    }
+                }
+            }
+    ) {
         Canvas(
             Modifier
                 .fillMaxSize()
@@ -726,12 +773,15 @@ fun IRadioScreen(
             val f = overlay.focusEase()
             val band = h * 0.51f
             val homeCy = h * 0.19f + band * 0.5f
-            val homeRad = minOf(w * 0.31f, band * 0.49f)
+            val homeRad = minOf(w * 0.345f, band * 0.52f)
             val focusRad = minOf(w * 0.47f, h * 0.36f)
             val cx = w * 0.5f
             val cy = homeCy + (h * 0.5f - homeCy) * f
             val rad = (homeRad + (focusRad - homeRad) * f) * overlay.globeScale()
             earth.drawGlobe(this, cx, cy, rad, 0f, 0f, 0f, 1f, u, 1f)
+            val rimR = earth.projectedRadius
+            if (rimR < w * 1.25f) aurora.drawRim(this, cx, cy, rimR, u, f)
+            aurora.drawSwirls(this, cx, cy, rimR, u, 1f - f, (cy - rimR - h * 0.13f).coerceAtLeast(0f))
             // радиус для попадания пальцем берём с учётом ручного зума
             overlay.setGeom(cx, cy, earth.projectedRadius)
             overlay.draw(this, earth, cx, cy, u)
@@ -743,7 +793,7 @@ fun IRadioScreen(
         RadioSignalLabel(caption = "", text = stationLabel, layer = signal, index = 0, tick = frame, accent = RadioCyan)
         // подписи станций страны: пул из RC_MAX Text, позиции в graphicsLayer
         RadioCountryLabels(names = countryNames, layer = countryLayer, tick = frame)
-        if (userSpot != null) {
+        if (userSpot != null && mode == RadioMode.FOCUS && !nearUser) {
             RadioSignalLabel(caption = "", text = userLabel, layer = signal, index = 1, tick = frame, accent = RadioPink)
         }
 
@@ -752,7 +802,6 @@ fun IRadioScreen(
             Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
-                .imePadding()
                 .padding(horizontal = 14.dp)
         ) {
             AnimatedVisibility(
@@ -779,8 +828,23 @@ fun IRadioScreen(
 
             Spacer(Modifier.weight(1f))
 
+            Column(
+                Modifier
+                    .graphicsLayer { alpha = dimAlpha }
+                    .pointerInput(wantDim) {
+                        // пока плашка почти невидима, первое касание только будит её и не нажимает кнопки
+                        if (wantDim) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    for (ch in ev.changes) ch.consume()
+                                }
+                            }
+                        }
+                    }
+            ) {
             AnimatedVisibility(
-                visible = mode == RadioMode.HOME,
+                visible = mode == RadioMode.HOME && !imeVisible,
                 enter = fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 2 },
                 exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 }
             ) {
@@ -884,6 +948,11 @@ fun IRadioScreen(
                 }
             }
 
+            AnimatedVisibility(
+                visible = !imeVisible,
+                enter = fadeIn(tween(200)),
+                exit = fadeOut(tween(150))
+            ) {
             RadioTransportButtons(
                 isActive = player.isPlaying || player.isBuffering,
                 isBuffering = player.isBuffering,
@@ -893,8 +962,10 @@ fun IRadioScreen(
                 },
                 onNext = { nextStation?.let { playStation(it) } }
             )
+            }
 
             Spacer(Modifier.height(14.dp))
+            }
         }
 
         // FOCUS и COUNTRY: кнопка "Назад" вверху слева (или системный BackHandler выше): COUNTRY -> FOCUS -> HOME

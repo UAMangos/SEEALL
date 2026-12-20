@@ -86,6 +86,10 @@ class RadioGlobeOverlay {
     private var kickGoal = 0f
     private var lastBeatSeq = -1
     private var idleT = 0f
+    private var loudSm = 0f
+    private var growSm = 0f
+    private var spread = 0f
+    private var farK = 0f
 
     // ---- геометрия последнего кадра (для попадания пальцем) ----
     private var gx = 0f
@@ -224,10 +228,18 @@ class RadioGlobeOverlay {
     }
 
     /** Множитель радиуса шара: очень мягкое дыхание (до ~2.4%). */
-    fun globeScale(): Float = 1f
+    fun globeScale(): Float = 1f - 0.16f * farK * focusEase()
+
+    /** Угловое расстояние между двумя антеннами (градусы): чем дальше, тем меньше шар в FOCUS, чтобы обе были в кадре. */
+    fun setSpread(deg: Float) {
+        spread = if (deg.isFinite()) deg else 0f
+    }
+
+    /** Очень сглаженная громкость 0..1 (нарастает ~0.4 с, спадает ~1.3 с). */
+    fun loud(): Float = loudSm
 
     /** Сила ореола атмосферы 0..1: только от музыки (бас и бочка), без звука 0. */
-    fun glow(): Float = (0.55f * breath + 0.9f * kick).coerceIn(0f, 1f)
+    fun glow(): Float = 0f
 
     /** Множитель ореола и вышки: 1 + не больше 0.35. */
     private fun haloScale(): Float = 1f + minOf(0.35f, 0.14f * breath + 0.30f * kick)
@@ -245,6 +257,10 @@ class RadioGlobeOverlay {
         if (focus && focusAmt > 0.999f) focusAmt = 1f
         if (!focus && focusAmt < 0.001f) focusAmt = 0f
         val bassIn = if (playing) bass.coerceIn(0f, 1f) else 0f
+        loudSm += (bassIn - loudSm) * (1f - exp(-dt / (if (bassIn > loudSm) 0.40f else 1.3f)))
+        growSm += (bassIn - growSm) * (1f - exp(-dt / (if (bassIn > growSm) 0.50f else 1.1f)))
+        val far = ((spread - 100f) / 60f).coerceIn(0f, 1f)
+        farK += (far - farK) * (1f - exp(-dt / 0.6f))
         breath += (bassIn - breath) * (1f - exp(-dt / (if (bassIn > breath) 0.06f else 0.35f)))
 
         if (lastBeatSeq < 0) lastBeatSeq = beatSeq
@@ -305,11 +321,40 @@ class RadioGlobeOverlay {
         earth.setExternalView(camLat, camLon)
     }
 
-    /**
-     * Ничего не рисует: точки станций и мелкая вышка HOME убраны, активную вышку (с кольцами и дрейфом цвета)
-     * рисует слой сигнала [RadioSignalLayer]. Overlay остаётся камерой и источником реакции на звук.
-     */
-    @Suppress("UNUSED_PARAMETER")
+    /** Рисовать после [EarthGlobe.drawGlobe] в том же кадре. */
     fun draw(ds: DrawScope, earth: EarthGlobe, cx: Float, cy: Float, u: Float) {
+        val rad = earth.projectedRadius
+        if (rad < 8f) return
+        val o = tmp
+
+        // точки станций списка; в FOCUS каждая вырастает в маленькую неоновую вышку
+        val fe = focusEase()
+        for (i in 0 until n) {
+            earth.project(ex[i], ey[i], ez[i], cx, cy, o)
+            val vz = o[2]
+            if (vz < 0.10f) continue
+            val a = ((vz - 0.10f) * 2.5f).coerceIn(0f, 1f)
+            val c = Offset(o[0], o[1])
+            ds.drawCircle(color = RgCyan.copy(alpha = 0.25f * a), radius = 6.5f * u, center = c)
+            ds.drawCircle(color = RgCyan.copy(alpha = 0.95f * a), radius = 2.4f * u, center = c)
+            if (fe > 0.05f) {
+                val hh = 15f * u * fe
+                val tp = Offset(o[0] + o[3] * hh * 0.6f, o[1] - (o[4] * 0.6f + 0.55f * vz + 0.25f) * hh)
+                ds.drawLine(color = RgCyan.copy(alpha = 0.30f * a * fe), start = c, end = tp, strokeWidth = 4.5f * u, cap = StrokeCap.Round)
+                ds.drawLine(color = RgWhite.copy(alpha = 0.85f * a * fe), start = c, end = tp, strokeWidth = 1.2f * u, cap = StrokeCap.Round)
+                ds.drawCircle(color = RgCyan.copy(alpha = 0.35f * a * fe), radius = 5.5f * u, center = tp)
+                ds.drawCircle(color = RgWhite.copy(alpha = a * fe), radius = 1.8f * u, center = tp)
+            }
+        }
+    }
+
+    private fun crossbar(ds: DrawScope, mx: Float, my: Float, px: Float, py: Float, half: Float, vis: Float) {
+        ds.drawLine(
+            color = RgCyan.copy(alpha = 0.85f * vis),
+            start = Offset(mx - px * half, my - py * half),
+            end = Offset(mx + px * half, my + py * half),
+            strokeWidth = half * 0.3f,
+            cap = StrokeCap.Round
+        )
     }
 }

@@ -109,7 +109,7 @@ private fun sgPalette(t: Float, sat: Float): Color {
 private const val SG_SEG = 56
 
 /** Высота обеих вышек в радиусах шара. */
-private const val SG_TOWER_H = 0.085f
+private const val SG_TOWER_H = 0.16f
 private const val SG_PI = 3.1415927f
 private const val SG_TWO_PI = 6.2831855f
 private const val SG_DEG2RAD = 0.017453292f
@@ -192,6 +192,10 @@ class RadioSignalLayer {
     /** Центр между вышками (для камеры при входе в FOCUS). */
     var hasMid = false
         private set
+
+    /** Угол между антеннами в градусах (0, если дуги нет). */
+    var spreadDeg = 0f
+        private set
     var midLat = 0f
         private set
     var midLon = 0f
@@ -211,6 +215,11 @@ class RadioSignalLayer {
     private var stCode = ""
     private var userCode = ""
     private var rxGoal = 0f
+    private var appear = 1f
+    private var oldK = 0f
+    private var oax = 1f
+    private var oay = 0f
+    private var oaz = 0f
     private var rxK = 0f
     private val env = FloatArray(SG_SEG + 1)
     private val tt = FloatArray(SG_SEG + 1)
@@ -337,11 +346,21 @@ class RadioSignalLayer {
         if (hasSt) {
             // у каждой станции свой стартовый оттенок: при смене станции цвет мягко сдвигается
             val moved = !oldHadSt || oldAx * ax + oldAy * ay + oldAz * az < 0.99999f
-            if (moved) driftOffGoal += 0.17f
+            if (moved) {
+                driftOffGoal += 0.17f
+                if (oldHadSt) {
+                    oax = oldAx; oay = oldAy; oaz = oldAz
+                    oldK = 1f
+                }
+                appear = 0f
+            }
         }
         if (hasSt && hasUser) {
             val dd = (ax * bx + ay * by + az * bz).coerceIn(-1f, 1f)
             near = acos(dd) * 6371.0 < SG_NEAR_KM
+            spreadDeg = if (near) 0f else acos(dd) * SG_RAD2DEG
+        } else {
+            spreadDeg = 0f
         }
         if (hasSt && hasUser && near) {
             morphK = 1f
@@ -475,6 +494,8 @@ class RadioSignalLayer {
         playK += ((if (playing && !buffering) 1f else 0f) - playK) * kf
         bufK += ((if (buffering) 1f else 0f) - bufK) * kf
         bassSm += (bass.coerceIn(0f, 1f) - bassSm) * (1f - exp(-dt / 0.18f))
+        if (appear < 1f) appear = minOf(1f, appear + dt / 1.2f)
+        if (oldK > 0f) oldK = maxOf(0f, oldK - dt / 0.55f)
         // очень сглаженная громкость: медленно нарастает, ещё медленнее спадает
         val lb = bass.coerceIn(0f, 1f)
         loudSm += (lb - loudSm) * (1f - exp(-dt / (if (lb > loudSm) 0.40f else 1.3f)))
@@ -487,7 +508,7 @@ class RadioSignalLayer {
             driftOff -= 50f
         }
 
-        phase += dt * (0.30f + 0.25f * bassSm) * playK
+        phase += dt * (0.30f + 0.25f * loudSm) * playK
         if (phase >= SG_SPACING) {
             phase -= SG_SPACING
             if (playK > 0.3f) arrive = 1f
@@ -528,12 +549,17 @@ class RadioSignalLayer {
         val sat = 1f - 0.18f * (1f - loudSm) * reactK
         tCol = sgPalette(drift + driftOff, sat)
 
+        val ap = appear * appear * (3f - 2f * appear)
         if (hasArc && !near) {
             projectArc(earth, cx, cy, u)
-            drawArc(ds, u, alpha)
+            drawArc(ds, u, alpha * ap)
         }
-        val hs = 1f + 0.30f * bassSm * playK
-        drawTower(ds, earth, ax, ay, az, cx, cy, u, alpha, hs, true, 0)
+        val hs = 1f + 0.18f * loudSm * playK
+        if (oldK > 0.01f) {
+            val oe = oldK * oldK * (3f - 2f * oldK)
+            drawTower(ds, earth, oax, oay, oaz, cx, cy, u, alpha * oe, hs, true, -1)
+        }
+        drawTower(ds, earth, ax, ay, az, cx, cy, u, alpha * ap, hs, true, 0)
         if (hasUser && !near) {
             val ux = if (hasArc) nx[SG_SEG] else bx
             val uy = if (hasArc) ny[SG_SEG] else by
@@ -544,7 +570,7 @@ class RadioSignalLayer {
     }
 
     private fun projectArc(earth: EarthGlobe, cx: Float, cy: Float, u: Float) {
-        val amp = 0.006f + 0.022f * bassSm
+        val amp = 0.006f + 0.022f * loudSm
         val o = tmp
         val mk = morphK
         for (i in 0..SG_SEG) {
@@ -675,8 +701,9 @@ class RadioSignalLayer {
 
     private fun drawTower(
         ds: DrawScope, earth: EarthGlobe, vx: Float, vy: Float, vz: Float,
-        cx: Float, cy: Float, u: Float, alpha: Float, hs: Float, transmitter: Boolean, idx: Int
+        cx: Float, cy: Float, u0: Float, alpha: Float, hs: Float, transmitter: Boolean, idx: Int
     ) {
+        val u = u0 * 1.3f
         val o = tmp
         earth.project(vx, vy, vz, cx, cy, o)
         val bvz = o[2]
@@ -684,6 +711,7 @@ class RadioSignalLayer {
         val bxp = o[0]
         val byp = o[1]
         val fade = ((bvz + 0.02f) * 6f).coerceIn(0f, 1f) * alpha
+        if (fade <= 0.005f) return
         val th = 1f + SG_TOWER_H * hz
         earth.project(vx * th, vy * th, vz * th, cx, cy, o)
         val tx = o[0]
@@ -694,39 +722,74 @@ class RadioSignalLayer {
         val base = Offset(bxp, byp)
         val tip = Offset(tx, ty)
         val col = if (transmitter) tCol else SgPink
-
-        // основание
-        ds.drawCircle(color = col, radius = 15f * u * hs, center = base, alpha = 0.10f * fade)
-        ds.drawCircle(color = col, radius = 3.4f * u, center = base, alpha = 0.65f * fade)
-        // ствол
-        ds.drawLine(color = col, start = base, end = tip, strokeWidth = stemGlowStroke.width, alpha = 0.22f * fade, cap = StrokeCap.Round)
-        ds.drawLine(color = SgWhite, start = base, end = tip, strokeWidth = stemCoreStroke.width, alpha = 0.92f * fade, cap = StrokeCap.Round)
-
         val dx = tx - bxp
         val dy = ty - byp
         val len = sqrt(dx * dx + dy * dy)
+
+        // основание: мягкий ореол и яркая точка
+        ds.drawCircle(color = col, radius = 14f * u * hs, center = base, alpha = 0.12f * fade, blendMode = BlendMode.Plus)
+        ds.drawCircle(color = col, radius = 4f * u, center = base, alpha = 0.70f * fade)
+
         if (len > 2f) {
             val qx = -dy / len
             val qy = dx / len
+            // площадка у основания
+            ds.drawLine(color = col, start = Offset(bxp - qx * 9f * u, byp - qy * 9f * u), end = Offset(bxp + qx * 9f * u, byp + qy * 9f * u), strokeWidth = 2.4f * u, alpha = 0.80f * fade, cap = StrokeCap.Round)
+            // решётчатая мачта: две ноги, сужающиеся кверху, и зигзаг между ними
+            val wBase = 4.6f * u
+            val wTop = 1.4f * u
+            val l0x = bxp - qx * wBase
+            val l0y = byp - qy * wBase
+            val r0x = bxp + qx * wBase
+            val r0y = byp + qy * wBase
+            val l1x = tx - qx * wTop
+            val l1y = ty - qy * wTop
+            val r1x = tx + qx * wTop
+            val r1y = ty + qy * wTop
+            ds.drawLine(color = col, start = base, end = tip, strokeWidth = 8f * u, alpha = 0.18f * fade, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
+            ds.drawLine(color = col, start = Offset(l0x, l0y), end = Offset(l1x, l1y), strokeWidth = 2.0f * u, alpha = 0.95f * fade, cap = StrokeCap.Round)
+            ds.drawLine(color = col, start = Offset(r0x, r0y), end = Offset(r1x, r1y), strokeWidth = 2.0f * u, alpha = 0.95f * fade, cap = StrokeCap.Round)
+            var zx = l0x
+            var zy = l0y
+            for (k in 1..5) {
+                val s = k / 5f
+                val w = wBase + (wTop - wBase) * s
+                val sd = if (k % 2 == 1) 1f else -1f
+                val zx2 = bxp + dx * s + qx * w * sd
+                val zy2 = byp + dy * s + qy * w * sd
+                ds.drawLine(color = col, start = Offset(zx, zy), end = Offset(zx2, zy2), strokeWidth = 1.3f * u, alpha = 0.65f * fade, cap = StrokeCap.Round)
+                zx = zx2
+                zy = zy2
+            }
+            ds.drawLine(color = SgWhite, start = base, end = tip, strokeWidth = 1.0f * u, alpha = 0.50f * fade, cap = StrokeCap.Round)
             if (transmitter) {
-                // две перекладины передающей вышки
-                bar(ds, bxp + dx * 0.5f, byp + dy * 0.5f, qx, qy, 4.8f * u, col, fade)
-                bar(ds, bxp + dx * 0.75f, byp + dy * 0.75f, qx, qy, 3.2f * u, col, fade)
+                // две перекладины передатчика
+                bar(ds, bxp + dx * 0.55f, byp + dy * 0.55f, qx, qy, 8f * u, col, fade)
+                bar(ds, bxp + dx * 0.78f, byp + dy * 0.78f, qx, qy, 5.5f * u, col, fade)
+                // красный маячок: очень плавное мигание раз в 4 с
+                val bk = 0.5f + 0.5f * sin(SG_TWO_PI * time / 4f)
+                val bs = bk * bk * (3f - 2f * bk)
+                val bpx = bxp + dx * 0.90f + qx * 3f * u
+                val bpy = byp + dy * 0.90f + qy * 3f * u
+                ds.drawCircle(color = SgRed, radius = 6f * u, center = Offset(bpx, bpy), alpha = 0.30f * bs * fade, blendMode = BlendMode.Plus)
+                ds.drawCircle(color = SgRed, radius = 1.8f * u, center = Offset(bpx, bpy), alpha = (0.35f + 0.65f * bs) * fade)
             } else {
-                // приёмная антенна: чаша-"галочка" на вершине, раскрыта наружу
-                val ux = ox
-                val uy = oy
-                val ul = hypot(ux, uy)
-                val nxo = if (ul > 1e-3f) ux / ul else 0f
-                val nyo = if (ul > 1e-3f) uy / ul else -1f
-                val hw = 6.5f * u
-                val hh = 5.5f * u
-                ds.drawLine(color = col, start = tip, end = Offset(tx + qx * hw + nxo * hh, ty + qy * hw + nyo * hh), strokeWidth = dishStroke.width, alpha = 0.95f * fade, cap = StrokeCap.Round)
-                ds.drawLine(color = col, start = tip, end = Offset(tx - qx * hw + nxo * hh, ty - qy * hw + nyo * hh), strokeWidth = dishStroke.width, alpha = 0.95f * fade, cap = StrokeCap.Round)
+                // приёмная антенна: чаша на вершине, раскрыта наружу, с облучателем
+                val ul = hypot(ox, oy)
+                val nxo = if (ul > 1e-3f) ox / ul else 0f
+                val nyo = if (ul > 1e-3f) oy / ul else -1f
+                val hw = 11f * u
+                val hh = 8f * u
+                ds.drawLine(color = col, start = tip, end = Offset(tx + qx * hw + nxo * hh, ty + qy * hw + nyo * hh), strokeWidth = 2.6f * u, alpha = 0.95f * fade, cap = StrokeCap.Round)
+                ds.drawLine(color = col, start = tip, end = Offset(tx - qx * hw + nxo * hh, ty - qy * hw + nyo * hh), strokeWidth = 2.6f * u, alpha = 0.95f * fade, cap = StrokeCap.Round)
+                val hx = tx + nxo * 7f * u
+                val hy = ty + nyo * 7f * u
+                ds.drawLine(color = SgWhite, start = tip, end = Offset(hx, hy), strokeWidth = 1.2f * u, alpha = 0.80f * fade, cap = StrokeCap.Round)
+                ds.drawCircle(color = SgWhite, radius = 1.8f * u, center = Offset(hx, hy), alpha = 0.90f * fade)
             }
         }
         if (transmitter) {
-            // Мягкое дыхание ореола (цикл ~5 с) и кольца, медленно расходящиеся от вышки. Пока эфир не идёт - всё спокойно гаснет.
+            // Мягкое дыхание ореола (цикл ~5 с) и кольца, медленно расходящиеся от вышки. Кольцо рождается плавно.
             val breath = 0.5f + 0.5f * sin(SG_TWO_PI * time / SG_BREATH_S)
             val react = 1f + 0.25f * loudSm * reactK
             val live = 0.35f + 0.65f * playK
@@ -741,7 +804,8 @@ class RadioSignalLayer {
                     ph -= floor(ph)
                     val e = ph * ph * (3f - 2f * ph)
                     val fr = 1f - ph
-                    val ra = fr * fr * 0.46f * amp
+                    val rs = minOf(1f, ph * 5f)
+                    val ra = fr * fr * 0.46f * amp * rs * rs * (3f - 2f * rs)
                     if (ra > 0.01f) {
                         val rr = (7f + 50f * e) * u * react
                         ds.drawCircle(color = col, radius = rr, center = tip, alpha = (ra * 0.28f).coerceAtMost(1f), style = glowStroke, blendMode = BlendMode.Plus)
@@ -759,19 +823,20 @@ class RadioSignalLayer {
         // флаг страны у основания вышки
         val code = if (transmitter) stCode else userCode
         if (code.isNotBlank()) {
-            RadioFlagBadge.draw(ds, bxp + 10f * u, byp + 7f * u, u, code, 8.5f, fade, col)
+            RadioFlagBadge.draw(ds, bxp + 12f * u, byp + 8f * u, u, code, 8.5f, fade, col)
         }
 
-        // приёмная вышка: расходящиеся волны приёма (усилены, когда камера возвращается к пользователю)
+        // приёмная вышка: расходящиеся волны приёма, медленные (период ~3.6 с), кольцо рождается плавно
         if (!transmitter && playK > 0.04f) {
             val boost = 1f + 0.9f * rxK
             val rings = if (rxK > 0.5f) 3 else 2
             for (j in 0 until rings) {
-                val ph = (time * 0.85f + j / rings.toFloat()) % 1f
+                val ph = (time * 0.28f + j / rings.toFloat()) % 1f
                 val fr = 1f - ph
-                val ra = fr * fr * 0.55f * playK * fade * boost
+                val rs = minOf(1f, ph * 5f)
+                val ra = fr * fr * 0.55f * playK * fade * boost * rs * rs * (3f - 2f * rs)
                 if (ra > 0.01f) {
-                    val rr = (5f + 22f * ph) * u
+                    val rr = (6f + 30f * ph) * u
                     ds.drawCircle(color = SgCyan, radius = rr, center = tip, alpha = ra.coerceAtMost(1f), style = ringStroke)
                 }
             }
@@ -779,13 +844,15 @@ class RadioSignalLayer {
 
         // кольцо "сигнал дошёл" на приёмнике
         if (!transmitter && arrive > 0f) {
-            val rr = (5f + 24f * (1f - arrive)) * u
+            val rr = (6f + 30f * (1f - arrive)) * u
             ds.drawCircle(color = SgCyan, radius = rr, center = tip, alpha = 0.65f * arrive * fade, style = ringStroke)
         }
 
-        labelXs[idx] = tx
-        labelYs[idx] = ty - 6f * u
-        labelAs[idx] = fade
+        if (idx >= 0) {
+            labelXs[idx] = tx
+            labelYs[idx] = ty - 12f * u0
+            labelAs[idx] = fade
+        }
     }
 
     private fun bar(ds: DrawScope, mx: Float, my: Float, qx: Float, qy: Float, half: Float, col: Color, fade: Float) {
