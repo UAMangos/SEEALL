@@ -6,6 +6,11 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.graphics.Paint
+import android.graphics.RectF
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -53,7 +58,7 @@ private val SgAmber = Color(0xFFFFB347)
 private const val SG_SEG = 56
 
 /** Высота обеих вышек в радиусах шара. */
-private const val SG_TOWER_H = 0.055f
+private const val SG_TOWER_H = 0.085f
 private const val SG_PI = 3.1415927f
 private const val SG_TWO_PI = 6.2831855f
 private const val SG_DEG2RAD = 0.017453292f
@@ -177,6 +182,7 @@ class RadioSignalLayer {
     // ---- состояние ----
     private var time = 0f
     private var playK = 0f
+    private var flowK = 0f
     private var bufK = 0f
     private var bassSm = 0f
     private var phase = 0f
@@ -191,6 +197,50 @@ class RadioSignalLayer {
     private val labelXs = FloatArray(2)
     private val labelYs = FloatArray(2)
     private val labelAs = FloatArray(2)
+    private val capText = arrayOf("ПЕРЕДАЧА", "ПРИЁМ")
+    private val lblText = arrayOf("", "")
+    private val lblRect = RectF()
+    private val lblBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE0081020.toInt() }
+    private val lblEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val lblCap = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFakeBoldText = true }
+    private val lblTxt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEAF6FF.toInt(); isFakeBoldText = true }
+
+    /** Тексты подписей (вызывает [RadioSignalLabel]); рисуются прямо на холсте, без отставания на кадр. */
+    fun setLabelText(i: Int, caption: String, text: String) {
+        if (i !in 0..1) return
+        capText[i] = caption
+        lblText[i] = radioTruncate(text, 24)
+    }
+
+    private fun drawLabel(ds: DrawScope, i: Int, x: Float, y: Float, u: Float, col: Color, a: Float) {
+        if (a <= 0.02f || lblText[i].isEmpty()) return
+        val nc = ds.drawContext.canvas.nativeCanvas
+        lblCap.textSize = 8.5f * u * 1.15f
+        lblTxt.textSize = 12.5f * u * 1.15f
+        lblCap.color = col.toArgb()
+        lblEdge.color = col.toArgb()
+        lblEdge.strokeWidth = 1.2f * u
+        val capW = lblCap.measureText(capText[i])
+        val txtW = lblTxt.measureText(lblText[i])
+        val w = maxOf(capW, txtW) + 18f * u
+        val h = 32f * u
+        var left = x - w * 0.5f
+        val maxL = ds.size.width - w - 4f * u
+        if (left > maxL) left = maxL
+        if (left < 4f * u) left = 4f * u
+        var top = y - h - 6f * u
+        if (top < 4f * u) top = y + 22f * u
+        val ia = (a * 255f).toInt().coerceIn(0, 255)
+        lblBg.alpha = (ia * 0.88f).toInt()
+        lblEdge.alpha = (ia * 0.75f).toInt()
+        lblCap.alpha = ia
+        lblTxt.alpha = ia
+        lblRect.set(left, top, left + w, top + h)
+        nc.drawRoundRect(lblRect, 11f * u, 11f * u, lblBg)
+        nc.drawRoundRect(lblRect, 11f * u, 11f * u, lblEdge)
+        nc.drawText(capText[i], left + (w - capW) * 0.5f, top + 12.5f * u, lblCap)
+        nc.drawText(lblText[i], left + (w - txtW) * 0.5f, top + 26f * u, lblTxt)
+    }
 
     // ---- кисти ----
     private var strokeU = 0f
@@ -256,15 +306,29 @@ class RadioSignalLayer {
         hasUser = false
         hasArc = false
         hasMid = false
-        if (stLat != null && stLon != null) {
-            val la = stLat * SG_DEG2RAD
-            val lo = stLon * SG_DEG2RAD
+        // Координаты станций в Radio Browser вводят люди: бывают в океане, в соседней стране, с перепутанными знаками.
+        // Если точка слишком далеко от своей страны по офлайн-таблице, ставим вышку в центр страны (стабильно, без «ухода в океан»).
+        var sLat = stLat
+        var sLon = stLon
+        if (sLat != null && sLon != null && stCode.length == 2) {
+            val c = RadioBrowserApi.centerOf(stCode)
+            if (c != null) {
+                val lim = RadioBrowserApi.radiusKmOf(stCode) * 2.2 + 120.0
+                if (RadioBrowserApi.distanceKm(sLat.toDouble(), sLon.toDouble(), c.lat, c.lon) > lim) {
+                    sLat = c.lat.toFloat()
+                    sLon = c.lon.toFloat()
+                }
+            }
+        }
+        if (sLat != null && sLon != null) {
+            val la = sLat * SG_DEG2RAD
+            val lo = sLon * SG_DEG2RAD
             ax = cos(la) * cos(lo)
             ay = cos(la) * sin(lo)
             az = sin(la)
             hasSt = true
-            midLat = stLat
-            midLon = stLon
+            midLat = sLat
+            midLon = sLon
             hasMid = true
         }
         if (uLat != null && uLon != null) {
@@ -396,10 +460,11 @@ class RadioSignalLayer {
         bufK += ((if (buffering) 1f else 0f) - bufK) * kf
         bassSm += (bass.coerceIn(0f, 1f) - bassSm) * (1f - exp(-dt / 0.18f))
 
-        phase += dt * (0.30f + 0.25f * bassSm) * playK
+        flowK = maxOf(playK, 0.35f * (1f - bufK))
+        phase += dt * (0.30f + 0.25f * bassSm) * flowK
         if (phase >= SG_SPACING) {
             phase -= SG_SPACING
-            if (playK > 0.3f) arrive = 1f
+            if (flowK > 0.3f) arrive = 1f
         }
         if (arrive > 0f) arrive = maxOf(0f, arrive - dt / 0.9f)
 
@@ -553,14 +618,14 @@ class RadioSignalLayer {
         }
 
         // эфир: три неоновых импульса от станции к пользователю
-        if (playK > 0.02f) {
+        if (flowK > 0.02f) {
             val tint = sgMix(SgCyan, SgPink, 0.55f * bassSm)
             val tail = SG_SEG * 0.14f
             for (j in 0..2) {
                 val s = phase + j * SG_SPACING
                 val head = s * SG_SEG
                 val fadeIn = minOf(1f, s * 8f)
-                val pa = playK * alpha * fadeIn
+                val pa = flowK * alpha * fadeIn
                 appendRange(maxOf(0f, head - tail), head, false)
                 ds.drawPath(path = path, color = tint, alpha = 0.32f * pa, style = packetGlowStroke, blendMode = BlendMode.Plus)
                 appendRange(maxOf(0f, head - tail * 0.55f), head, false)
@@ -601,8 +666,8 @@ class RadioSignalLayer {
         val col = if (transmitter) SgCyan else SgPink
 
         // основание
-        ds.drawCircle(color = col, radius = 15f * u * hs, center = base, alpha = 0.10f * fade)
-        ds.drawCircle(color = col, radius = 3.4f * u, center = base, alpha = 0.65f * fade)
+        ds.drawCircle(color = col, radius = 20f * u * hs, center = base, alpha = 0.16f * fade)
+        ds.drawCircle(color = col, radius = 4.6f * u, center = base, alpha = 0.85f * fade)
         // ствол
         ds.drawLine(color = col, start = base, end = tip, strokeWidth = stemGlowStroke.width, alpha = 0.22f * fade, cap = StrokeCap.Round)
         ds.drawLine(color = SgWhite, start = base, end = tip, strokeWidth = stemCoreStroke.width, alpha = 0.92f * fade, cap = StrokeCap.Round)
@@ -631,8 +696,8 @@ class RadioSignalLayer {
             }
         }
         // верхушка
-        ds.drawCircle(color = col, radius = 11f * u * hs, center = tip, alpha = 0.18f * fade, blendMode = BlendMode.Plus)
-        ds.drawCircle(color = SgWhite, radius = 2.4f * u, center = tip, alpha = fade)
+        ds.drawCircle(color = col, radius = 15f * u * hs, center = tip, alpha = 0.26f * fade, blendMode = BlendMode.Plus)
+        ds.drawCircle(color = SgWhite, radius = 3.2f * u, center = tip, alpha = fade)
 
         // флаг страны у основания вышки
         val code = if (transmitter) stCode else userCode
@@ -664,6 +729,7 @@ class RadioSignalLayer {
         labelXs[idx] = tx
         labelYs[idx] = ty - 6f * u
         labelAs[idx] = fade
+        drawLabel(ds, idx, tx, ty, u, col, fade)
     }
 
     private fun bar(ds: DrawScope, mx: Float, my: Float, qx: Float, qy: Float, half: Float, col: Color, fade: Float) {
@@ -692,37 +758,6 @@ fun RadioSignalLabel(
     tick: MutableLongState,
     accent: Color
 ) {
-    Box(
-        Modifier
-            .graphicsLayer {
-                @Suppress("UNUSED_VARIABLE")
-                val t = tick.longValue
-                alpha = layer.labelAlpha(index)
-                translationX = layer.labelX(index) - size.width * 0.5f
-                translationY = layer.labelY(index) - size.height - 4f * density
-            }
-            .clip(RoundedCornerShape(12.dp))
-            .background(RadioGlass)
-            .border(1.dp, RadioGlassEdge, RoundedCornerShape(12.dp))
-            .padding(horizontal = 9.dp, vertical = 4.dp)
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = caption,
-                color = accent,
-                fontSize = 8.sp,
-                letterSpacing = 1.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
-            )
-            Text(
-                text = text,
-                color = RadioInk,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
+    // Подпись рисуется самим слоем на холсте (см. RadioSignalLayer.drawLabel): так она всегда там, где вышка.
+    SideEffect { layer.setLabelText(index, caption, text) }
 }
