@@ -132,6 +132,7 @@ import kotlin.coroutines.resume
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -151,7 +152,7 @@ private fun neonGlow(c: Color) = Shadow(color = c.copy(alpha = 0.75f), offset = 
 
 private val MONTHS_SHORT = arrayOf("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
 private const val EARTH_KM = 6371.0088
-private const val ORTHO_OFF_LABEL = "Провести ортодромию"
+private const val ORTHO_OFF_LABEL = "провести ортодромию"
 private const val ORTHO_ON_LABEL = "отключить"
 
 /** Основной шрифт надписей — Manrope, без раздутого межбуквенного интервала. */
@@ -437,7 +438,9 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             orthoDraw.snapTo(0f)
         } else {
             orthoDraw.snapTo(0f)
-            orthoDraw.animateTo(1f, tween(600, easing = FastOutSlowInEasing))
+            // дуга начинает прочерчиваться, когда камера уже почти довернулась и оба города в кадре
+            delay(450)
+            orthoDraw.animateTo(1f, tween(800, easing = FastOutSlowInEasing))
         }
     }
     // Плавный переход тусклая ↔ яркая и плавное свечение рамки поиска (значения читаются в draw-фазе).
@@ -588,6 +591,48 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         suggestions.firstOrNull()?.let { choosePlace(it) }
     }
 
+    /**
+     * Камера вписывает «Мою точку» и цель в кадр: центр на середине большого круга, зум по угловому расстоянию
+     * (оба города с запасом по краям). Метка остаётся на цели, а не уезжает на середину.
+     */
+    fun frameOrthodrome() {
+        val tLat = targetLat ?: return
+        val tLon = targetLon ?: return
+        val la1 = Math.toRadians(myLat)
+        val lo1 = Math.toRadians(myLon)
+        val la2 = Math.toRadians(tLat)
+        val lo2 = Math.toRadians(tLon)
+        val ax = cos(la1) * cos(lo1)
+        val ay = cos(la1) * sin(lo1)
+        val az = sin(la1)
+        val bx = cos(la2) * cos(lo2)
+        val by = cos(la2) * sin(lo2)
+        val bz = sin(la2)
+        val mx = ax + bx
+        val my = ay + by
+        val mz = az + bz
+        val ml = sqrt(mx * mx + my * my + mz * mz)
+        val midLat: Double
+        val midLon: Double
+        if (ml < 1e-6) {
+            // города на противоположных сторонах Земли: середины нет, смотрим на цель
+            midLat = tLat
+            midLon = tLon
+        } else {
+            midLat = Math.toDegrees(asin((mz / ml).coerceIn(-1.0, 1.0)))
+            midLon = Math.toDegrees(atan2(my / ml, mx / ml))
+        }
+        val dot = (ax * bx + ay * by + az * bz).coerceIn(-1.0, 1.0)
+        val halfChord = sqrt(((1.0 - dot) / 2.0).coerceAtLeast(0.0)).toFloat() // sin(d/2)
+        val screenW = appContext.resources.displayMetrics.widthPixels.toFloat()
+        val zNow = earth.userZoom.coerceAtLeast(1f)
+        var r1 = earth.projectedRadius / zNow
+        if (r1 < 8f) r1 = screenW * 0.45f
+        val zoom = if (halfChord < 1e-3f) ZOOM_CITY else (0.36f * screenW / (r1 * halfChord)).coerceIn(1f, 6f)
+        earth.flyTo(midLat, midLon, zoom)
+        earth.setMarker(tLat, tLon)
+    }
+
     fun toggleOrthodrome() {
         if (orthodromeEnabled) {
             // Полное отключение: линия, подсветка и всё связанное состояние сбрасываются.
@@ -598,6 +643,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             orthodromeEnabled = true
             orthodromeHighlighted = false
             AudioEngine.planetArcWhisper()
+            frameOrthodrome()
         }
     }
 

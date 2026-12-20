@@ -268,6 +268,8 @@ class RadioSignalLayer {
     private var coreStroke = Stroke(1f)
     private var packetGlowStroke = Stroke(1f)
     private var packetCoreStroke = Stroke(1f)
+    private var ribbonStroke = Stroke(1f)
+    private var ribbonT = 0f
     private var stemGlowStroke = Stroke(1f)
     private var stemCoreStroke = Stroke(1f)
     private var ringStroke = Stroke(1f)
@@ -298,7 +300,8 @@ class RadioSignalLayer {
         uLat: Double?,
         uLon: Double?,
         stCode: String = "",
-        userCode: String = ""
+        userCode: String = "",
+        sameCountry: Boolean = false
     ) {
         this.stCode = stCode
         this.userCode = userCode
@@ -360,7 +363,7 @@ class RadioSignalLayer {
         }
         if (hasSt && hasUser) {
             val dd = (ax * bx + ay * by + az * bz).coerceIn(-1f, 1f)
-            near = acos(dd) * 6371.0 < SG_NEAR_KM
+            near = acos(dd) * 6371.0 < SG_NEAR_KM || sameCountry
             spreadDeg = if (near) 0f else acos(dd) * SG_RAD2DEG
         } else {
             spreadDeg = 0f
@@ -511,7 +514,9 @@ class RadioSignalLayer {
             driftOff -= 50f
         }
 
-        phase += dt * (0.30f + 0.25f * loudSm) * playK
+        phase += dt * (0.062f + 0.010f * loudSm) * playK
+        ribbonT += dt * 0.085f * playK
+        if (ribbonT >= 100f) ribbonT -= 100f
         if (phase >= SG_SPACING) {
             phase -= SG_SPACING
             if (playK > 0.3f) arrive = 1f
@@ -534,6 +539,7 @@ class RadioSignalLayer {
         coreStroke = Stroke(width = 1.7f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
         packetGlowStroke = Stroke(width = 8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
         packetCoreStroke = Stroke(width = 3f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        ribbonStroke = Stroke(width = 16f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
         stemGlowStroke = Stroke(width = 5f * u, cap = StrokeCap.Round)
         stemCoreStroke = Stroke(width = 1.8f * u, cap = StrokeCap.Round)
         ringStroke = Stroke(width = 1.6f * u)
@@ -681,27 +687,24 @@ class RadioSignalLayer {
             }
         }
 
-        // эфир: три неоновых импульса от станции к пользователю
+        // эфир: две длинные мягкие «ленты света» медленно тянутся от станции к пользователю (проход ~12 с, без точек и вспышек)
         if (playK > 0.02f) {
-            val tint = sgMix(tCol, SgPink, 0.55f * bassSm)
-            val tail = SG_SEG * 0.14f
-            for (j in 0..2) {
-                val s = phase + j * SG_SPACING
-                val head = s * SG_SEG
-                val fadeIn = minOf(1f, s * 8f)
-                val pa = playK * alpha * fadeIn
-                appendRange(maxOf(0f, head - tail), head, false)
-                ds.drawPath(path = path, color = tint, alpha = 0.32f * pa, style = packetGlowStroke, blendMode = BlendMode.Plus)
-                appendRange(maxOf(0f, head - tail * 0.55f), head, false)
-                ds.drawPath(path = path, color = SgWhite, alpha = 0.90f * pa, style = packetCoreStroke)
-                val i = head.toInt().coerceIn(0, SG_SEG - 1)
-                if (vis[i] && vis[i + 1]) {
-                    val f = head - i
-                    val hx = px[i] + (px[i + 1] - px[i]) * f
-                    val hy = py[i] + (py[i + 1] - py[i]) * f
-                    val hr = 1f + 0.5f * bassSm
-                    ds.drawCircle(color = tint, radius = 9f * u * hr, center = Offset(hx, hy), alpha = 0.28f * pa, blendMode = BlendMode.Plus)
-                    ds.drawCircle(color = SgWhite, radius = 2.6f * u, center = Offset(hx, hy), alpha = pa)
+            val tint = sgMix(tCol, SgPink, 0.35f * loudSm)
+            for (j in 0..1) {
+                var s = ribbonT + j * 0.5f
+                s -= floor(s)
+                val env = sin(SG_PI * s)
+                val pa = playK * alpha * env * env
+                if (pa > 0.01f) {
+                    val head = s * SG_SEG
+                    val len = SG_SEG * 0.50f
+                    // хвост из трёх вложенных слоёв: длинный бледный, средний и короткий яркий у головы
+                    appendRange(maxOf(0f, head - len), head, false)
+                    ds.drawPath(path = path, color = tint, alpha = 0.10f * pa, style = ribbonStroke, blendMode = BlendMode.Plus)
+                    appendRange(maxOf(0f, head - len * 0.62f), head, false)
+                    ds.drawPath(path = path, color = tint, alpha = 0.20f * pa, style = packetGlowStroke, blendMode = BlendMode.Plus)
+                    appendRange(maxOf(0f, head - len * 0.30f), head, false)
+                    ds.drawPath(path = path, color = SgWhite, alpha = 0.45f * pa, style = packetCoreStroke)
                 }
             }
         }

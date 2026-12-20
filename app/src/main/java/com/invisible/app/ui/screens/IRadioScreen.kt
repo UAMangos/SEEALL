@@ -157,6 +157,8 @@ fun IRadioScreen(
     // Кнопка «в такт музыке»: своя для радио, не зависит от настройки заставок; по умолчанию выключена.
     var beatOn by remember { mutableStateOf(uiPrefs.getBoolean("beat_on", false)) }
     var pulsePermission by remember { mutableStateOf(MusicPulse.hasPermission(context)) }
+    // Анализатор не поднялся на этом устройстве (включено и эфир идёт, а MusicPulse молчит): кнопка «в такт музыке» прячется.
+    var analyzerDead by remember { mutableStateOf(false) }
 
     // ---- списки станций ----
     var loaded by remember { mutableStateOf<List<RadioStation>>(emptyList()) }
@@ -392,7 +394,8 @@ fun IRadioScreen(
     LaunchedEffect(current, userSpot, focusOnUser) {
         val p = current.mapLatLon()
         val spot = userSpot
-        signal.setEndpoints(p?.first, p?.second, spot?.lat, spot?.lon, current.countryCode, spot?.code.orEmpty())
+        val sameCountry = current.countryCode.trim().length == 2 && current.countryCode.trim().equals(spot?.code, ignoreCase = true)
+        signal.setEndpoints(p?.first, p?.second, spot?.lat, spot?.lon, current.countryCode, spot?.code.orEmpty(), sameCountry)
         overlay.setSpread(signal.spreadDeg)
         signal.setUserFocus(focusOnUser)
         if (focusOnUser && spot != null) {
@@ -583,10 +586,23 @@ fun IRadioScreen(
     val frame = remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
         var prevNs = 0L
+        var deadT = 0f
         val onFrame: (Long) -> Unit = { ns ->
             val dt = if (prevNs == 0L) 0.016f else ((ns - prevNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
             prevNs = ns
             MusicPulse.tick()
+            // 5 секунд эфира с включённой кнопкой, а анализатор так и не ожил: выключаем и прячем кнопку
+            if (beatOn && pulsePermission && player.isPlaying && !MusicPulse.isLive) {
+                deadT += dt
+                if (deadT > 5f && !analyzerDead) {
+                    analyzerDead = true
+                    beatOn = false
+                    uiPrefs.edit().putBoolean("beat_on", false).apply()
+                    player.setPulseEnabled(false)
+                }
+            } else {
+                deadT = 0f
+            }
             // Реакция на музыку — только когда она включена в настройках, есть RECORD_AUDIO и анализатор реально живой.
             val livePulse = beatOn && pulsePermission && MusicPulse.isLive
             val bass = if (livePulse) MusicPulse.bass.floatValue else 0f
@@ -596,6 +612,7 @@ fun IRadioScreen(
             signal.setReactive(beatOn && pulsePermission)
             signal.setStationLabelHidden(mode == RadioMode.COUNTRY && countryNames.isNotEmpty())
             signal.update(dt, player.isPlaying, player.isBuffering, bass)
+            aurora.setCountry(mode == RadioMode.COUNTRY)
             aurora.update(dt, player.isPlaying, bass)
             // 10 секунд без касаний и смены станции: COUNTRY плавно возвращается в FOCUS на точку пользователя
             // (загрузку и ошибку не прерываем); последняя станция продолжает эфир.
@@ -679,8 +696,11 @@ fun IRadioScreen(
     val nearUser = remember(current, userSpot) {
         val p = current.mapLatLon()
         val sp = userSpot
+        val cc = current.countryCode.trim()
+        // станция из вашей страны (или ближе RADIO_NEAR_KM): одна вышка, подписи «Вы» нет
         p != null && sp != null &&
-            RadioBrowserApi.distanceKm(p.first.toDouble(), p.second.toDouble(), sp.lat, sp.lon) < RADIO_NEAR_KM
+            ((cc.length == 2 && cc.equals(sp.code, ignoreCase = true)) ||
+                RadioBrowserApi.distanceKm(p.first.toDouble(), p.second.toDouble(), sp.lat, sp.lon) < RADIO_NEAR_KM)
     }
     val stationLabel = remember(current, nearUser) {
         val base = current.name
@@ -800,6 +820,7 @@ fun IRadioScreen(
             if (rimR < w * 1.25f) {
                 aurora.drawRim(this, cx, cy, rimR, u, f)
                 aurora.drawFlames(this, cx, cy, rimR, u, f)
+                aurora.drawTongues(this, cx, cy, rimR, u, f)
             }
             aurora.drawSwirls(this, cx, cy, rimR, u, 1f - f, (cy - rimR - h * 0.13f).coerceAtLeast(0f))
             // радиус для попадания пальцем берём с учётом ручного зума
@@ -922,40 +943,42 @@ fun IRadioScreen(
                         )
                     }
 
-                    // Кнопка «в такт музыке»: своя для радио, по умолчанию выключена. Микрофон просим один раз, при включении.
-                    Box(
-                        Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .heightIn(min = 40.dp)
-                            .padding(bottom = 6.dp)
-                            .shadow(6.dp, RoundedCornerShape(20.dp), ambientColor = RadioCyan, spotColor = RadioCyan)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(RadioVolumeBrush)
-                            .border(1.dp, if (beatOn) SolidColor(RadioCyan.copy(alpha = 0.75f)) else RadioRimBrush, RoundedCornerShape(20.dp))
-                            .semantics {
-                                contentDescription = if (beatOn) "В такт музыке: включено. Выключить" else "В такт музыке: выключено. Включить"
-                            }
-                            .clickable(role = Role.Switch) {
-                                val on = !beatOn
-                                beatOn = on
-                                uiPrefs.edit().putBoolean("beat_on", on).apply()
-                                if (on && !pulsePermission) {
-                                    pulseLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                } else {
-                                    player.setPulseEnabled(on && pulsePermission)
-                                    player.refreshPulse()
+                    if (!analyzerDead) {
+                        // Кнопка «в такт музыке»: своя для радио, по умолчанию выключена. Микрофон просим один раз, при включении.
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .heightIn(min = 40.dp)
+                                .padding(bottom = 6.dp)
+                                .shadow(6.dp, RoundedCornerShape(20.dp), ambientColor = RadioCyan, spotColor = RadioCyan)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(RadioVolumeBrush)
+                                .border(1.dp, if (beatOn) SolidColor(RadioCyan.copy(alpha = 0.75f)) else RadioRimBrush, RoundedCornerShape(20.dp))
+                                .semantics {
+                                    contentDescription = if (beatOn) "В такт музыке: включено. Выключить" else "В такт музыке: выключено. Включить"
                                 }
-                            }
-                            .padding(horizontal = 16.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "🎵 в такт музыке · " + if (beatOn) "вкл" else "выкл",
-                            color = if (beatOn) RadioInk else RadioDim,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1
-                        )
+                                .clickable(role = Role.Switch) {
+                                    val on = !beatOn
+                                    beatOn = on
+                                    uiPrefs.edit().putBoolean("beat_on", on).apply()
+                                    if (on && !pulsePermission) {
+                                        pulseLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    } else {
+                                        player.setPulseEnabled(on && pulsePermission)
+                                        player.refreshPulse()
+                                    }
+                                }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "🎵 в такт музыке · " + if (beatOn) "вкл" else "выкл",
+                                color = if (beatOn) RadioInk else RadioDim,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
                     }
 
                     val favEmpty = listMode == RadioListMode.FAV && favorites.isEmpty()
