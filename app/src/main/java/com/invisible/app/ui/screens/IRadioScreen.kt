@@ -234,17 +234,28 @@ fun IRadioScreen(
     LaunchedEffect(catalogAttempt) {
         catalogLoading = true
         catalogError = false
-        val cc = deviceCountry(context)
+        // страна: GPS-точка (если разрешение уже выдано), иначе сеть/часовой пояс/SIM/регион (см. deviceCountry)
+        val cc = withContext(Dispatchers.IO) {
+            resolveRadioUserSpot(context)?.code?.takeIf { it.length == 2 }
+        } ?: deviceCountry(context)
         val (localRes, topRes) = coroutineScope {
             val localJob = async {
-                if (cc.isNotBlank()) RadioBrowserApi.searchStationsResult(countryCode = cc, limit = 40)
-                else RadioStationsResult(emptyList())
+                if (cc.isBlank()) RadioStationsResult(emptyList())
+                else {
+                    var r = RadioBrowserApi.searchStationsResult(countryCode = cc, limit = 40)
+                    if (r.stations.isEmpty()) {
+                        delay(1200)
+                        r = RadioBrowserApi.searchStationsResult(countryCode = cc, limit = 40)
+                    }
+                    r
+                }
             }
             val topJob = async { RadioBrowserApi.searchStationsResult(limit = 30) }
             localJob.await() to topJob.await()
         }
         loaded = mergeStations(loaded, mergeStations(localRes.stations, topRes.stations))
         if (!touched && localRes.stations.isNotEmpty()) current = localRes.stations[0]
+        android.util.Log.i("IRadio", "catalog country=$cc local=${localRes.stations.size} top=${topRes.stations.size}")
         catalogError = localRes.failed || topRes.failed
         catalogLoading = false
     }

@@ -26,18 +26,32 @@ data class NearestCountry(val code: String, val name: String, val lat: Double, v
 data class RadioStationsResult(val stations: List<RadioStation>, val failed: Boolean = false)
 
 /**
- * Страна устройства: сеть или SIM (без разрешений), запасной вариант — регион системы.
+ * Страна устройства без разрешений. Порядок: сеть оператора (страна, где телефон реально находится)
+ * -> часовой пояс -> SIM -> регион системы. SIM и регион системы стоят в конце: у человека с чужой SIM или
+ * с английским/немецким регионом они дают неверную страну (раньше из-за этого почти всегда выходила Германия).
  * Используется и стартовым каталогом, и точкой «Вы» на глобусе, чтобы они не расходились.
  */
 fun deviceCountry(context: Context): String {
+    var sim = ""
     try {
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-        val net = tm?.networkCountryIso.orEmpty()
-        val c = if (net.length == 2) net else tm?.simCountryIso.orEmpty()
-        if (c.length == 2) return c.uppercase(Locale.ROOT)
+        val net = tm?.networkCountryIso.orEmpty().trim()
+        if (net.length == 2) return net.uppercase(Locale.ROOT)
+        sim = tm?.simCountryIso.orEmpty().trim()
     } catch (_: Exception) {
     }
+    val tz = timezoneCountry()
+    if (tz.isNotEmpty()) return tz
+    if (sim.length == 2) return sim.uppercase(Locale.ROOT)
     return Locale.getDefault().country.uppercase(Locale.ROOT)
+}
+
+/** Страна по часовому поясу системы (Europe/Kyiv -> UA); пусто, если пояс не привязан к стране. */
+private fun timezoneCountry(): String = try {
+    val r = android.icu.util.TimeZone.getRegion(java.util.TimeZone.getDefault().id).uppercase(Locale.ROOT)
+    if (r.length == 2 && r[0].isLetter() && r[1].isLetter() && r != "ZZ") r else ""
+} catch (_: Exception) {
+    ""
 }
 
 /**
@@ -154,8 +168,25 @@ object RadioBrowserApi {
         val path = "/json/stations/search?hidebroken=true&order=votes&reverse=true" +
             "&limit=$limit&offset=$offset" + params.toString()
         val raw = get(path) ?: return@withContext RadioStationsResult(emptyList(), failed = true)
+        var list = RadioStation.fromJsonArray(raw)
+        val cc = countryCode?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        if (cc.isNotEmpty()) {
+            // Страж: если сервер проигнорировал фильтр и отдал мировой топ (там много немецких станций),
+            // оставляем только станции нужной страны.
+            list = list.filter { it.countryCode.equals(cc, ignoreCase = true) }
+            if (list.isEmpty() && query.isNullOrBlank()) {
+                // Запасной путь: отдельный эндпоинт «страна по точному коду».
+                val alt = get(
+                    "/json/stations/bycountrycodeexact/" + encode(cc) +
+                        "?hidebroken=true&order=votes&reverse=true&limit=$limit&offset=$offset"
+                )
+                if (alt != null) {
+                    list = RadioStation.fromJsonArray(alt).filter { it.countryCode.equals(cc, ignoreCase = true) }
+                }
+            }
+        }
         RadioStationsResult(
-            stations = RadioStation.fromJsonArray(raw).sortedBy { if (it.isHttps) 0 else 1 },
+            stations = list.sortedBy { if (it.isHttps) 0 else 1 },
             failed = false
         )
     }
