@@ -178,7 +178,7 @@ class GeocodingRepository(context: Context) {
             var bytes = json.toByteArray(Charsets.UTF_8).size
             if (bytes > MAX_BYTES && entries.size > 1) {
                 val avg = bytes / entries.size
-                val drop = ((bytes - MAX_BYTES) / avg + 1).coerceAtMost(entries.size - 1)
+                val drop = ((bytes - MAX_BYTES) / avg + 1).coerceAtMost((entries.size - 1).toLong()).toInt()
                 repeat(drop) { dropOldest() }
                 json = gson.toJson(CacheFile(CACHE_VERSION, entries.values.toList()))
             }
