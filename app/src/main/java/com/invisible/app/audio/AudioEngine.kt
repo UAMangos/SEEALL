@@ -181,6 +181,11 @@ object AudioEngine {
                 cached("gpslink", 0.55 * WIDGET_GAIN) { genGpsLink() }
                 cached("share", 0.60 * WIDGET_GAIN) { genShareChime() }
                 for (k in TILE_CHORDS.indices) cached("tile$k", 0.50) { genTile(k) }
+                cached("planet_select", 0.55 * WIDGET_GAIN) { genPlanetSelect() }
+                cached("planet_ortho_on", 0.50 * WIDGET_GAIN) { genPlanetOrthoOn() }
+                cached("planet_ortho_off", 0.44 * WIDGET_GAIN) { genPlanetOrthoOff() }
+                cached("planet_line", 0.46 * WIDGET_GAIN) { genPlanetLineTap() }
+                cached("planet_whoosh", 0.30 * WIDGET_GAIN) { genPlanetWhoosh() }
                 pcmWifi1()
                 pcmLan1()
                 pcmGps1()
@@ -245,6 +250,31 @@ object AudioEngine {
     fun tile(kind: Int) {
         val k = kind.coerceIn(0, TILE_CHORDS.size - 1)
         playLazy { cached("tile$k", 0.50) { genTile(k) } }
+    }
+
+    /** «Планета»: короткое тёплое подтверждение выбора города или страны. */
+    fun planetSelect() {
+        playLazy { cached("planet_select", 0.55 * WIDGET_GAIN) { genPlanetSelect() } }
+    }
+
+    /** «Планета»: включение ортодромии — лёгкий восходящий свип с кристальным отзвуком. */
+    fun planetOrthoOn() {
+        playLazy { cached("planet_ortho_on", 0.50 * WIDGET_GAIN) { genPlanetOrthoOn() } }
+    }
+
+    /** «Планета»: отключение ортодромии — мягкий нисходящий свип. */
+    fun planetOrthoOff() {
+        playLazy { cached("planet_ortho_off", 0.44 * WIDGET_GAIN) { genPlanetOrthoOff() } }
+    }
+
+    /** «Планета»: тап по линии ортодромии — тихий кристальный «тинг». */
+    fun planetLineTap() {
+        playLazy { cached("planet_line", 0.46 * WIDGET_GAIN) { genPlanetLineTap() } }
+    }
+
+    /** «Планета»: очень тихий воздушный whoosh перелёта к выбранной точке. */
+    fun planetWhoosh() {
+        playLazy(stereo = false) { cached("planet_whoosh", 0.30 * WIDGET_GAIN) { genPlanetWhoosh() } }
     }
 
     /**
@@ -1466,6 +1496,60 @@ object AudioEngine {
         }
         val r = reverb(buf, 0.40, 1.0, 0.78)
         softLowpass(r, 2400.0)
+        return r
+    }
+
+    /** Подтверждение выбора на «Планете»: две мягкие ноты E5 → B5, короткий тёплый хвост. */
+    private fun genPlanetSelect(): DoubleArray {
+        val buf = DoubleArray((0.95 * SR).toInt())
+        addVelvet(buf, 0.000, 659.25, 0.90, 0.30, 0.020, 0.14, 0.45, 0.55)
+        addVelvet(buf, 0.085, 987.77, 0.85, 0.26, 0.018, 0.14, 0.40, 0.55)
+        val r = reverb(buf, 0.34, 0.9, 0.76)
+        softLowpass(r, 3200.0, 2)
+        fadeEnd(r, 0.18)
+        return r
+    }
+
+    /** Включение ортодромии: восходящее глиссандо G4 → G5 и тихий кристальный отзвук. */
+    private fun genPlanetOrthoOn(): DoubleArray {
+        val buf = DoubleArray((1.15 * SR).toInt())
+        addGlide(buf, 0.00, 392.00, 783.99, 0.70, 0.20, 0.06, 0.45)
+        addVelvet(buf, 0.18, 1174.66, 0.85, 0.14, 0.030, 0.18, 0.35, 0.60)
+        val r = reverb(buf, 0.42, 1.0, 0.80)
+        softLowpass(r, 3400.0, 2)
+        fadeEnd(r, 0.20)
+        return r
+    }
+
+    /** Отключение ортодромии: короткое нисходящее глиссандо G5 → G4. */
+    private fun genPlanetOrthoOff(): DoubleArray {
+        val buf = DoubleArray((0.80 * SR).toInt())
+        addGlide(buf, 0.00, 783.99, 392.00, 0.50, 0.18, 0.04, 0.32)
+        val r = reverb(buf, 0.32, 0.9, 0.76)
+        softLowpass(r, 2600.0, 2)
+        fadeEnd(r, 0.15)
+        return r
+    }
+
+    /** Тап по линии: две короткие высокие «стеклянные» ноты D6 → G6. */
+    private fun genPlanetLineTap(): DoubleArray {
+        val buf = DoubleArray((0.85 * SR).toInt())
+        addVelvet(buf, 0.000, 1174.66, 0.80, 0.24, 0.008, 0.10, 0.30, 0.55)
+        addVelvet(buf, 0.045, 1567.98, 0.75, 0.18, 0.008, 0.10, 0.25, 0.55)
+        val r = reverb(buf, 0.42, 1.0, 0.80)
+        softLowpass(r, 4600.0, 2)
+        fadeEnd(r, 0.20)
+        return r
+    }
+
+    /** Перелёт: тихий воздушный свист вверх и мягкий низкий уход. */
+    private fun genPlanetWhoosh(): DoubleArray {
+        val buf = DoubleArray((0.80 * SR).toInt())
+        addAirSweep(buf, 0.0, 0.62, 420.0, 1600.0, 0.55, 4815162342L)
+        addGlide(buf, 0.0, 180.0, 110.0, 0.50, 0.07, 0.12, 0.30)
+        val r = reverb(buf, 0.25, 0.9, 0.70)
+        softLowpass(r, 1800.0, 2)
+        fadeEnd(r, 0.18)
         return r
     }
 

@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -24,12 +25,17 @@ import com.invisible.app.ui.components.GpsSatelliteOverlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.asin
+import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 private const val PI_F = 3.1415927f
@@ -373,6 +379,20 @@ class EarthGlobe {
     private var ringStroke = Stroke(1f)
     private var rimStroke = Stroke(1f)
 
+    // ---- ортодромия: один Path на все кадры (Zero-GC) + Double-векторы кадра ----
+    private var lastCx = 0f
+    private var lastCy = 0f
+    private var lastW = 0f
+    private var lastH = 0f
+    private val orthodromePath = android.graphics.Path()
+    private val orthodromeCompPath = orthodromePath.asComposePath()
+    private var orthoStrokeU = 0f
+    private var orthoGlowStroke = Stroke(1f)
+    private var orthoCoreStroke = Stroke(1f)
+    private val orthoA = DoubleArray(7)        // P1(0..2), T(3..5), omega(6)
+    private val orthoF = DoubleArray(9)        // C(0..2), R(3..5), D(6..8)
+    private val orthoIntervals = DoubleArray(4) // до двух видимых отрезков параметра
+
     /** Положение Солнца над Землёй: широта и долгота подсолнечной точки, градусы. */
     fun setSun(latDeg: Float, lonDeg: Float) {
         val la = latDeg * DEG2RAD
@@ -477,6 +497,10 @@ class EarthGlobe {
         val rz = rad * userZoom
         lastRad = rz
         baseRad = rad
+        lastCx = cx
+        lastCy = cy
+        lastW = ds.size.width
+        lastH = ds.size.height
         if (starAlpha > 0.01f || userZoom > 1.001f) {
             ds.clipRect(0f, 0f, ds.size.width, ds.size.height) { renderGlobe(ds, cx, cy, rz, alpha, u, starAlpha) }
         } else {
@@ -1310,6 +1334,115 @@ class EarthGlobe {
         return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
     }
 
+    private fun ensureOrthoStrokes(u: Float) {
+        if (orthoStrokeU == u) return
+        orthoStrokeU = u
+        orthoGlowStroke = Stroke(width = 6f * u, cap = StrokeCap.Round)
+        orthoCoreStroke = Stroke(width = 1.8f * u, cap = StrokeCap.Round)
+    }
+
+    /** Готовит векторы ортодромии и экранного базиса в Double. false — точки совпадают. */
+    private fun setupOrtho(
+        lat1Deg: Double, lon1Deg: Double, lat2Deg: Double, lon2Deg: Double
+    ): Boolean {
+        val la1 = Math.toRadians(lat1Deg)
+        val lo1 = Math.toRadians(lon1Deg)
+        val la2 = Math.toRadians(lat2Deg)
+        val lo2 = Math.toRadians(lon2Deg)
+        val x1 = cos(la1) * cos(lo1)
+        val y1 = cos(la1) * sin(lo1)
+        val z1 = sin(la1)
+        val x2 = cos(la2) * cos(lo2)
+        val y2 = cos(la2) * sin(lo2)
+        val z2 = sin(la2)
+        val dot = (x1 * x2 + y1 * y2 + z1 * z2).coerceIn(-1.0, 1.0)
+        val omega = acos(dot)
+        if (omega < 1e-4) return false
+        // Единичная касательная в P1 по направлению к P2; для антиподов — любой перпендикуляр.
+        var tx = x2 - x1 * dot
+        var ty = y2 - y1 * dot
+        var tz = z2 - z1 * dot
+        var tl = sqrt(tx * tx + ty * ty + tz * tz)
+        if (tl < 1e-9) {
+            if (abs(x1) < 0.9) {
+                tx = -y1; ty = x1; tz = 0.0
+            } else {
+                tx = 0.0; ty = -z1; tz = y1
+            }
+            tl = sqrt(tx * tx + ty * ty + tz * tz)
+        }
+        tx /= tl; ty /= tl; tz /= tl
+        orthoA[0] = x1; orthoA[1] = y1; orthoA[2] = z1
+        orthoA[3] = tx; orthoA[4] = ty; orthoA[5] = tz
+        orthoA[6] = omega
+
+        val la = centerLat * D2R_D
+        val lo = centerLon * D2R_D
+        val sLa = sin(la); val cLa = cos(la)
+        val sLo = sin(lo); val cLo = cos(lo)
+        val cX = cLa * cLo; val cY = cLa * sLo; val cZ = sLa
+        val nX = -sLa * cLo; val nY = -sLa * sLo; val nZ = cLa
+        val eX = -sLo; val eY = cLo; val eZ = 0.0
+        val rho = -lastHeading.toDouble() * D2R_D
+        val sr = sin(rho); val cr = cos(rho)
+        orthoF[0] = cX; orthoF[1] = cY; orthoF[2] = cZ
+        orthoF[3] = nX * sr + eX * cr; orthoF[4] = nY * sr + eY * cr; orthoF[5] = nZ * sr + eZ * cr
+        orthoF[6] = -nX * cr + eX * sr; orthoF[7] = -nY * cr + eY * sr; orthoF[8] = -nZ * cr + eZ * sr
+        return true
+    }
+
+    /** Видимая в кадре часть дуги: отрезки параметра u∈[0, ω], заполняет [orthoIntervals]. */
+    private fun orthoVisibleIntervals(rr: Double, cx: Float, cy: Float, w: Float, h: Float, u: Float): Int {
+        val x1 = orthoA[0]; val y1 = orthoA[1]; val z1 = orthoA[2]
+        val tx = orthoA[3]; val ty = orthoA[4]; val tz = orthoA[5]
+        val omega = orthoA[6]
+        // Нормаль плоскости большого круга = P1 × T
+        var gx = y1 * tz - z1 * ty
+        var gy = z1 * tx - x1 * tz
+        var gz = x1 * ty - y1 * tx
+        val gl = sqrt(gx * gx + gy * gy + gz * gz)
+        if (gl < 1e-12) return 0
+        gx /= gl; gy /= gl; gz /= gl
+        val cX = orthoF[0]; val cY = orthoF[1]; val cZ = orthoF[2]
+        val nc = gx * cX + gy * cY + gz * cZ
+        val cosDelta = sqrt((1.0 - nc * nc).coerceAtLeast(0.0))
+        if (cosDelta < 1e-9) return 0
+        // Круговой радиус кадра вокруг реального центра глобуса (он может быть не в центре экрана) -> угловой радиус видимой области
+        val maxDx = maxOf(cx.toDouble(), (w - cx).toDouble()).coerceAtLeast(0.0)
+        val maxDy = maxOf(cy.toDouble(), (h - cy).toDouble()).coerceAtLeast(0.0)
+        val rPx = hypot(maxDx, maxDy) + 24.0 * u + 8.0
+        val sinR = (rPx / rr).coerceIn(0.0, 1.0)
+        val rAng = asin(sinR)
+        val cosR = cos(rAng)
+        if (cosDelta < cosR) return 0
+        val sMax = acos((cosR / cosDelta).coerceIn(-1.0, 1.0))
+        // Ближайшая к центру вида точка большого круга
+        val pcx = (cX - gx * nc) / cosDelta
+        val pcy = (cY - gy * nc) / cosDelta
+        val pcz = (cZ - gz * nc) / cosDelta
+        val u0 = atan2(pcx * tx + pcy * ty + pcz * tz, pcx * x1 + pcy * y1 + pcz * z1)
+        var count = 0
+        val twoPi = 2.0 * Math.PI
+        for (k in -1..1) {
+            val mid = u0 + k * twoPi
+            val a = maxOf(0.0, mid - sMax)
+            val b = minOf(omega, mid + sMax)
+            if (b - a > 1e-6 && count < 2) {
+                orthoIntervals[count * 2] = a
+                orthoIntervals[count * 2 + 1] = b
+                count++
+            }
+        }
+        return count
+    }
+
+    /**
+     * Ортодромия между двумя точками в Double-точности: проекция совпадает с тайлами/пином/маркером
+     * на любом зуме, поэтому линия привязана к точкам и не уезжает при увеличении.
+     * Рисуется только видимая в кадре дуга (без гигантских координат).
+     * [progress] 0..1 — анимация прокладывания дуги; [highlight] 0..1 — плавный переход тусклая ↔ яркая.
+     * Всё в кадре без аллокаций (один Path, переиспользуемые кисти и массивы).
+     */
     fun drawOrthodrome(
         ds: DrawScope,
         cx: Float,
@@ -1319,84 +1452,227 @@ class EarthGlobe {
         lon1Deg: Double,
         lat2Deg: Double,
         lon2Deg: Double,
-        u: Float
+        u: Float,
+        progress: Float = 1f,
+        highlight: Float = 0f
     ) {
-        val rz = if (lastRad > 3f) lastRad else rad * userZoom
-        if (rz < 3f) return
-        val la1 = Math.toRadians(lat1Deg)
-        val lo1 = Math.toRadians(lon1Deg)
-        val la2 = Math.toRadians(lat2Deg)
-        val lo2 = Math.toRadians(lon2Deg)
-
-        val x1 = cos(la1) * cos(lo1)
-        val y1 = cos(la1) * sin(lo1)
-        val z1 = sin(la1)
-
-        val x2 = cos(la2) * cos(lo2)
-        val y2 = cos(la2) * sin(lo2)
-        val z2 = sin(la2)
-
-        val dot = (x1 * x2 + y1 * y2 + z1 * z2).coerceIn(-1.0, 1.0)
-        val omega = kotlin.math.acos(dot)
-        if (omega < 1e-4) return
-        val sinOmega = sin(omega)
-
-        val bx0 = basis[0].toDouble(); val bx1 = basis[1].toDouble(); val bx2 = basis[2].toDouble()
-        val by0 = basis[3].toDouble(); val by1 = basis[4].toDouble(); val by2 = basis[5].toDouble()
-        val bz0 = basis[6].toDouble(); val bz1 = basis[7].toDouble(); val bz2 = basis[8].toDouble()
-
-        val path = android.graphics.Path()
-        var penDown = false
-        val steps = 80
-        var p1x = Float.NaN; var p1y = Float.NaN
-        var p2x = Float.NaN; var p2y = Float.NaN
-
-        for (i in 0..steps) {
-            val t = i.toDouble() / steps
-            val k1 = sin((1.0 - t) * omega) / sinOmega
-            val k2 = sin(t * omega) / sinOmega
-            val px = k1 * x1 + k2 * x2
-            val py = k1 * y1 + k2 * y2
-            val pz = k1 * z1 + k2 * z2
-
-            val vx = px * bx0 + py * bx1 + pz * bx2
-            val vy = px * by0 + py * by1 + pz * by2
-            val vz = px * bz0 + py * bz1 + pz * bz2
-
-            val sx = (cx + vx * rz).toFloat()
-            val sy = (cy - vy * rz).toFloat()
-
-            if (i == 0 && vz > -0.02) { p1x = sx; p1y = sy }
-            if (i == steps && vz > -0.02) { p2x = sx; p2y = sy }
-
-            if (vz >= -0.01) {
-                if (!penDown) {
-                    path.moveTo(sx, sy)
-                    penDown = true
-                } else {
-                    path.lineTo(sx, sy)
+        val rr = (if (lastRad > 3f) lastRad else rad * userZoom).toDouble()
+        if (rr < 3.0) return
+        if (!setupOrtho(lat1Deg, lon1Deg, lat2Deg, lon2Deg)) return
+        val pr = progress.coerceIn(0f, 1f)
+        val hi = highlight.coerceIn(0f, 1f)
+        val w = ds.size.width
+        val h = ds.size.height
+        val count = orthoVisibleIntervals(rr, cx, cy, w, h, u)
+        val omega = orthoA[6]
+        val uMax = omega * pr
+        // Дыхание тусклой линии: мягкая пульсация свечения, приглашающая коснуться.
+        val pulse = 0.5f - 0.5f * cos(time * 3.92699f)
+        val path = orthodromePath
+        path.reset()
+        if (count > 0 && pr > 0f) {
+            val x1 = orthoA[0]; val y1 = orthoA[1]; val z1 = orthoA[2]
+            val tx = orthoA[3]; val ty = orthoA[4]; val tz = orthoA[5]
+            val rX = orthoF[3]; val rY = orthoF[4]; val rZ = orthoF[5]
+            val dX = orthoF[6]; val dY = orthoF[7]; val dZ = orthoF[8]
+            val stepPx = 5.0 * u
+            val maxPts = 768
+            for (k in 0 until count) {
+                val a = orthoIntervals[k * 2]
+                val b = minOf(orthoIntervals[k * 2 + 1], uMax)
+                if (b - a <= 1e-7) continue
+                val n = ceil((b - a) * rr / stepPx).toInt().coerceIn(2, maxPts)
+                for (i in 0..n) {
+                    val uu = a + (b - a) * i / n
+                    val cu = cos(uu); val su = sin(uu)
+                    val px = cu * x1 + su * tx
+                    val py = cu * y1 + su * ty
+                    val pz = cu * z1 + su * tz
+                    val sx = (cx + (px * rX + py * rY + pz * rZ) * rr).toFloat()
+                    val sy = (cy + (px * dX + py * dY + pz * dZ) * rr).toFloat()
+                    if (i == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
                 }
-            } else {
-                penDown = false
             }
         }
-
-        val cPath = path.asComposePath()
-        ds.drawPath(
-            path = cPath,
-            color = Color(0xFF00F5D4).copy(alpha = 0.28f),
-            style = Stroke(width = 5.5f * u, cap = StrokeCap.Round)
-        )
-        ds.drawPath(
-            path = cPath,
-            color = Color(0xFF38F9D7),
-            style = Stroke(width = 1.7f * u, cap = StrokeCap.Round)
-        )
-        if (!p1x.isNaN()) {
-            ds.drawCircle(color = Color(0xFF38F9D7), radius = 4.2f * u, center = Offset(p1x, p1y))
+        if (!path.isEmpty) {
+            ensureOrthoStrokes(u)
+            val dimGlow = 0.085f + 0.055f * pulse
+            val dimCore = 0.36f + 0.09f * pulse
+            val glowA = dimGlow + (0.34f - dimGlow) * hi
+            val coreA = dimCore + (1f - dimCore) * hi
+            val coreCol = lerp(Color(0xFF25D9C0), Color(0xFF7CFFEA), hi)
+            ds.drawPath(orthodromeCompPath, Color(0xFF00F5D4).copy(alpha = glowA), style = orthoGlowStroke)
+            ds.drawPath(orthodromeCompPath, coreCol.copy(alpha = coreA), style = orthoCoreStroke)
         }
-        if (!p2x.isNaN()) {
-            ds.drawCircle(color = Color(0xFFFF6B4A), radius = 4.8f * u, center = Offset(p2x, p2y))
+        // Бегущие световые импульсы вдоль линии — только в подсвеченном состоянии и после прокладывания.
+        if (hi > 0.02f && pr >= 0.999f && count > 0) {
+            val x1 = orthoA[0]; val y1 = orthoA[1]; val z1 = orthoA[2]
+            val tx = orthoA[3]; val ty = orthoA[4]; val tz = orthoA[5]
+            val rX = orthoF[3]; val rY = orthoF[4]; val rZ = orthoF[5]
+            val dX = orthoF[6]; val dY = orthoF[7]; val dZ = orthoF[8]
+            val base = (time * 0.36f) % 1f
+            for (ci in 0..2) {
+                val p = (base + ci / 3f) % 1f
+                val uu = p * omega
+                var inside = false
+                for (k in 0 until count) {
+                    if (uu >= orthoIntervals[k * 2] && uu <= orthoIntervals[k * 2 + 1]) {
+                        inside = true
+                        break
+                    }
+                }
+                if (!inside) continue
+                val cu = cos(uu); val su = sin(uu)
+                val px = cu * x1 + su * tx
+                val py = cu * y1 + su * ty
+                val pz = cu * z1 + su * tz
+                val nz = px * orthoF[0] + py * orthoF[1] + pz * orthoF[2]
+                if (nz <= 0.0) continue
+                val sx = (cx + (px * rX + py * rY + pz * rZ) * rr).toFloat()
+                val sy = (cy + (px * dX + py * dY + pz * dZ) * rr).toFloat()
+                if (!sx.isFinite() || !sy.isFinite()) continue
+                if (sx < -12f * u || sx > w + 12f * u || sy < -12f * u || sy > h + 12f * u) continue
+                val fadeEnds = minOf(1f, minOf(p * 6f, (1f - p) * 6f))
+                val a = hi * fadeEnds
+                ds.drawCircle(color = Color(0xFF7CFFEA).copy(alpha = 0.20f * a), radius = 7.5f * u, center = Offset(sx, sy))
+                ds.drawCircle(color = Color(0xFFEFFFFB).copy(alpha = 0.92f * a), radius = 2.6f * u, center = Offset(sx, sy))
+            }
         }
+        // Концевые точки в палитре пина (старт) и маркера (цель); цель проявляется в конце прокладывания.
+        if (pr > 0f) {
+            val dotA = (if (hi > 0.5f) 0.95f else 0.45f)
+            val startA = dotA * minOf(1f, pr * 8f)
+            drawOrthoDot(ds, cx, cy, rr, w, h, u, orthoA[0], orthoA[1], orthoA[2], PinColor.copy(alpha = startA), 4.2f)
+            val endFade = ((pr - 0.86f) / 0.14f).coerceIn(0f, 1f)
+            if (endFade > 0f) {
+                val co = cos(omega); val so = sin(omega)
+                val x2 = co * orthoA[0] + so * orthoA[3]
+                val y2 = co * orthoA[1] + so * orthoA[4]
+                val z2 = co * orthoA[2] + so * orthoA[5]
+                drawOrthoDot(ds, cx, cy, rr, w, h, u, x2, y2, z2, MarkerColor.copy(alpha = dotA * endFade), 4.8f)
+            }
+        }
+        // Если цель за пределами кадра — мягкий шеврон у края экрана, указывающий направление на неё.
+        if (pr > 0.05f) drawOrthoEdgeChevron(ds, cx, cy, rr, w, h, u, pr, pulse)
     }
+
+    /** Шеврон у края кадра по направлению к цели, когда сама цель не видна на экране. */
+    private fun drawOrthoEdgeChevron(
+        ds: DrawScope, cx: Float, cy: Float, rr: Double, w: Float, h: Float, u: Float,
+        progress: Float, pulse: Float
+    ) {
+        val omega = orthoA[6]
+        val co = cos(omega); val so = sin(omega)
+        val x2 = co * orthoA[0] + so * orthoA[3]
+        val y2 = co * orthoA[1] + so * orthoA[4]
+        val z2 = co * orthoA[2] + so * orthoA[5]
+        val rX = orthoF[3]; val rY = orthoF[4]; val rZ = orthoF[5]
+        val dX = orthoF[6]; val dY = orthoF[7]; val dZ = orthoF[8]
+        val nz2 = x2 * orthoF[0] + y2 * orthoF[1] + z2 * orthoF[2]
+        val s2x = cx + (x2 * rX + y2 * rY + z2 * rZ) * rr
+        val s2y = cy + (x2 * dX + y2 * dY + z2 * dZ) * rr
+        val margin = 34.0 * u
+        val targetOnScreen = nz2 > 0.0 && s2x.isFinite() && s2y.isFinite() &&
+            s2x >= margin && s2x <= w - margin && s2y >= margin && s2y <= h - margin
+        if (targetOnScreen) return
+        val vcx = w * 0.5f
+        val vcy = h * 0.5f
+        var dx = s2x - vcx
+        var dy = s2y - vcy
+        if (nz2 <= 0.0 || !dx.isFinite() || !dy.isFinite() || abs(dx) + abs(dy) < 1e-6) {
+            // Цель за горизонтом/в центре — берём направление начальной касательной дуги.
+            val tx = orthoA[3]; val ty = orthoA[4]; val tz = orthoA[5]
+            dx = tx * rX + ty * rY + tz * rZ
+            dy = tx * dX + ty * dY + tz * dZ
+        }
+        val len = hypot(dx, dy)
+        if (!len.isFinite() || len < 1e-9) return
+        val ux = (dx / len).toFloat()
+        val uy = (dy / len).toFloat()
+        val hw = (w * 0.5f - margin.toFloat()).coerceAtLeast(1f)
+        val hh = (h * 0.5f - margin.toFloat()).coerceAtLeast(1f)
+        val tX = if (abs(ux) > 1e-5f) hw / abs(ux) else Float.MAX_VALUE
+        val tY = if (abs(uy) > 1e-5f) hh / abs(uy) else Float.MAX_VALUE
+        val t = minOf(tX, tY)
+        if (!t.isFinite()) return
+        val ex = vcx + ux * t
+        val ey = vcy + uy * t
+        val tipX = ex + ux * 7f * u
+        val tipY = ey + uy * 7f * u
+        val backX = ex - ux * 5f * u
+        val backY = ey - uy * 5f * u
+        val side = 7f * u
+        val perpX = -uy
+        val perpY = ux
+        val alpha = progress.coerceIn(0f, 1f) * (0.55f + 0.30f * pulse)
+        val col = MarkerColor.copy(alpha = alpha)
+        val sw = 2.6f * u
+        ds.drawLine(col, Offset(backX + perpX * side, backY + perpY * side), Offset(tipX, tipY), strokeWidth = sw, cap = StrokeCap.Round)
+        ds.drawLine(col, Offset(backX - perpX * side, backY - perpY * side), Offset(tipX, tipY), strokeWidth = sw, cap = StrokeCap.Round)
+    }
+
+    /** Точка дуги на экране в Double; рисует кружок, только если она попала в кадр. */
+    private fun drawOrthoDot(
+        ds: DrawScope, cx: Float, cy: Float, rr: Double, w: Float, h: Float, u: Float,
+        px: Double, py: Double, pz: Double, color: Color, radiusDp: Float
+    ) {
+        val nz = px * orthoF[0] + py * orthoF[1] + pz * orthoF[2]
+        if (nz < -0.002) return
+        val sx = (cx + (px * orthoF[3] + py * orthoF[4] + pz * orthoF[5]) * rr).toFloat()
+        val sy = (cy + (px * orthoF[6] + py * orthoF[7] + pz * orthoF[8]) * rr).toFloat()
+        if (!sx.isFinite() || !sy.isFinite()) return
+        if (sx < -8f * u || sx > w + 8f * u || sy < -8f * u || sy > h + 8f * u) return
+        ds.drawCircle(color = color, radius = radiusDp * u, center = Offset(sx, sy))
+    }
+
+    /**
+     * Попадание тапа в линию ортодромии (в пределах [thresholdPx]).
+     * Та же Double-проекция и видимая дуга, что и у [drawOrthodrome].
+     */
+    fun hitOrthodrome(
+        touchX: Float, touchY: Float, thresholdPx: Float,
+        lat1Deg: Double, lon1Deg: Double, lat2Deg: Double, lon2Deg: Double
+    ): Boolean {
+        val rr = lastRad.toDouble()
+        if (rr < 3.0) return false
+        if (lastW <= 0f || lastH <= 0f) return false
+        if (!setupOrtho(lat1Deg, lon1Deg, lat2Deg, lon2Deg)) return false
+        val count = orthoVisibleIntervals(rr, lastCx, lastCy, lastW, lastH, 1f)
+        if (count <= 0) return false
+        val x1 = orthoA[0]; val y1 = orthoA[1]; val z1 = orthoA[2]
+        val tx = orthoA[3]; val ty = orthoA[4]; val tz = orthoA[5]
+        val rX = orthoF[3]; val rY = orthoF[4]; val rZ = orthoF[5]
+        val dX = orthoF[6]; val dY = orthoF[7]; val dZ = orthoF[8]
+        val txp = touchX.toDouble(); val typ = touchY.toDouble()
+        val maxD2 = thresholdPx.toDouble() * thresholdPx.toDouble()
+        val cxD = lastCx.toDouble(); val cyD = lastCy.toDouble()
+        for (k in 0 until count) {
+            val a = orthoIntervals[k * 2]
+            val b = orthoIntervals[k * 2 + 1]
+            val n = ceil((b - a) * rr / 6.0).toInt().coerceIn(12, 512)
+            var prevX = 0.0; var prevY = 0.0; var hasPrev = false
+            for (i in 0..n) {
+                val uu = a + (b - a) * i / n
+                val cu = cos(uu); val su = sin(uu)
+                val px = cu * x1 + su * tx
+                val py = cu * y1 + su * ty
+                val pz = cu * z1 + su * tz
+                val sx = cxD + (px * rX + py * rY + pz * rZ) * rr
+                val sy = cyD + (px * dX + py * dY + pz * dZ) * rr
+                if (hasPrev) {
+                    // расстояние от точки до отрезка (prev -> cur)
+                    val dx = sx - prevX; val dy = sy - prevY
+                    val len2 = dx * dx + dy * dy
+                    var t = if (len2 > 1e-9) ((txp - prevX) * dx + (typ - prevY) * dy) / len2 else 0.0
+                    t = t.coerceIn(0.0, 1.0)
+                    val qx = prevX + t * dx; val qy = prevY + t * dy
+                    val ex = txp - qx; val ey = typ - qy
+                    if (ex * ex + ey * ey <= maxD2) return true
+                }
+                prevX = sx; prevY = sy; hasPrev = true
+            }
+        }
+        return false
+    }
+
 }
