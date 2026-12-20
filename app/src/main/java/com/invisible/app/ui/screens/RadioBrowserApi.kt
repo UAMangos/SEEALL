@@ -2,6 +2,7 @@ package com.invisible.app.ui.screens
 
 import android.content.Context
 import android.telephony.TelephonyManager
+import com.invisible.app.data.system.WeatherTools
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -26,32 +27,46 @@ data class NearestCountry(val code: String, val name: String, val lat: Double, v
 data class RadioStationsResult(val stations: List<RadioStation>, val failed: Boolean = false)
 
 /**
- * Страна устройства без разрешений. Порядок: часовой пояс (Europe/Kyiv -> UA; берётся из сети и почти никогда не врёт)
- * -> сеть оператора -> SIM -> регион системы. SIM и регион системы стоят в конце: у человека с чужой (eSIM)
- * или с другим регионом системы они дают неверную страну (Германия, Перу вместо Украины).
- * Используется и стартовым каталогом, и точкой «Вы» на глобусе, чтобы они не расходились.
+ * Страна пользователя. Порядок: 1) последняя реальная точка (её находит экран погоды и радио, страна по координатам);
+ * 2) голосование слабых признаков: сеть, часовой пояс, SIM, регион системы (побеждает код, совпавший у большинства,
+ * при равенстве - в этом порядке). Используется и стартовым каталогом, и точкой «Вы» на глобусе.
  */
 fun deviceCountry(context: Context): String {
-    val tz = timezoneCountry()
-    if (tz.isNotEmpty()) return tz
-    var sim = ""
     try {
-        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-        val net = tm?.networkCountryIso.orEmpty().trim()
-        if (net.length == 2) return net.uppercase(Locale.ROOT)
-        sim = tm?.simCountryIso.orEmpty().trim()
+        val f = WeatherTools.cachedFix(context, 24L * 60L * 60L * 1000L)
+        if (f != null && !f.approximate) {
+            val c = f.countryCode.takeIf { it.length == 2 } ?: RadioBrowserApi.nearestCountry(f.lat, f.lon)?.code
+            if (!c.isNullOrBlank()) return c.uppercase(Locale.ROOT)
+        }
     } catch (_: Exception) {
     }
-    if (sim.length == 2) return sim.uppercase(Locale.ROOT)
-    return Locale.getDefault().country.uppercase(Locale.ROOT)
-}
-
-/** Страна по часовому поясу системы (Europe/Kyiv -> UA); пусто, если пояс не привязан к стране. */
-private fun timezoneCountry(): String = try {
-    val r = android.icu.util.TimeZone.getRegion(java.util.TimeZone.getDefault().id).uppercase(Locale.ROOT)
-    if (r.length == 2 && r[0].isLetter() && r[1].isLetter() && r != "ZZ") r else ""
-} catch (_: Exception) {
-    ""
+    val votes = ArrayList<String>(4)
+    try {
+        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        val net = tm?.networkCountryIso.orEmpty()
+        if (net.length == 2) votes.add(net.uppercase(Locale.ROOT))
+        val tz = try {
+            android.icu.util.TimeZone.getRegion(java.util.TimeZone.getDefault().id).orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        if (tz.length == 2) votes.add(tz.uppercase(Locale.ROOT))
+        val sim = tm?.simCountryIso.orEmpty()
+        if (sim.length == 2) votes.add(sim.uppercase(Locale.ROOT))
+    } catch (_: Exception) {
+    }
+    val loc = Locale.getDefault().country
+    if (loc.length == 2) votes.add(loc.uppercase(Locale.ROOT))
+    var best = ""
+    var bestN = 0
+    for (v in votes) {
+        val n = votes.count { it == v }
+        if (n > bestN) {
+            best = v
+            bestN = n
+        }
+    }
+    return best
 }
 
 /**
@@ -168,25 +183,8 @@ object RadioBrowserApi {
         val path = "/json/stations/search?hidebroken=true&order=votes&reverse=true" +
             "&limit=$limit&offset=$offset" + params.toString()
         val raw = get(path) ?: return@withContext RadioStationsResult(emptyList(), failed = true)
-        var list = RadioStation.fromJsonArray(raw)
-        val cc = countryCode?.trim()?.uppercase(Locale.ROOT).orEmpty()
-        if (cc.isNotEmpty()) {
-            // Страж: если сервер проигнорировал фильтр и отдал мировой топ (там много немецких станций),
-            // оставляем только станции нужной страны.
-            list = list.filter { it.countryCode.equals(cc, ignoreCase = true) }
-            if (list.isEmpty() && query.isNullOrBlank()) {
-                // Запасной путь: отдельный эндпоинт «страна по точному коду».
-                val alt = get(
-                    "/json/stations/bycountrycodeexact/" + encode(cc) +
-                        "?hidebroken=true&order=votes&reverse=true&limit=$limit&offset=$offset"
-                )
-                if (alt != null) {
-                    list = RadioStation.fromJsonArray(alt).filter { it.countryCode.equals(cc, ignoreCase = true) }
-                }
-            }
-        }
         RadioStationsResult(
-            stations = list.sortedBy { if (it.isHttps) 0 else 1 },
+            stations = RadioStation.fromJsonArray(raw).sortedBy { if (it.isHttps) 0 else 1 },
             failed = false
         )
     }
@@ -321,21 +319,18 @@ RE -21.1 55.5;AX 60.2 20
 }
 
 /**
- * Точка станции на глобусе. Координаты в Radio Browser вводят люди (бывают в океане и в чужой стране), поэтому свои
- * координаты берём, только если они близко к центру страны станции (по офлайн-таблице); иначе - центр страны.
- * Никакого случайного разброса: точка стабильна, а раздвигает вышки одной страны слой страны на экране.
- * null - привязать не к чему.
+ * Точка станции на глобусе: свои координаты, иначе центр страны с детерминированным
+ * разбросом ±1.5° (чтобы маркеры одной страны не слипались). null — привязать не к чему.
  */
 fun RadioStation.mapLatLon(): Pair<Float, Float>? {
-    val c = RadioBrowserApi.centerOf(countryCode)
     val la = lat
     val lo = lon
-    if (la != null && lo != null && la.isFinite() && lo.isFinite() && (la != 0.0 || lo != 0.0) && la in -90.0..90.0 && lo in -180.0..180.0) {
-        if (c == null) return la.toFloat() to lo.toFloat()
-        val lim = maxOf(60.0, RadioBrowserApi.radiusKmOf(countryCode) * 0.6)
-        if (RadioBrowserApi.distanceKm(la, lo, c.lat, c.lon) <= lim) return la.toFloat() to lo.toFloat()
-    }
-    return c?.let { it.lat.toFloat() to it.lon.toFloat() }
+    if (la != null && lo != null && (la != 0.0 || lo != 0.0)) return la.toFloat() to lo.toFloat()
+    val c = RadioBrowserApi.centerOf(countryCode) ?: return null
+    val h = id.hashCode()
+    val jLat = (((h and 0xFF) / 255f) - 0.5f) * 3f
+    val jLon = ((((h shr 8) and 0xFF) / 255f) - 0.5f) * 3f
+    return (c.lat + jLat).toFloat() to (c.lon + jLon).toFloat()
 }
 
 /** Обрезает строку по числу UTF-16 символов, не разрывая суррогатную пару (эмодзи/редкие иероглифы). */

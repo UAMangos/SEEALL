@@ -108,49 +108,6 @@ private val RADIO_DEFAULTS = listOf(
     RadioStation("SomaFM Chill", "https://ice2.somafm.com/chill-128-mp3", countryCode = "US", country = "USA"),
 )
 
-/** Народные названия стран: «Англия», «Британия», «США», «Holland» не совпадают с официальными именами из Radio Browser. */
-private val COUNTRY_ALIASES: Map<String, List<String>> = mapOf(
-    "GB" to listOf("england", "англия", "англія", "britain", "британия", "британія", "uk", "united kingdom", "великобритания", "scotland", "шотландия", "wales", "уэльс"),
-    "US" to listOf("usa", "america", "америка", "сша", "штаты", "united states"),
-    "AE" to listOf("uae", "оаэ", "эмираты", "emirates"),
-    "NL" to listOf("holland", "голландия", "нидерланды", "нідерланди"),
-    "CZ" to listOf("czechia", "чехия", "чехія", "czech"),
-    "KR" to listOf("south korea", "корея", "південна корея"),
-    "RU" to listOf("russia", "россия", "росія", "russian"),
-    "UA" to listOf("ukraine", "украина", "україна"),
-    "DE" to listOf("germany", "германия", "німеччина", "deutschland"),
-    "FR" to listOf("france", "франция", "франція"),
-    "ES" to listOf("spain", "испания", "іспанія"),
-    "IT" to listOf("italy", "италия", "італія"),
-    "PL" to listOf("poland", "польша", "польща"),
-    "TR" to listOf("turkey", "турция", "туреччина", "türkiye"),
-    "CH" to listOf("switzerland", "швейцария", "швейцарія"),
-    "SE" to listOf("sweden", "швеция", "швеція"),
-    "JP" to listOf("japan", "япония", "японія"),
-    "CN" to listOf("china", "китай"),
-)
-
-/** Страны под запрос: народные названия работают и без сети, затем официальные имена API и системный язык. */
-private fun findCountryHits(q: String, api: List<CountryInfo>): List<CountryInfo> {
-    val n = q.trim().lowercase(Locale.ROOT)
-    val out = ArrayList<CountryInfo>(4)
-    val seen = HashSet<String>()
-    fun add(code: String, name: String) {
-        if (out.size < 4 && seen.add(code)) out.add(CountryInfo(code, name))
-    }
-    for ((code, names) in COUNTRY_ALIASES) {
-        if (names.any { it.startsWith(n) || (n.length >= 3 && it.contains(n)) }) {
-            add(code, api.firstOrNull { it.code == code }?.name ?: RadioBrowserApi.countryName(code))
-        }
-    }
-    for (c in api) {
-        if (c.name.contains(n, ignoreCase = true) ||
-            RadioBrowserApi.countryName(c.code).contains(n, ignoreCase = true)
-        ) add(c.code, c.name)
-    }
-    return out
-}
-
 private fun mergeStations(base: List<RadioStation>, add: List<RadioStation>): List<RadioStation> {
     val seen = HashSet<String>()
     val out = ArrayList<RadioStation>(base.size + add.size)
@@ -180,8 +137,7 @@ fun IRadioScreen(
     val view = LocalView.current
 
     val favorites by SettingsRepository.radioFavorites(context).collectAsState(initial = emptyList())
-    // Реакция радио на музыку не зависит от настройки заставок (она по умолчанию выключена и из-за неё не было ни ритма, ни кнопки).
-    val pulseEnabled = true
+    val pulseEnabled by remember { SettingsRepository.isPulseEnabled(context) }.collectAsState(initial = false)
     var pulsePermission by remember { mutableStateOf(MusicPulse.hasPermission(context)) }
 
     // ---- списки станций ----
@@ -259,7 +215,10 @@ fun IRadioScreen(
             val newCountries = countriesJob.await()
             val stationsResult = stationsJob.await()
             if (countriesCache.isEmpty() && newCountries.isNotEmpty()) countriesCache = newCountries
-            val countryHits = findCountryHits(q, newCountries).map { RadioSearchHit(it, null) }
+            val countryHits = newCountries
+                .filter { it.name.contains(q, ignoreCase = true) || RadioBrowserApi.countryName(it.code).contains(q, ignoreCase = true) }
+                .take(4)
+                .map { RadioSearchHit(it, null) }
             countryHits to stationsResult
         }
         val stationHits = ssRes.stations.map { RadioSearchHit(null, it) }
@@ -275,28 +234,17 @@ fun IRadioScreen(
     LaunchedEffect(catalogAttempt) {
         catalogLoading = true
         catalogError = false
-        // страна: GPS-точка (если разрешение уже выдано), иначе сеть/часовой пояс/SIM/регион (см. deviceCountry)
-        val cc = withContext(Dispatchers.IO) {
-            resolveRadioUserSpot(context)?.code?.takeIf { it.length == 2 }
-        } ?: deviceCountry(context)
+        val cc = deviceCountry(context)
         val (localRes, topRes) = coroutineScope {
             val localJob = async {
-                if (cc.isBlank()) RadioStationsResult(emptyList())
-                else {
-                    var r = RadioBrowserApi.searchStationsResult(countryCode = cc, limit = 40)
-                    if (r.stations.isEmpty()) {
-                        delay(1200)
-                        r = RadioBrowserApi.searchStationsResult(countryCode = cc, limit = 40)
-                    }
-                    r
-                }
+                if (cc.isNotBlank()) RadioBrowserApi.searchStationsResult(countryCode = cc, limit = 40)
+                else RadioStationsResult(emptyList())
             }
             val topJob = async { RadioBrowserApi.searchStationsResult(limit = 30) }
             localJob.await() to topJob.await()
         }
         loaded = mergeStations(loaded, mergeStations(localRes.stations, topRes.stations))
         if (!touched && localRes.stations.isNotEmpty()) current = localRes.stations[0]
-        android.util.Log.i("IRadio", "catalog country=$cc local=${localRes.stations.size} top=${topRes.stations.size}")
         catalogError = localRes.failed || topRes.failed
         catalogLoading = false
     }
@@ -367,6 +315,11 @@ fun IRadioScreen(
 
     // место пользователя: GPS (если разрешение уже выдано) или центр страны устройства; обновляется при каждом входе в FOCUS
     LaunchedEffect(mode != RadioMode.HOME) {
+        // сразу: кэш общего определителя или страна, потом точное место тем же способом, что в погоде
+        if (userSpot == null) {
+            val quick = withContext(Dispatchers.IO) { quickRadioUserSpot(context) }
+            if (quick != null && userSpot == null) userSpot = quick
+        }
         val spot = withContext(Dispatchers.IO) { resolveRadioUserSpot(context) }
         if (spot != null) userSpot = spot
     }
@@ -650,6 +603,11 @@ fun IRadioScreen(
         radioTruncate((radioFlag(current.countryCode) + " " + full).trim(), 32)
     }
     val userLabel = remember(userSpot) { (radioFlag(userSpot?.code ?: "") + " Вы").trim() }
+    // ВРЕМЕННО (диагностика): источник места на подписи «ПРИЁМ · GPS/СЕТЬ/IP/КЭШ/СТРАНА»
+    val userCaption = remember(userSpot) {
+        val src = userSpot?.source.orEmpty()
+        if (src.isBlank()) "ПРИЁМ" else "ПРИЁМ · $src"
+    }
 
     Box(Modifier.fillMaxSize().background(RadioBg)) {
         Canvas(
@@ -734,7 +692,7 @@ fun IRadioScreen(
         // подписи станций страны: пул из RC_MAX Text, позиции в graphicsLayer
         RadioCountryLabels(names = countryNames, layer = countryLayer, tick = frame)
         if (userSpot != null) {
-            RadioSignalLabel(caption = "ПРИЁМ", text = userLabel, layer = signal, index = 1, tick = frame, accent = RadioPink)
+            RadioSignalLabel(caption = userCaption, text = userLabel, layer = signal, index = 1, tick = frame, accent = RadioPink)
         }
 
         // интерфейс: системные отступы (панели + вырез) ставятся ровно один раз

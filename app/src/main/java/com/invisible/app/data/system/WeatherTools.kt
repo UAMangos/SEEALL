@@ -51,6 +51,20 @@ data class WeatherReport(
     val accuracyM: Float? = null
 )
 
+/**
+ * Последняя найденная позиция пользователя: общая для погоды и радио.
+ * [source]: GPS, NET или IP; [approximate] - примерное место по IP; [countryCode] - из названия места, если известно.
+ */
+data class UserFix(
+    val lat: Double,
+    val lon: Double,
+    val accuracyM: Float?,
+    val approximate: Boolean,
+    val timeMs: Long,
+    val source: String,
+    val countryCode: String = ""
+)
+
 enum class SceneKind { Clear, PartlyCloudy, Cloudy, Fog, Rain, Snow, Thunder }
 
 /**
@@ -140,7 +154,73 @@ object WeatherTools {
                 "Не удалось получить погоду. Проверьте интернет и нажмите «Обновить»."
             )
         val place = fetchPlace(context, lat, lon)
+        saveFix(
+            context,
+            UserFix(lat, lon, accuracy, approx, System.currentTimeMillis(), if (approx) "IP" else if (fromGps) "GPS" else "NET", place?.countryCode.orEmpty())
+        )
         WeatherReport(weather, place, approx, lat, lon, fromGps, accuracy)
+    }
+
+    // ---------- общая позиция пользователя (погода и радио) ----------
+
+    private const val FIX_PREFS = "user_fix"
+
+    private fun saveFix(context: Context, f: UserFix) {
+        try {
+            context.getSharedPreferences(FIX_PREFS, Context.MODE_PRIVATE).edit()
+                .putString("lat", f.lat.toString())
+                .putString("lon", f.lon.toString())
+                .putFloat("acc", f.accuracyM ?: -1f)
+                .putBoolean("approx", f.approximate)
+                .putLong("time", f.timeMs)
+                .putString("src", f.source)
+                .putString("cc", f.countryCode)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Последняя сохранённая позиция не старше [maxAgeMs]; без сети и ожидания. null - нет или устарела. */
+    fun cachedFix(context: Context, maxAgeMs: Long): UserFix? {
+        return try {
+            val p = context.getSharedPreferences(FIX_PREFS, Context.MODE_PRIVATE)
+            val lat = p.getString("lat", null)?.toDoubleOrNull() ?: return null
+            val lon = p.getString("lon", null)?.toDoubleOrNull() ?: return null
+            val t = p.getLong("time", 0L)
+            if (System.currentTimeMillis() - t > maxAgeMs) return null
+            val acc = p.getFloat("acc", -1f)
+            UserFix(lat, lon, if (acc >= 0f) acc else null, p.getBoolean("approx", false), t, p.getString("src", "") ?: "", p.getString("cc", "") ?: "")
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Находит позицию тем же способом, что погода (без запроса погоды): GPS-экран, Fused, GPS/сеть, недавняя последняя;
+     * если ничего нет - примерное место по IP. Результат сохраняется для [cachedFix]. null - место не определено.
+     */
+    suspend fun locateFix(context: Context): UserFix? = withContext(Dispatchers.IO) {
+        val loc = findLocation(context)
+        val now = System.currentTimeMillis()
+        val fix = if (loc != null) {
+            val gps = loc.provider == LocationManager.GPS_PROVIDER ||
+                (loc.provider == FUSED_PROVIDER && loc.hasAccuracy() && loc.accuracy <= 100f)
+            UserFix(loc.latitude, loc.longitude, if (loc.hasAccuracy()) loc.accuracy else null, false, now, if (gps) "GPS" else "NET")
+        } else {
+            // позиции нет: лучше недавняя реальная точка из кэша, чем примерное место по IP
+            val saved = cachedFix(context, 24L * 60L * 60L * 1000L)
+            if (saved != null && !saved.approximate) return@withContext saved
+            val ip = ipLocation() ?: return@withContext null
+            UserFix(ip.first, ip.second, null, true, now, "IP")
+        }
+        // страну из прошлого кэша переносим, если точка почти та же (экономит запрос названия места)
+        val old = cachedFix(context, 24L * 60L * 60L * 1000L)
+        val withCc = if (old != null && old.countryCode.isNotBlank() &&
+            kotlin.math.abs(old.lat - fix.lat) < 0.5 && kotlin.math.abs(old.lon - fix.lon) < 0.5
+        ) fix.copy(countryCode = old.countryCode) else fix
+        // примерное место по IP не затирает более точную сохранённую точку
+        if (!withCc.approximate || old == null || old.approximate) saveFix(context, withCc)
+        withCc
     }
 
     // ---------- местоположение ----------
