@@ -21,7 +21,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Column
@@ -58,6 +60,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -86,6 +90,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.sin
 
 private val RadioBg = Color(0xFF02040C)
@@ -98,6 +104,9 @@ enum class RadioMode { HOME, FOCUS, COUNTRY }
 
 /** Потолок ручного зума в FOCUS (спутниковые тайлы CompassEarth на таком зуме ещё не включаются). */
 private const val RADIO_FOCUS_MAX_ZOOM = 3.2f
+
+/** Станция ближе этого расстояния (км) к вам: одна вышка и одна подпись, без дуги и второй вышки. */
+private const val RADIO_NEAR_KM = 150.0
 
 /** Запасной список, если каталог Radio Browser недоступен. */
 private val RADIO_DEFAULTS = listOf(
@@ -137,7 +146,9 @@ fun IRadioScreen(
     val view = LocalView.current
 
     val favorites by SettingsRepository.radioFavorites(context).collectAsState(initial = emptyList())
-    val pulseEnabled by remember { SettingsRepository.isPulseEnabled(context) }.collectAsState(initial = false)
+    val uiPrefs = remember { context.getSharedPreferences("radio_ui", Context.MODE_PRIVATE) }
+    // Кнопка «в такт музыке»: своя для радио, не зависит от настройки заставок; по умолчанию выключена.
+    var beatOn by remember { mutableStateOf(uiPrefs.getBoolean("beat_on", false)) }
     var pulsePermission by remember { mutableStateOf(MusicPulse.hasPermission(context)) }
 
     // ---- списки станций ----
@@ -153,11 +164,15 @@ fun IRadioScreen(
     val player = remember { RadioPlayer(context, scope) }
     val pulseLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         pulsePermission = granted
-        player.setPulseEnabled(pulseEnabled && granted)
+        if (!granted) {
+            beatOn = false
+            uiPrefs.edit().putBoolean("beat_on", false).apply()
+        }
+        player.setPulseEnabled(beatOn && granted)
         player.refreshPulse()
     }
-    LaunchedEffect(pulseEnabled, pulsePermission) {
-        player.setPulseEnabled(pulseEnabled && pulsePermission)
+    LaunchedEffect(beatOn, pulsePermission) {
+        player.setPulseEnabled(beatOn && pulsePermission)
     }
 
     var lastCueAt by remember { mutableLongStateOf(0L) }
@@ -268,7 +283,7 @@ fun IRadioScreen(
     // Камера FOCUS после автовозврата из COUNTRY встаёт на точку пользователя, а не на середину дуги.
     var focusOnUser by remember { mutableStateOf(false) }
     // Одноразовая подсказка «нажмите на глобус»: помогает найти FOCUS.
-    val hintPrefs = remember { context.getSharedPreferences("radio_ui", Context.MODE_PRIVATE) }
+    val hintPrefs = uiPrefs
     var showGlobeHint by remember { mutableStateOf(!hintPrefs.getBoolean("globe_hint_seen", false)) }
     fun dismissGlobeHint() {
         if (!showGlobeHint) return
@@ -299,7 +314,7 @@ fun IRadioScreen(
             delay(5_000)
         }
     }
-    LaunchedEffect(activeList) { overlay.setStations(activeList) }
+    // Точки станций не передаются в overlay (setStations не вызывается): активную вышку рисует только слой сигнала.
     LaunchedEffect(current) {
         overlay.setActive(current)
         countryLayer.setActive(current.id)
@@ -314,14 +329,17 @@ fun IRadioScreen(
     }
 
     // место пользователя: GPS (если разрешение уже выдано) или центр страны устройства; обновляется при каждом входе в FOCUS
-    LaunchedEffect(mode != RadioMode.HOME) {
-        // сразу: кэш общего определителя или страна, потом точное место тем же способом, что в погоде
+    val inGlobe = mode != RadioMode.HOME
+    LaunchedEffect(inGlobe) {
+        // сразу (и на главном экране): кэш общего определителя или страна; точное место - при входе в FOCUS
         if (userSpot == null) {
             val quick = withContext(Dispatchers.IO) { quickRadioUserSpot(context) }
             if (quick != null && userSpot == null) userSpot = quick
         }
-        val spot = withContext(Dispatchers.IO) { resolveRadioUserSpot(context) }
-        if (spot != null) userSpot = spot
+        if (inGlobe) {
+            val spot = withContext(Dispatchers.IO) { resolveRadioUserSpot(context) }
+            if (spot != null) userSpot = spot
+        }
     }
 
     // концы дуги и точка, на которую камера встаёт при входе в FOCUS:
@@ -342,12 +360,8 @@ fun IRadioScreen(
 
     // Какую страну показывает слой вышек: в COUNTRY - выбранную, в FOCUS - страну вещающей станции
     // (её топ-вышки сами проявляются, когда глобус повёрнут к стране эфира), в HOME - никакую.
-    val broadcastCode = current.countryCode.trim().uppercase(Locale.ROOT)
-    val layerCode: String? = when (mode) {
-        RadioMode.COUNTRY -> countryCode
-        RadioMode.FOCUS -> broadcastCode.takeIf { it.length == 2 && it[0] in 'A'..'Z' && it[1] in 'A'..'Z' }
-        else -> null
-    }
+    // Вышки других станций показываются только в COUNTRY; на главном и полном глобусе - одна вышка станции и ваша.
+    val layerCode: String? = if (mode == RadioMode.COUNTRY) countryCode else null
 
     // Слой вышек страны: топ-станции (1 активная + 4 других) с кэшем по коду страны.
     // Запускается на смену режима/страны/запроса, поэтому устаревшие ответы отменяются.
@@ -450,28 +464,30 @@ fun IRadioScreen(
     }
 
     // одиночный тап по глобусу в FOCUS и COUNTRY
-    fun onGlobeTap(p: Offset) {
+    fun onGlobeTap(p: Offset): Boolean {
         // Вышки топ-станций страны (в COUNTRY и «мягкие» в FOCUS): тап переключает станцию.
         val i = countryLayer.hitTower(p.x, p.y, u)
         if (i >= 0) {
             countryLayer.stationAt(i)?.let { playTower(it) }
-            return
+            return true
         }
         var code: String? = overlay.nearestDotCode(earth, p.x, p.y, 22f * u)
         if (code == null) {
-            if (!earth.unproject(p.x, p.y, overlay.geomX(), overlay.geomY(), unp)) return
-            val nc = RadioBrowserApi.nearestCountry(unp[0], unp[1]) ?: return
+            if (!earth.unproject(p.x, p.y, overlay.geomX(), overlay.geomY(), unp)) return false
+            val nc = RadioBrowserApi.nearestCountry(unp[0], unp[1]) ?: return false
             val far = RadioBrowserApi.distanceKm(unp[0], unp[1], nc.lat, nc.lon) - RadioBrowserApi.radiusKmOf(nc.code)
             if (far > 1500.0) {
                 // открытый океан: страны рядом нет
                 overlay.ping()
-                return
+                return false
             }
             code = nc.code
         }
-        val picked: String = code ?: return
-        if (picked == countryCode && mode == RadioMode.COUNTRY) return
+        val picked: String = code ?: return false
+        // тап по уже открытой стране не считается выбором: второй тап рядом даёт двойной тап (приближение)
+        if (picked == countryCode && mode == RadioMode.COUNTRY) return false
         enterCountry(picked)
+        return true
     }
 
     // выбор в поиске: станция сразу играет; страна открывается в режиме COUNTRY,
@@ -515,19 +531,23 @@ fun IRadioScreen(
             prevNs = ns
             MusicPulse.tick()
             // Реакция на музыку — только когда она включена в настройках, есть RECORD_AUDIO и анализатор реально живой.
-            val livePulse = pulseEnabled && pulsePermission && MusicPulse.isLive
+            val livePulse = beatOn && pulsePermission && MusicPulse.isLive
             val bass = if (livePulse) MusicPulse.bass.floatValue else 0f
             val beatSeq = if (livePulse) MusicPulse.beatSeq else 0
             val beatStrength = if (livePulse) MusicPulse.beatStrength else 0f
             overlay.update(dt, player.isPlaying, bass, beatSeq, beatStrength)
+            signal.setReactive(beatOn && pulsePermission)
             signal.update(dt, player.isPlaying, player.isBuffering, bass)
             // 10 секунд без касаний и смены станции: COUNTRY плавно возвращается в FOCUS на точку пользователя
             // (загрузку и ошибку не прерываем); последняя станция продолжает эфир.
             val countryIdle = mode == RadioMode.COUNTRY && !countryLoading && !countryError
-            val softLayer = mode == RadioMode.FOCUS &&
-                current.countryCode.trim().length == 2
-            if (countryLayer.update(dt, countryIdle, countryIdle || softLayer)) leaveCountry(idle = true)
+            if (countryLayer.update(dt, countryIdle, countryIdle)) leaveCountry(idle = true)
             overlay.applyCamera(earth)
+            // потолок ручного зума радио (двойной тап и щипок не уходят выше него)
+            if (mode != RadioMode.HOME) {
+                val zNow = earth.userZoom
+                if (zNow > RADIO_FOCUS_MAX_ZOOM * 1.002f) earth.zoomBy(RADIO_FOCUS_MAX_ZOOM / zNow)
+            }
             earth.atmosphere = 0.70f + 0.30f * overlay.glow()
             frame.longValue = ns
         }
@@ -596,18 +616,25 @@ fun IRadioScreen(
     }
 
     val isFav = favorites.any { it.id == current.id }
-    val stationLabel = remember(current) {
+    // Станция «рядом» с вами (< RADIO_NEAR_KM): одна вышка и одна подпись «Название · страна».
+    val nearUser = remember(current, userSpot) {
+        val p = current.mapLatLon()
+        val sp = userSpot
+        p != null && sp != null &&
+            RadioBrowserApi.distanceKm(p.first.toDouble(), p.second.toDouble(), sp.lat, sp.lon) < RADIO_NEAR_KM
+    }
+    val stationLabel = remember(current, nearUser) {
         val base = current.name
         val fq = current.frequencyText
-        val full = if (fq != null && !base.contains(fq.substringBefore(' '))) "$base · $fq" else base
-        radioTruncate((radioFlag(current.countryCode) + " " + full).trim(), 32)
+        var full = if (fq != null && !base.contains(fq.substringBefore(' '))) "$base · $fq" else base
+        val cc = current.countryCode.trim()
+        if (nearUser && cc.length == 2) {
+            val cn = RadioBrowserApi.countryName(cc)
+            if (cn.isNotBlank()) full = "$full · $cn"
+        }
+        radioTruncate((radioFlag(current.countryCode) + " " + full).trim(), 36)
     }
     val userLabel = remember(userSpot) { (radioFlag(userSpot?.code ?: "") + " Вы").trim() }
-    // ВРЕМЕННО (диагностика): источник места на подписи «ПРИЁМ · GPS/СЕТЬ/IP/КЭШ/СТРАНА»
-    val userCaption = remember(userSpot) {
-        val src = userSpot?.source.orEmpty()
-        if (src.isBlank()) "ПРИЁМ" else "ПРИЁМ · $src"
-    }
 
     Box(Modifier.fillMaxSize().background(RadioBg)) {
         Canvas(
@@ -628,42 +655,26 @@ fun IRadioScreen(
                             }
                         }
                     } else {
-                        // FOCUS и COUNTRY: вращение и зум пальцем из любой точки экрана (кнопки сверху забирают свои касания);
-                        // короткий одиночный тап без сдвига выбирает страну или вышку станции
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            countryLayer.touch()
-                            earth.beginDrag()
-                            down.consume()
-                            var moved = 0f
-                            var multi = false
-                            var lastMs = down.uptimeMillis
-                            do {
-                                val ev = awaitPointerEvent()
+                        // FOCUS и COUNTRY: та же функция жестов, что в «Планете» (порог сдвига, dragBy с инерцией,
+                        // щипок, поворот двумя пальцами, двойной тап); от радио - только потолок приближения
+                        detectGlobeGestures(
+                            onStart = { countryLayer.touch(); earth.beginDrag() },
+                            onDrag = { d -> countryLayer.touch(); earth.dragBy(d.x, d.y) },
+                            onZoom = { z ->
+                                val z0 = earth.userZoom
+                                earth.zoomBy(min(z, RADIO_FOCUS_MAX_ZOOM / z0))
+                            },
+                            onRotate = { r -> earth.rotateBy(r) },
+                            onEnd = { earth.endDrag() },
+                            onDoubleTap = {
                                 countryLayer.touch()
-                                if (ev.changes.size > 1) multi = true
-                                val zoom = ev.calculateZoom()
-                                val pan = ev.calculatePan()
-                                if (zoom != 1f) {
-                                    multi = true
-                                    val z0 = earth.userZoom
-                                    val target = (z0 * zoom).coerceAtMost(RADIO_FOCUS_MAX_ZOOM)
-                                    earth.zoomBy(target / z0)
-                                }
-                                if (pan != Offset.Zero) {
-                                    moved += pan.getDistance()
-                                    earth.dragGrab(pan.x, pan.y)
-                                }
-                                lastMs = ev.changes[0].uptimeMillis
-                                ev.changes.forEach { if (it.positionChanged()) it.consume() }
-                            } while (ev.changes.any { it.pressed })
-                            earth.endDrag()
-                            if (!multi && moved < viewConfiguration.touchSlop && lastMs - down.uptimeMillis < 350L &&
-                                overlay.hitGlobe(down.position.x, down.position.y)
-                            ) {
-                                onGlobeTap(down.position)
+                                if (earth.userZoom >= RADIO_FOCUS_MAX_ZOOM * 0.97f) earth.setZoomGoal(1f) else earth.toggleZoom()
+                            },
+                            onTap = { pos ->
+                                countryLayer.touch()
+                                overlay.hitGlobe(pos.x, pos.y) && onGlobeTap(pos)
                             }
-                        }
+                        )
                     }
                 }
         ) {
@@ -684,15 +695,15 @@ fun IRadioScreen(
             overlay.setGeom(cx, cy, earth.projectedRadius)
             overlay.draw(this, earth, cx, cy, u)
             countryLayer.draw(this, earth, cx, cy, u)
-            signal.draw(this, earth, cx, cy, u, f)
+            signal.draw(this, earth, cx, cy, u, 1f)
         }
 
         // плавающие подписи вышек: позиция меняется в graphicsLayer, без рекомпозиции
-        RadioSignalLabel(caption = "ПЕРЕДАЧА", text = stationLabel, layer = signal, index = 0, tick = frame, accent = RadioCyan)
+        RadioSignalLabel(caption = "", text = stationLabel, layer = signal, index = 0, tick = frame, accent = RadioCyan)
         // подписи станций страны: пул из RC_MAX Text, позиции в graphicsLayer
         RadioCountryLabels(names = countryNames, layer = countryLayer, tick = frame)
         if (userSpot != null) {
-            RadioSignalLabel(caption = userCaption, text = userLabel, layer = signal, index = 1, tick = frame, accent = RadioPink)
+            RadioSignalLabel(caption = "", text = userLabel, layer = signal, index = 1, tick = frame, accent = RadioPink)
         }
 
         // интерфейс: системные отступы (панели + вырез) ставятся ровно один раз
@@ -783,26 +794,39 @@ fun IRadioScreen(
                         )
                     }
 
-                    // Реакция глобуса на музыку включена в настройках, но нет RECORD_AUDIO: предлагаем выдать разрешение здесь же,
-                    // а не отправлять пользователя в настройки приложения.
-                    if (pulseEnabled && !pulsePermission) {
-                        Box(
-                            Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .heightIn(min = 48.dp)
-                                .padding(bottom = 6.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(RadioGlass)
-                                .border(1.dp, RadioCyan.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
-                                .semantics { contentDescription = "Разрешить микрофон для реакции глобуса на музыку" }
-                                .clickable(role = Role.Button) {
+                    // Кнопка «в такт музыке»: своя для радио, по умолчанию выключена. Микрофон просим один раз, при включении.
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .heightIn(min = 48.dp)
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(RadioGlass)
+                            .border(1.dp, if (beatOn) RadioCyan.copy(alpha = 0.65f) else RadioGlassEdge, RoundedCornerShape(24.dp))
+                            .semantics {
+                                contentDescription = if (beatOn) "В такт музыке: включено. Выключить" else "В такт музыке: выключено. Включить"
+                            }
+                            .clickable(role = Role.Switch) {
+                                val on = !beatOn
+                                beatOn = on
+                                uiPrefs.edit().putBoolean("beat_on", on).apply()
+                                if (on && !pulsePermission) {
                                     pulseLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                } else {
+                                    player.setPulseEnabled(on && pulsePermission)
+                                    player.refreshPulse()
                                 }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("🎵 В такт музыке · разрешить", color = RadioInk, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                        }
+                            }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "🎵 в такт музыке · " + if (beatOn) "вкл" else "выкл",
+                            color = if (beatOn) RadioInk else RadioDim,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
                     }
 
                     val favEmpty = listMode == RadioListMode.FAV && favorites.isEmpty()
@@ -931,6 +955,77 @@ fun playTuneCue() {
         if (t != null) {
             runCatching { t.stop() }
             runCatching { t.release() }
+        }
+    }
+}
+
+
+/** Жесты глобуса, один в один как в «Планете»: порог сдвига, сдвиг, щипок, поворот двумя пальцами, тап и двойной тап. */
+private suspend fun PointerInputScope.detectGlobeGestures(
+    onStart: () -> Unit,
+    onDrag: (Offset) -> Unit,
+    onZoom: (Float) -> Unit,
+    onRotate: (Float) -> Unit,
+    onEnd: () -> Unit,
+    onDoubleTap: () -> Unit,
+    onTap: (Offset) -> Boolean
+) {
+    val slop = viewConfiguration.touchSlop
+    val tapTimeout = viewConfiguration.longPressTimeoutMillis
+    val dblTimeout = viewConfiguration.doubleTapTimeoutMillis
+    val dblDist = 48f * density
+    var lastTapUp = 0L
+    var lastTapPos = Offset.Zero
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        onStart()
+        var zoomAcc = 1f
+        var rotAcc = 0f
+        var panAcc = Offset.Zero
+        var pastSlop = false
+        var multi = false
+        var lastUp = down.uptimeMillis
+        var event: PointerEvent
+        do {
+            event = awaitPointerEvent()
+            lastUp = event.changes.maxOf { it.uptimeMillis }
+            if (event.changes.size > 1) multi = true
+            val canceled = event.changes.any { it.isConsumed }
+            if (!canceled) {
+                val zoomChange = event.calculateZoom()
+                val rotChange = event.calculateRotation()
+                val panChange = event.calculatePan()
+                if (!pastSlop) {
+                    zoomAcc *= zoomChange
+                    rotAcc += rotChange
+                    panAcc += panChange
+                    val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                    if (abs(1f - zoomAcc) * centroidSize > slop || panAcc.getDistance() > slop ||
+                        abs(rotAcc * 0.017453292f) * centroidSize > slop
+                    ) pastSlop = true
+                }
+                if (pastSlop) {
+                    if (panChange != Offset.Zero) onDrag(panChange)
+                    if (zoomChange != 1f) onZoom(zoomChange)
+                    if (rotChange != 0f) onRotate(rotChange)
+                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                }
+            }
+        } while (!canceled && event.changes.any { it.pressed })
+        onEnd()
+        if (!pastSlop && !multi && lastUp - down.uptimeMillis <= tapTimeout) {
+            if (down.uptimeMillis - lastTapUp <= dblTimeout && (down.position - lastTapPos).getDistance() <= dblDist) {
+                lastTapUp = 0L
+                onDoubleTap()
+            } else {
+                val consumed = onTap(down.position)
+                if (consumed) {
+                    lastTapUp = 0L
+                } else {
+                    lastTapUp = lastUp
+                    lastTapPos = down.position
+                }
+            }
         }
     }
 }

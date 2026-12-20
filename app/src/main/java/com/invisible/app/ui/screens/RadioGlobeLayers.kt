@@ -305,84 +305,11 @@ class RadioGlobeOverlay {
         earth.setExternalView(camLat, camLon)
     }
 
-    /** Рисовать после [EarthGlobe.drawGlobe] в том же кадре. */
+    /**
+     * Ничего не рисует: точки станций и мелкая вышка HOME убраны, активную вышку (с кольцами и дрейфом цвета)
+     * рисует слой сигнала [RadioSignalLayer]. Overlay остаётся камерой и источником реакции на звук.
+     */
+    @Suppress("UNUSED_PARAMETER")
     fun draw(ds: DrawScope, earth: EarthGlobe, cx: Float, cy: Float, u: Float) {
-        val rad = earth.projectedRadius
-        if (rad < 8f) return
-        val o = tmp
-
-        // точки станций списка; в FOCUS каждая вырастает в маленькую неоновую вышку
-        val fe = focusEase()
-        for (i in 0 until n) {
-            earth.project(ex[i], ey[i], ez[i], cx, cy, o)
-            val vz = o[2]
-            if (vz < 0.10f) continue
-            val a = ((vz - 0.10f) * 2.5f).coerceIn(0f, 1f)
-            val c = Offset(o[0], o[1])
-            ds.drawCircle(color = RgCyan.copy(alpha = 0.25f * a), radius = 6.5f * u, center = c)
-            ds.drawCircle(color = RgCyan.copy(alpha = 0.95f * a), radius = 2.4f * u, center = c)
-            if (fe > 0.05f) {
-                val hh = 15f * u * fe
-                val tp = Offset(o[0] + o[3] * hh * 0.6f, o[1] - (o[4] * 0.6f + 0.55f * vz + 0.25f) * hh)
-                ds.drawLine(color = RgCyan.copy(alpha = 0.30f * a * fe), start = c, end = tp, strokeWidth = 4.5f * u, cap = StrokeCap.Round)
-                ds.drawLine(color = RgWhite.copy(alpha = 0.85f * a * fe), start = c, end = tp, strokeWidth = 1.2f * u, cap = StrokeCap.Round)
-                ds.drawCircle(color = RgCyan.copy(alpha = 0.35f * a * fe), radius = 5.5f * u, center = tp)
-                ds.drawCircle(color = RgWhite.copy(alpha = a * fe), radius = 1.8f * u, center = tp)
-            }
-        }
-
-        if (!hasActive) return
-        earth.project(ax, ay, az, cx, cy, o)
-        val vz = o[2]
-        // в FOCUS вышку рисует слой антенн (RadioSignalLayer), вышка HOME плавно гаснет
-        val vis = ((vz + 0.06f) * 5f).coerceIn(0f, 1f) * (1f - focusAmt)
-        if (vis <= 0f) return
-
-        val bx = o[0]
-        val by = o[1]
-        val hs = haloScale()
-        val hg = haloGain()
-        val h = rad * 0.14f * (1f + (hs - 1f) * 0.5f)
-        // вышка растёт от поверхности наружу; у центра диска она идёт вверх по экрану
-        val tx = bx + o[3] * h
-        val ty = by - o[4] * h - h * 0.5f * maxOf(vz, 0f)
-        val base = Offset(bx, by)
-        val tip = Offset(tx, ty)
-
-        // ореол у основания
-        ds.drawCircle(color = RgCyan.copy(alpha = (0.10f * hg).coerceAtMost(0.5f) * vis), radius = 26f * u * hs, center = base)
-        ds.drawCircle(color = RgCyan.copy(alpha = (0.18f * hg).coerceAtMost(0.8f) * vis), radius = 14f * u * hs, center = base)
-        ds.drawCircle(color = RgCyan.copy(alpha = 0.60f * vis), radius = 3.6f * u, center = base)
-
-        // ствол вышки
-        ds.drawLine(color = RgCyan.copy(alpha = 0.22f * vis), start = base, end = tip, strokeWidth = 6f * u, cap = StrokeCap.Round)
-        ds.drawLine(color = RgWhite.copy(alpha = 0.92f * vis), start = base, end = tip, strokeWidth = 1.8f * u, cap = StrokeCap.Round)
-
-        // перекладины
-        val dx = tx - bx
-        val dy = ty - by
-        val len = sqrt(dx * dx + dy * dy)
-        if (len > 2f) {
-            val px = -dy / len
-            val py = dx / len
-            crossbar(ds, bx + dx * 0.55f, by + dy * 0.55f, px, py, 5.5f * u, vis)
-            crossbar(ds, bx + dx * 0.78f, by + dy * 0.78f, px, py, 3.5f * u, vis)
-        }
-
-        // верхушка: пульсирующий ореол
-        ds.drawCircle(color = RgCyan.copy(alpha = (0.10f * hg).coerceAtMost(0.5f) * vis), radius = 22f * u * hs, center = tip)
-        ds.drawCircle(color = RgCyan.copy(alpha = (0.22f * hg).coerceAtMost(0.8f) * vis), radius = 12f * u * hs, center = tip)
-        ds.drawCircle(color = RgCyan.copy(alpha = 0.55f * vis), radius = 5.5f * u * (1f + (hs - 1f) * 0.6f), center = tip)
-        ds.drawCircle(color = RgWhite.copy(alpha = vis), radius = 2.4f * u, center = tip)
-    }
-
-    private fun crossbar(ds: DrawScope, mx: Float, my: Float, px: Float, py: Float, half: Float, vis: Float) {
-        ds.drawLine(
-            color = RgCyan.copy(alpha = 0.85f * vis),
-            start = Offset(mx - px * half, my - py * half),
-            end = Offset(mx + px * half, my + py * half),
-            strokeWidth = half * 0.3f,
-            cap = StrokeCap.Round
-        )
     }
 }

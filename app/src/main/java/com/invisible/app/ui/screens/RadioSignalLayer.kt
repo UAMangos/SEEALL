@@ -51,11 +51,65 @@ private val SgPink = Color(0xFFFF4FD8)
 private val SgRed = Color(0xFFFF2D4A)
 private val SgAmber = Color(0xFFFFB347)
 
+/** Ближе этого расстояния станция считается «из вашего места»: одна вышка, без дуги и без второй подписи. */
+private const val SG_NEAR_KM = 150.0
+
+/** Период медленного «дыхания» вышки и расхода колец, с (4-6 с; 100 с времени кратны 5, шов цикла незаметен). */
+private const val SG_BREATH_S = 5f
+
+/** Полный круг дрейфа цвета, с. */
+private const val SG_DRIFT_S = 60f
+
+/** Опорные цвета дрейфа: голубой, фиолетовый, розовый, бирюзовый, снова голубой. Яркой зелени нет. */
+private val SG_PAL_STOPS = intArrayOf(0x39F0FF, 0x9B7BFF, 0xFF5FCF, 0x2FE3D2)
+private const val SG_PAL_N = 128
+
+private val SG_PAL_R = FloatArray(SG_PAL_N)
+private val SG_PAL_G = FloatArray(SG_PAL_N)
+private val SG_PAL_B = FloatArray(SG_PAL_N)
+
+/** Таблица палитры считается один раз: в кадре цвет берётся по индексу, без аллокаций. */
+private val SG_PAL_READY: Boolean = run {
+    val k = SG_PAL_STOPS.size
+    for (i in 0 until SG_PAL_N) {
+        val pos = i.toFloat() / SG_PAL_N * k
+        val a = pos.toInt() % k
+        val b = (a + 1) % k
+        var f = pos - pos.toInt()
+        f = f * f * (3f - 2f * f)
+        val ca = SG_PAL_STOPS[a]
+        val cb = SG_PAL_STOPS[b]
+        val ra = ((ca shr 16) and 0xFF) / 255f
+        val ga = ((ca shr 8) and 0xFF) / 255f
+        val ba = (ca and 0xFF) / 255f
+        val rb = ((cb shr 16) and 0xFF) / 255f
+        val gb = ((cb shr 8) and 0xFF) / 255f
+        val bb = (cb and 0xFF) / 255f
+        SG_PAL_R[i] = ra + (rb - ra) * f
+        SG_PAL_G[i] = ga + (gb - ga) * f
+        SG_PAL_B[i] = ba + (bb - ba) * f
+    }
+    true
+}
+
+/** Цвет палитры в точке [t] (0..1, цикл). [sat] 0..1: насыщенность (1 - как есть). Без аллокаций. */
+private fun sgPalette(t: Float, sat: Float): Color {
+    val pos = (t - floor(t)) * SG_PAL_N
+    val i0 = pos.toInt() and (SG_PAL_N - 1)
+    val i1 = (i0 + 1) and (SG_PAL_N - 1)
+    val f = pos - floor(pos)
+    val r = SG_PAL_R[i0] + (SG_PAL_R[i1] - SG_PAL_R[i0]) * f
+    val g = SG_PAL_G[i0] + (SG_PAL_G[i1] - SG_PAL_G[i0]) * f
+    val b = SG_PAL_B[i0] + (SG_PAL_B[i1] - SG_PAL_B[i0]) * f
+    val l = 0.3f * r + 0.59f * g + 0.11f * b
+    return Color(l + (r - l) * sat, l + (g - l) * sat, l + (b - l) * sat, 1f)
+}
+
 /** Число сегментов дуги (узлов на один больше). */
 private const val SG_SEG = 56
 
 /** Высота обеих вышек в радиусах шара. */
-private const val SG_TOWER_H = 0.055f
+private const val SG_TOWER_H = 0.085f
 private const val SG_PI = 3.1415927f
 private const val SG_TWO_PI = 6.2831855f
 private const val SG_DEG2RAD = 0.017453292f
@@ -126,6 +180,8 @@ class RadioSignalLayer {
     private var hasSt = false
     private var hasUser = false
     private var hasArc = false
+    /** Станция рядом с пользователем (< SG_NEAR_KM): рисуется одна вышка, без дуги и приёмной вышки. */
+    private var near = false
     private var ax = 1f
     private var ay = 0f
     private var az = 0f
@@ -175,6 +231,13 @@ class RadioSignalLayer {
     private var bassSm = 0f
     private var phase = 0f
     private var arrive = 0f
+    private var drift = 0f
+    private var driftOff = 0f
+    private var driftOffGoal = 0f
+    private var reactGoal = 0f
+    private var reactK = 0f
+    private var loudSm = 0f
+    private var tCol = SgCyan
     private var jagT = 0f
     private var rng = 0x2545F491
 
@@ -250,6 +313,7 @@ class RadioSignalLayer {
         hasUser = false
         hasArc = false
         hasMid = false
+        near = false
         if (stLat != null && stLon != null) {
             val la = stLat * SG_DEG2RAD
             val lo = stLon * SG_DEG2RAD
@@ -269,7 +333,18 @@ class RadioSignalLayer {
             bz = sin(la)
             hasUser = true
         }
+        if (hasSt) {
+            // у каждой станции свой стартовый оттенок: при смене станции цвет мягко сдвигается
+            val moved = !oldHadSt || oldAx * ax + oldAy * ay + oldAz * az < 0.99999f
+            if (moved) driftOffGoal += 0.17f
+        }
         if (hasSt && hasUser) {
+            val dd = (ax * bx + ay * by + az * bz).coerceIn(-1f, 1f)
+            near = acos(dd) * 6371.0 < SG_NEAR_KM
+        }
+        if (hasSt && hasUser && near) {
+            morphK = 1f
+        } else if (hasSt && hasUser) {
             buildNodes()
             if (hadArc) {
                 morphK = 0f
@@ -288,6 +363,11 @@ class RadioSignalLayer {
         } else {
             morphK = 1f
         }
+    }
+
+    /** Кнопка «в такт музыке»: ореол и кольца ещё и очень плавно следуют за громкостью. Выключена - только мягкое дыхание. */
+    fun setReactive(on: Boolean) {
+        reactGoal = if (on) 1f else 0f
     }
 
     /** Усиленная волна приёма у вышки пользователя (после автовозврата/в FOCUS). */
@@ -389,6 +469,17 @@ class RadioSignalLayer {
         playK += ((if (playing && !buffering) 1f else 0f) - playK) * kf
         bufK += ((if (buffering) 1f else 0f) - bufK) * kf
         bassSm += (bass.coerceIn(0f, 1f) - bassSm) * (1f - exp(-dt / 0.18f))
+        // очень сглаженная громкость: медленно нарастает, ещё медленнее спадает
+        val lb = bass.coerceIn(0f, 1f)
+        loudSm += (lb - loudSm) * (1f - exp(-dt / (if (lb > loudSm) 0.40f else 1.3f)))
+        reactK += (reactGoal - reactK) * (1f - exp(-dt / 0.5f))
+        drift += dt / SG_DRIFT_S
+        if (drift >= 1f) drift -= 1f
+        driftOff += (driftOffGoal - driftOff) * (1f - exp(-dt / 1.4f))
+        if (driftOffGoal > 50f) {
+            driftOffGoal -= 50f
+            driftOff -= 50f
+        }
 
         phase += dt * (0.30f + 0.25f * bassSm) * playK
         if (phase >= SG_SPACING) {
@@ -427,14 +518,17 @@ class RadioSignalLayer {
         if (earth.projectedRadius < 8f) return
         ensureStrokes(u)
         hz = 1f / earth.userZoom.coerceAtLeast(1f)
+        // цвет вышки станции: медленный дрейф по палитре; при включённой кнопке насыщенность чуть следует за громкостью
+        val sat = 1f - 0.18f * (1f - loudSm) * reactK
+        tCol = sgPalette(drift + driftOff, sat)
 
-        if (hasArc) {
+        if (hasArc && !near) {
             projectArc(earth, cx, cy, u)
             drawArc(ds, u, alpha)
         }
         val hs = 1f + 0.30f * bassSm * playK
         drawTower(ds, earth, ax, ay, az, cx, cy, u, alpha, hs, true, 0)
-        if (hasUser) {
+        if (hasUser && !near) {
             val ux = if (hasArc) nx[SG_SEG] else bx
             val uy = if (hasArc) ny[SG_SEG] else by
             val uz = if (hasArc) nz[SG_SEG] else bz
@@ -527,7 +621,7 @@ class RadioSignalLayer {
     }
 
     private fun drawArc(ds: DrawScope, u: Float, alpha: Float) {
-        val col = sgMix(SgCyan, SgRed, bufK)
+        val col = sgMix(tCol, SgRed, bufK)
         val flick = 1f - bufK * 0.45f * (0.5f + 0.5f * jag[5])
         val arcA = (0.30f + 0.40f * playK + 0.55f * bufK) * alpha * flick
 
@@ -548,7 +642,7 @@ class RadioSignalLayer {
 
         // эфир: три неоновых импульса от станции к пользователю
         if (playK > 0.02f) {
-            val tint = sgMix(SgCyan, SgPink, 0.55f * bassSm)
+            val tint = sgMix(tCol, SgPink, 0.55f * bassSm)
             val tail = SG_SEG * 0.14f
             for (j in 0..2) {
                 val s = phase + j * SG_SPACING
@@ -592,7 +686,7 @@ class RadioSignalLayer {
         val oy = -o[4]
         val base = Offset(bxp, byp)
         val tip = Offset(tx, ty)
-        val col = if (transmitter) SgCyan else SgPink
+        val col = if (transmitter) tCol else SgPink
 
         // основание
         ds.drawCircle(color = col, radius = 15f * u * hs, center = base, alpha = 0.10f * fade)
@@ -624,9 +718,36 @@ class RadioSignalLayer {
                 ds.drawLine(color = col, start = tip, end = Offset(tx - qx * hw + nxo * hh, ty - qy * hw + nyo * hh), strokeWidth = dishStroke.width, alpha = 0.95f * fade, cap = StrokeCap.Round)
             }
         }
+        if (transmitter) {
+            // Мягкое дыхание ореола (цикл ~5 с) и кольца, медленно расходящиеся от вышки. Пока эфир не идёт - всё спокойно гаснет.
+            val breath = 0.5f + 0.5f * sin(SG_TWO_PI * time / SG_BREATH_S)
+            val react = 1f + 0.25f * loudSm * reactK
+            val live = 0.35f + 0.65f * playK
+            val hr = (13f + 9f * breath * playK) * u * react
+            ds.drawCircle(color = col, radius = hr * 2.1f, center = tip, alpha = 0.06f * fade * live, blendMode = BlendMode.Plus)
+            ds.drawCircle(color = col, radius = hr * 1.25f, center = tip, alpha = 0.13f * fade * live, blendMode = BlendMode.Plus)
+            ds.drawCircle(color = col, radius = hr * 0.6f, center = tip, alpha = 0.26f * fade * live, blendMode = BlendMode.Plus)
+            if (playK > 0.02f) {
+                val amp = fade * playK * (1f + 0.35f * loudSm * reactK)
+                for (j in 0 until 3) {
+                    var ph = time / SG_BREATH_S + j / 3f
+                    ph -= floor(ph)
+                    val e = ph * ph * (3f - 2f * ph)
+                    val fr = 1f - ph
+                    val ra = fr * fr * 0.46f * amp
+                    if (ra > 0.01f) {
+                        val rr = (7f + 50f * e) * u * react
+                        ds.drawCircle(color = col, radius = rr, center = tip, alpha = (ra * 0.28f).coerceAtMost(1f), style = glowStroke, blendMode = BlendMode.Plus)
+                        ds.drawCircle(color = col, radius = rr, center = tip, alpha = ra.coerceAtMost(1f), style = ringStroke)
+                    }
+                }
+            }
+        }
+
         // верхушка
         ds.drawCircle(color = col, radius = 11f * u * hs, center = tip, alpha = 0.18f * fade, blendMode = BlendMode.Plus)
         ds.drawCircle(color = SgWhite, radius = 2.4f * u, center = tip, alpha = fade)
+        ds.drawCircle(color = col, radius = 4.2f * u, center = tip, alpha = 0.55f * fade, blendMode = BlendMode.Plus)
 
         // флаг страны у основания вышки
         val code = if (transmitter) stCode else userCode
@@ -701,14 +822,16 @@ fun RadioSignalLabel(
             .padding(horizontal = 9.dp, vertical = 4.dp)
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = caption,
-                color = accent,
-                fontSize = 8.sp,
-                letterSpacing = 1.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
-            )
+            if (caption.isNotBlank()) {
+                Text(
+                    text = caption,
+                    color = accent,
+                    fontSize = 8.sp,
+                    letterSpacing = 1.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
             Text(
                 text = text,
                 color = RadioInk,
