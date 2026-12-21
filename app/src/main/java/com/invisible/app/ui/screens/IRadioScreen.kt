@@ -304,6 +304,7 @@ fun IRadioScreen(
     val signal = remember { RadioSignalLayer() }
     val aurora = remember { RadioAurora() }
     val relay = remember { RadioRelaySatellite() }
+    val relayFar = remember { RadioRelaySatellite().also { it.linkStation = false; it.linkTowers = false } }
     val countryLayer = remember { RadioCountryLayer() }
     val unp = remember { DoubleArray(2) }
     val countryCache = remember { HashMap<String, List<RadioStation>>() }
@@ -643,9 +644,8 @@ fun IRadioScreen(
             signal.update(dt, player.isPlaying, player.isBuffering, bass)
             aurora.setCountry(mode == RadioMode.COUNTRY)
             aurora.update(dt, player.isPlaying, bass)
-            relay.setCountry(mode == RadioMode.COUNTRY)
-            signal.setRelay(mode == RadioMode.COUNTRY)
             relay.update(dt, player.isPlaying, bass)
+            relayFar.update(dt, player.isPlaying, bass)
             // 10 секунд без касаний и смены станции: камера COUNTRY плавно возвращается на вид с вышками и спутником
             // (загрузку и ошибку не прерываем); станция продолжает эфир.
             val countryIdle = mode == RadioMode.COUNTRY && !countryLoading && !countryError && !closeUp
@@ -760,6 +760,38 @@ fun IRadioScreen(
         label = "radioHide"
     )
     val wantDimState = rememberUpdatedState(wantDim)
+    // заставка: глобус поворачивается так, чтобы были видны обе вышки
+    LaunchedEffect(wantDim, mode) { overlay.setFocus(wantDim || mode != RadioMode.HOME) }
+    // спутник только для чужой страны (в режиме страны и на заставке); для очень дальних - два
+    LaunchedEffect(wantDim, mode, current, userSpot, nearUser) {
+        val st = current.mapLatLon()
+        val us = userSpot
+        val on = st != null && us != null && !nearUser && (wantDim || mode == RadioMode.COUNTRY)
+        var two = false
+        if (st != null && us != null) {
+            val km = RadioBrowserApi.distanceKm(st.first.toDouble(), st.second.toDouble(), us.lat, us.lon)
+            two = km > 10_000.0
+            val d = Math.PI / 180.0
+            val la1 = st.first * d
+            val lo1 = st.second * d
+            val la2 = us.lat * d
+            val lo2 = us.lon * d
+            // точка на доле f пути станция - вы (по большому кругу, приближённо через вектор)
+            fun place(sat: RadioRelaySatellite, f: Double) {
+                val x = (1 - f) * Math.cos(la1) * Math.cos(lo1) + f * Math.cos(la2) * Math.cos(lo2)
+                val y = (1 - f) * Math.cos(la1) * Math.sin(lo1) + f * Math.cos(la2) * Math.sin(lo2)
+                val z = (1 - f) * Math.sin(la1) + f * Math.sin(la2)
+                sat.setCenter((Math.atan2(z, Math.hypot(x, y)) / d).toFloat(), (Math.atan2(y, x) / d).toFloat())
+            }
+            place(relay, if (two) 0.25 else 0.5)
+            place(relayFar, 0.75)
+        }
+        relay.linkUser = !two
+        relay.peer = if (two) relayFar else null
+        relay.setCountry(on)
+        relayFar.setCountry(on && two)
+        signal.setRelay(on)
+    }
     // первое касание при скрытой плашке только возвращает её и не открывает глобус
     val swallowTap = remember { BooleanArray(1) }
     LaunchedEffect(mode, imeVisible) { lastActionMs = SystemClock.elapsedRealtime() }
@@ -860,11 +892,12 @@ fun IRadioScreen(
             overlay.draw(this, earth, cx, cy, u)
             countryLayer.draw(this, earth, cx, cy, u)
             signal.draw(this, earth, cx, cy, u, 1f)
+            relayFar.draw(this, earth, cx, cy, u, countryLayer, signal)
             relay.draw(this, earth, cx, cy, u, countryLayer, signal)
         }
 
         // плавающие подписи вышек: позиция меняется в graphicsLayer, без рекомпозиции
-        RadioSignalLabel(caption = "", text = stationLabel, layer = signal, index = 0, tick = frame, accent = RadioCyan)
+        if (!wantDim) RadioSignalLabel(caption = "", text = stationLabel, layer = signal, index = 0, tick = frame, accent = RadioCyan)
         // подписи станций страны: пул из RC_MAX Text, позиции в graphicsLayer
         RadioCountryLabels(names = countryNames, layer = countryLayer, tick = frame)
         if (userSpot != null && mode == RadioMode.FOCUS && !nearUser) {
@@ -879,7 +912,7 @@ fun IRadioScreen(
                 .padding(horizontal = 14.dp)
         ) {
             AnimatedVisibility(
-                visible = mode == RadioMode.HOME,
+                visible = mode == RadioMode.HOME && !wantDim,
                 enter = fadeIn(tween(260)) + slideInVertically(tween(260)) { -it / 3 },
                 exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 3 }
             ) {

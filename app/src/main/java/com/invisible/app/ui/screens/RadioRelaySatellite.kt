@@ -71,6 +71,12 @@ class RadioRelaySatellite {
     var visible = 0f
         private set
 
+    /** Два спутника для дальних стран: первый связан со станцией и вторым ([peer]), второй - с вами. */
+    var linkStation = true
+    var linkUser = true
+    var linkTowers = true
+    var peer: RadioRelaySatellite? = null
+
     fun setCountry(on: Boolean) {
         goal = if (on) 1f else 0f
     }
@@ -144,16 +150,20 @@ class RadioRelaySatellite {
         val sTopX = sx
         val sTopY = sy + sc * 0.1f
         val stA = signal.stTipA
-        if (stA > 0.02f) {
+        if (linkStation && stA > 0.02f) {
             val live = 0.30f + 0.70f * playK
             link(ds, signal.stTipX, signal.stTipY, sTopX, sTopY, SatCyan, 0.55f * a * stA * live, t, 0f, playK, true)
         }
         val usA = signal.usTipA
-        if (usA > 0.02f) {
+        val p = peer
+        if (p != null && p.visible > 0.02f) {
+            link(ds, sTopX, sTopY, p.screenX, p.screenY, SatCyan, 0.55f * a * p.visible, t, 0.25f, playK, true)
+        }
+        if (linkUser && usA > 0.02f) {
             val live = 0.30f + 0.70f * playK
             link(ds, sTopX, sTopY, signal.usTipX, signal.usTipY, SatPink, 0.55f * a * usA * live, t, 0.5f, playK, true)
         }
-        val n = country.count()
+        val n = if (linkTowers) country.count() else 0
         val act = country.activeIndex()
         for (i in 0 until n) {
             val ta = country.tipA(i)
@@ -164,19 +174,6 @@ class RadioRelaySatellite {
         // ---- корпус и крылья ----
         drawBody(ds, a, t)
 
-        // ---- волны антенны вниз к Земле ----
-        if (playK > 0.05f) {
-            for (j in 0 until 2) {
-                var ph = t * 0.45f + j * 0.5f
-                ph -= kotlin.math.floor(ph)
-                val fr = 1f - ph
-                val ra = fr * fr * 0.55f * a * playK
-                if (ra > 0.01f) {
-                    m(0.35f, -0.95f)
-                    ds.drawCircle(color = SatCyan, radius = (3f + 20f * ph) * u, center = Offset(gx, gy), alpha = ra.coerceAtMost(1f), style = thin)
-                }
-            }
-        }
     }
 
     /** Луч от (x0,y0) к (x1,y1) слегка изогнутой дугой; [packets] - бегущие вдоль неё световые точки. */
@@ -236,96 +233,30 @@ class RadioRelaySatellite {
         ds.drawLine(color = c, start = Offset(ax, ay), end = Offset(gx, gy), strokeWidth = wpx, alpha = al.coerceIn(0f, 1f), cap = StrokeCap.Round)
     }
 
+    // круглый спутник: металлический шар с бликом и четыре медленно вращающихся «рожка»
     private fun drawBody(ds: DrawScope, a: Float, t: Float) {
-        val u = su
-        // мягкая подсветка вокруг (спокойная)
-        ds.drawCircle(color = SatCyan, radius = sc * 1.5f, center = Offset(sx, sy), alpha = 0.05f * a, blendMode = BlendMode.Plus)
+        ds.drawCircle(color = SatCyan, radius = sc * 1.6f, center = Offset(sx, sy), alpha = 0.07f * a, blendMode = BlendMode.Plus)
+        horns(ds, a, t, false)
+        ds.drawCircle(color = SatGraphite, radius = 0.72f * sc, center = Offset(sx, sy), alpha = a)
+        ds.drawCircle(color = SatMetal, radius = 0.60f * sc, center = Offset(sx - 0.07f * sc, sy - 0.07f * sc), alpha = 0.95f * a)
+        ds.drawCircle(color = SatWhite, radius = 0.30f * sc, center = Offset(sx - 0.18f * sc, sy - 0.18f * sc), alpha = 0.55f * a)
+        ds.drawCircle(color = SatWhite, radius = 0.10f * sc, center = Offset(sx - 0.26f * sc, sy - 0.26f * sc), alpha = a)
+        ds.drawCircle(color = SatCyan, radius = 0.72f * sc, center = Offset(sx, sy), alpha = 0.8f * a, style = thin)
+        horns(ds, a, t, true)
+    }
 
-        // крылья: по три панели с каждой стороны, дальняя сторона чуть меньше (перспектива 3/4)
-        val persp = 0.13f + 0.04f * sin(0.55f * t)
-        for (side in -1..1 step 2) {
-            val sd = side.toFloat()
-            // штанга
-            seg(ds, sd * 0.5f, 0.02f, sd * 3.3f, 0.02f, Color(0xFFB8BEC8), 0.9f * a, 1.3f * u)
-            for (i in 0 until 3) {
-                val xa = 0.64f + i * 0.88f
-                val xb = xa + 0.82f
-                val ha = 0.52f * (1f + sd * persp * xa * 0.38f)
-                val hb = 0.52f * (1f + sd * persp * xb * 0.38f)
-                quad(ds, sd * xa, -ha, sd * xb, -hb, sd * xb, hb, sd * xa, ha, SatPanel, 0.97f * a)
-                // верхняя половина светлее: блик на ячейках
-                quad(ds, sd * xa, -ha, sd * xb, -hb, sd * xb, 0f, sd * xa, 0f, SatPanelLit, 0.55f * a)
-                // золотая сетка: рамка, середина и перекладины
-                seg(ds, sd * xa, -ha, sd * xb, -hb, SatGold, 0.95f * a, 1.1f * u)
-                seg(ds, sd * xb, -hb, sd * xb, hb, SatGold, 0.95f * a, 1.1f * u)
-                seg(ds, sd * xb, hb, sd * xa, ha, SatGold, 0.95f * a, 1.1f * u)
-                seg(ds, sd * xa, ha, sd * xa, -ha, SatGold, 0.95f * a, 1.1f * u)
-                val xm = (xa + xb) * 0.5f
-                val hm = (ha + hb) * 0.5f
-                seg(ds, sd * xm, -hm, sd * xm, hm, SatGold, 0.55f * a, 0.8f * u)
-                seg(ds, sd * xa, 0f, sd * xb, 0f, SatGold, 0.55f * a, 0.8f * u)
-                seg(ds, sd * xa, -ha * 0.5f, sd * xb, -hb * 0.5f, SatGold, 0.35f * a, 0.7f * u)
-                seg(ds, sd * xa, ha * 0.5f, sd * xb, hb * 0.5f, SatGold, 0.35f * a, 0.7f * u)
-            }
+    private fun horns(ds: DrawScope, a: Float, t: Float, front: Boolean) {
+        for (i in 0 until 4) {
+            val ph = t * 0.5f + i * 1.5707964f
+            val depth = sin(ph)
+            if ((depth >= 0f) != front) continue
+            val x0 = sx + cos(ph) * 0.5f * sc
+            val y0 = sy + (0.15f + 0.20f * depth) * sc
+            val x1 = sx + cos(ph) * 2.3f * sc
+            val y1 = sy + (1.25f + 0.55f * depth) * sc
+            val al = (if (front) 1f else 0.5f) * a
+            ds.drawLine(color = SatMetal, start = Offset(x0, y0), end = Offset(x1, y1), strokeWidth = 1.5f * su, alpha = al, cap = StrokeCap.Round)
+            ds.drawCircle(color = SatPink, radius = 1.8f * su, center = Offset(x1, y1), alpha = al)
         }
-
-        // корпус: передняя грань, верх и правая боковая грань
-        quad(ds, 0.5f, -0.42f, 0.64f, -0.62f, 0.64f, 0.26f, 0.5f, 0.46f, SatGraphiteSide, 0.98f * a)
-        quad(ds, -0.5f, -0.42f, -0.36f, -0.62f, 0.64f, -0.62f, 0.5f, -0.42f, SatGraphiteTop, 0.98f * a)
-        quad(ds, -0.5f, -0.42f, 0.5f, -0.42f, 0.5f, 0.46f, -0.5f, 0.46f, SatGraphite, 0.99f * a)
-        // золотая МЛИ-накладка внизу корпуса: складки через чередование оттенков
-        for (i in 0 until 5) {
-            val xa = -0.5f + i * 0.2f
-            val c = if (i % 2 == 0) SatGold else SatGoldDeep
-            quad(ds, xa, 0.20f, xa + 0.2f, 0.20f, xa + 0.2f, 0.46f, xa, 0.46f, c, 0.97f * a)
-        }
-        seg(ds, -0.5f, 0.20f, 0.5f, 0.20f, SatWhite, 0.35f * a, 0.8f * u)
-        // контур
-        seg(ds, -0.5f, -0.42f, 0.5f, -0.42f, SatWhite, 0.45f * a, 0.9f * u)
-        seg(ds, 0.5f, -0.42f, 0.5f, 0.46f, SatWhite, 0.30f * a, 0.9f * u)
-
-        // сапфировая линза
-        m(-0.12f, -0.08f)
-        val lx = gx
-        val ly = gy
-        ds.drawCircle(color = SatSapphire, radius = 0.20f * sc, center = Offset(lx, ly), alpha = 0.55f * a, blendMode = BlendMode.Plus)
-        ds.drawCircle(color = SatSapphire, radius = 0.16f * sc, center = Offset(lx, ly), alpha = 0.98f * a)
-        ds.drawCircle(color = SatMetal, radius = 0.17f * sc, center = Offset(lx, ly), alpha = 0.85f * a, style = thin)
-        m(-0.17f, -0.14f)
-        ds.drawCircle(color = SatWhite, radius = 0.045f * sc, center = Offset(gx, gy), alpha = 0.9f * a)
-
-        // параболическая антенна на штанге; чаша смотрит вниз к Земле
-        seg(ds, 0.2f, -0.5f, 0.35f, -0.95f, Color(0xFFB8BEC8), 0.95f * a, 1.3f * u)
-        val dcx = 0.35f
-        val dcy = -0.95f
-        val axx = -0.45f
-        val axy = 0.89f
-        val prx = -axy
-        val pry = axx
-        val rim = 0.42f
-        val dep = 0.18f
-        path.reset()
-        m(dcx + prx * rim, dcy + pry * rim); path.moveTo(gx, gy)
-        for (j in 1..8) {
-            val th = j * (3.1415927f / 8f)
-            val pxl = dcx + prx * rim * cos(th) - axx * dep * sin(th)
-            val pyl = dcy + pry * rim * cos(th) - axy * dep * sin(th)
-            m(pxl, pyl); path.lineTo(gx, gy)
-        }
-        path.close()
-        ds.drawPath(path = path, color = SatMetal, alpha = 0.97f * a)
-        seg(ds, dcx + prx * rim, dcy + pry * rim, dcx - prx * rim, dcy - pry * rim, SatWhite, 0.85f * a, 1.2f * u)
-        // облучатель
-        seg(ds, dcx, dcy, dcx + axx * 0.40f, dcy + axy * 0.40f, SatMetal, 0.9f * a, 1.0f * u)
-        m(dcx + axx * 0.40f, dcy + axy * 0.40f)
-        ds.drawCircle(color = SatCyan, radius = 0.07f * sc, center = Offset(gx, gy), alpha = (0.5f + 0.5f * playK) * a, blendMode = BlendMode.Plus)
-        ds.drawCircle(color = SatWhite, radius = 0.03f * sc, center = Offset(gx, gy), alpha = a)
-
-        // антенна-хлыст с мигающим огоньком
-        seg(ds, -0.35f, -0.62f, -0.55f, -1.05f, SatMetal, 0.85f * a, 0.9f * u)
-        val bl = 0.5f + 0.5f * sin(6.2831853f * t / 3f)
-        m(-0.55f, -1.05f)
-        ds.drawCircle(color = Color(0xFFFF2D4A), radius = 0.10f * sc, center = Offset(gx, gy), alpha = 0.30f * bl * a, blendMode = BlendMode.Plus)
-        ds.drawCircle(color = Color(0xFFFF2D4A), radius = 0.035f * sc, center = Offset(gx, gy), alpha = (0.35f + 0.65f * bl) * a)
     }
 }
