@@ -478,19 +478,6 @@ fun IRadioScreen(
         }
     }
 
-    // крупный план: closeUp - запрошен, closeShown - показан после перелёта камеры
-    var closeUp by remember { mutableStateOf(false) }
-    var closeShown by remember { mutableStateOf(false) }
-    LaunchedEffect(closeUp, countryRequest, countryLoading) {
-        if (!closeUp) {
-            closeShown = false
-        } else if (!closeShown && !countryLoading) {
-            earth.setZoomGoal(RADIO_FOCUS_MAX_ZOOM)
-            delay(1600)
-            closeShown = true
-        }
-    }
-
     // FOCUS -> COUNTRY (или смена страны внутри COUNTRY): камера и зум плавно идут к стране
     fun enterCountry(code: String, autoplay: Boolean = false) {
         val c = RadioBrowserApi.centerOf(code) ?: return
@@ -505,8 +492,6 @@ fun IRadioScreen(
         countryAutoplay = autoplay
         countryCode = code
         countryRequest++
-        closeShown = false
-        closeUp = true
         mode = RadioMode.COUNTRY
     }
 
@@ -517,7 +502,6 @@ fun IRadioScreen(
         overlay.setCountry(false)
         earth.setZoomGoal(1f)
         countryAutoplay = false
-        closeUp = false
         mode = RadioMode.FOCUS
         if (idle) {
             focusOnUser = true
@@ -546,7 +530,6 @@ fun IRadioScreen(
     fun playTower(st: RadioStation) {
         countryLayer.touch()
         overlay.ping()
-        closeUp = true
         if (st.id == current.id && (player.isPlaying || player.isBuffering)) return
         loaded = mergeStations(loaded, listOf(st))
         listMode = RadioListMode.AIR
@@ -648,7 +631,7 @@ fun IRadioScreen(
             relayFar.update(dt, player.isPlaying, bass)
             // 10 секунд без касаний и смены станции: камера COUNTRY плавно возвращается на вид с вышками и спутником
             // (загрузку и ошибку не прерываем); станция продолжает эфир.
-            val countryIdle = mode == RadioMode.COUNTRY && !countryLoading && !countryError && !closeUp
+            val countryIdle = mode == RadioMode.COUNTRY && !countryLoading && !countryError
             if (countryLayer.update(dt, countryIdle, countryIdle)) recenterCountry()
             overlay.applyCamera(earth)
             // потолок ручного зума радио (двойной тап и щипок не уходят выше него)
@@ -1081,24 +1064,25 @@ fun IRadioScreen(
             }
         }
 
-        if (closeShown && mode == RadioMode.COUNTRY && !countryError) {
-            // список фиксируется на страну, чтобы кнопки не менялись местами после выбора
-            val trio = remember(countryNames) {
-                val all = countryCache[countryCode].orEmpty()
-                val own = if (current.countryCode.equals(countryCode, true)) listOf(current) else emptyList()
-                (own + all).distinctBy { it.id }.take(3)
+        // вид сбоку: по тапу на глобус (с кнопками) и как заставка через 10 секунд (без кнопок)
+        if (mode != RadioMode.HOME || wantDim) {
+            if (mode != RadioMode.HOME) {
+                BackHandler {
+                    mode = RadioMode.HOME
+                }
             }
-            val dead = !player.isPlaying && !player.isBuffering &&
-                player.status !in listOf("", "ПАУЗА", "В ЭФИРЕ", "ЗВУК ЗАНЯТ")
-            val close = {
-                closeUp = false
-                countryLayer.touch()
-                recenterCountry()
-            }
-            BackHandler { close() }
-            if (trio.isNotEmpty()) {
-                RadioCloseUp(trio, current.id, player.isPlaying, player.isBuffering, dead, { playTower(it) }, close)
-            }
+            RadioSideView(
+                single = nearUser || userSpot == null,
+                stationName = current.name,
+                stationFlag = radioFlag(current.countryCode),
+                userFlag = radioFlag(userSpot?.code ?: ""),
+                playing = player.isPlaying,
+                active = player.isPlaying || player.isBuffering,
+                controls = mode != RadioMode.HOME,
+                onPrev = { prevStation?.let { playStation(it) } },
+                onToggle = { if (player.isPlaying || player.isBuffering) player.stop() else playStation(current) },
+                onNext = { nextStation?.let { playStation(it) } }
+            )
         }
 
         // FOCUS и COUNTRY: кнопка "Назад" вверху слева (или системный BackHandler выше): COUNTRY -> FOCUS -> HOME
@@ -1120,13 +1104,9 @@ fun IRadioScreen(
                         .border(1.dp, RadioGlassEdge, RoundedCornerShape(24.dp))
                         .semantics { contentDescription = "Назад" }
                         .clickable(role = Role.Button) {
-                            if (mode == RadioMode.COUNTRY) {
-                                leaveCountry()
-                            } else {
-                                focusOnUser = false
-                                signal.setUserFocus(false)
-                                mode = RadioMode.HOME
-                            }
+                            focusOnUser = false
+                            signal.setUserFocus(false)
+                            mode = RadioMode.HOME
                         }
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center
