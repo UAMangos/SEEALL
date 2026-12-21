@@ -763,8 +763,8 @@ class RadioSignalLayer {
         val dy = ty - byp
         val len = sqrt(dx * dx + dy * dy)
 
-        // вышка-маяк: кольцо на земле, конус света, парящий кристалл с орбитой (вместо мачты с перекладинами)
-        RadioBeacon.draw(
+        // неоновая решётчатая радиобашня
+        RadioTower.draw(
             ds, bxp, byp, tx, ty, ox, oy, bvz, u0, col, fade, time,
             if (transmitter) 0f else 2.3f, if (transmitter) 1.3f else 1.15f, 0.35f + 0.65f * playK
         )

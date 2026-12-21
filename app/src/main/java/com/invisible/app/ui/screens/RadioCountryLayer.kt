@@ -308,8 +308,8 @@ class RadioCountryLayer {
                 continue
             }
 
-            // вышка-маяк: кольцо на земле, конус света и парящий кристалл (без мачт и перекладин)
-            RadioBeacon.draw(ds, bx, by, tx, ty, o[3], -o[4], vz, u, col, a, t, i * 1.9f, 1.15f)
+            // неоновая решётчатая радиобашня
+            RadioTower.draw(ds, bx, by, tx, ty, o[3], -o[4], vz, u, col, a, t, i * 1.9f, 1.15f)
             tpx[i] = tx
             tpy[i] = ty
             tpa[i] = a
