@@ -1800,20 +1800,6 @@ private fun TargetCard(
                 .padding(end = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val mapCtx = LocalContext.current
-            Neon3DButton(
-                color = NeonGreen,
-                onClick = {
-                    AudioEngine.click()
-                    openInMaps(mapCtx, info.lat, info.lon, info.title)
-                },
-                depth = 4.dp,
-                cornerRadius = 12.dp,
-                horizontalPadding = 14.dp,
-                verticalPadding = 7.dp
-            ) {
-                Text(text = "Карта", style = BtnTextStyle, maxLines = 1, softWrap = false)
-            }
             Spacer(Modifier.weight(1f))
             if (orthodromeEnabled) {
                 // красная, компактнее и правее

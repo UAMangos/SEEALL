@@ -1,8 +1,6 @@
 package com.invisible.app.ui.screens
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import com.invisible.app.compass.Place
 import com.invisible.app.compass.PlaceNames
 import kotlin.math.abs
@@ -63,18 +61,4 @@ internal fun planetTitle(p: Place): String {
     val star = if (isCapitalPlace(p)) "★ " else ""
     val country = p.countryName?.takeIf { it.isNotBlank() } ?: return star + p.title
     return "$star${p.ru} · ${shortCountry(country)}"
-}
-
-/** Открывает точку в Google Maps; если приложения нет, в любой карте или браузере. API-ключ не нужен. */
-internal fun openInMaps(context: Context, lat: Double, lon: Double, label: String) {
-    val geo = Uri.parse("geo:$lat,$lon?q=$lat,$lon(${Uri.encode(label)})")
-    val web = Uri.parse("https://www.google.com/maps/search/?api=1&query=$lat,$lon")
-    val tries = listOf(
-        Intent(Intent.ACTION_VIEW, geo).setPackage("com.google.android.apps.maps"),
-        Intent(Intent.ACTION_VIEW, geo),
-        Intent(Intent.ACTION_VIEW, web)
-    )
-    for (intent in tries) {
-        if (runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return
-    }
 }
