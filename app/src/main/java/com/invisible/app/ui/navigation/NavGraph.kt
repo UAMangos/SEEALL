@@ -20,6 +20,7 @@ import com.invisible.app.ui.screens.HomeScreen
 import com.invisible.app.ui.screens.IRadioScreen
 import com.invisible.app.ui.screens.MailScreen
 import com.invisible.app.ui.screens.PlanetAtlasScreen
+import com.invisible.app.ui.screens.RelaxScreen
 import com.invisible.app.ui.screens.SettingsScreen
 import com.invisible.app.ui.screens.WeatherScreen
 import com.invisible.app.ui.screens.WifiRadarScreen
@@ -64,6 +65,7 @@ fun AppNavGraph() {
             )
         }
         composable("atlas") { PlanetAtlasScreen(onBack = { navController.popBackStack() }) }
+        composable("relax") { RelaxScreen(onBack = { navController.popBackStack() }) }
         composable("iradio") { IRadioScreen(onBackPress = { navController.popBackStack() }, lifecycleOwner = LocalLifecycleOwner.current) }
         composable("settings") { SettingsScreen(onBack = { navController.popBackStack() }) }
         composable("mail") {

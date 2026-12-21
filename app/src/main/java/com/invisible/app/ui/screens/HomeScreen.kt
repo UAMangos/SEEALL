@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -207,6 +208,7 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
                         NeonTile("Планета", "атлас · города мира", ATLAS_KIND, phaseState, 0.50f, side) { onNavigate("atlas") }
+                        NeonTile("Relax", "отдых · факты · загадки", RELAX_KIND, phaseState, 0.10f, side) { onNavigate("relax") }
                     }
                 }
             }
@@ -404,6 +406,9 @@ private const val IRADIO_KIND = 7
 /** Индекс значка плитки «Планета» (3D-глобус, атлас мира) в drawTileIcon. */
 private const val ATLAS_KIND = 8
 
+/** Индекс значка плитки Relax (лотос) в drawTileIcon. */
+private const val RELAX_KIND = 9
+
 @Composable
 private fun NeonTile(
     title: String,
@@ -475,6 +480,7 @@ private fun NeonTile(
                             COMPASS_KIND -> 3
                             IRADIO_KIND -> 5
                             ATLAS_KIND -> 2
+                            RELAX_KIND -> 5
                             else -> kind
                         }
                     )
@@ -737,6 +743,24 @@ private fun NeonTile(
     }
 }
 
+/** Один лепесток лотоса: две дуги, сходящиеся внизу в [bottom] и вверху на высоте [h]. */
+private fun DrawScope.lotusPetal(color: Color, bottom: Offset, h: Float, sw: Float) {
+    val r = h * 0.75f
+    val half = h * 0.5f
+    val d = kotlin.math.sqrt(r * r - half * half)
+    val th = Math.toDegrees(kotlin.math.asin((half / r).toDouble())).toFloat()
+    val midY = bottom.y - half
+    val st = Stroke(sw, cap = StrokeCap.Round)
+    drawArc(
+        color = color, startAngle = -th, sweepAngle = 2f * th, useCenter = false,
+        topLeft = Offset(bottom.x - d - r, midY - r), size = Size(r * 2f, r * 2f), style = st
+    )
+    drawArc(
+        color = color, startAngle = 180f - th, sweepAngle = 2f * th, useCenter = false,
+        topLeft = Offset(bottom.x + d - r, midY - r), size = Size(r * 2f, r * 2f), style = st
+    )
+}
+
 private fun DrawScope.drawTileIcon(kind: Int, color: Color, c: Offset, s: Float, sw: Float) {
     val cap = StrokeCap.Round
     when (kind) {
@@ -932,6 +956,19 @@ private fun DrawScope.drawTileIcon(kind: Int, color: Color, c: Offset, s: Float,
                 topLeft = Offset(c.x - r * 1.28f, c.y - r * 0.34f),
                 size = Size(r * 2.56f, r * 0.68f),
                 style = Stroke(sw * 0.8f, cap = cap)
+            )
+        }
+        RELAX_KIND -> { // Relax: лотос из трёх лепестков над линией воды
+            val bottom = Offset(c.x, c.y + s * 0.42f)
+            lotusPetal(color, bottom, s * 1.0f, sw * 0.9f)
+            rotate(-42f, pivot = bottom) { lotusPetal(color, bottom, s * 0.86f, sw * 0.9f) }
+            rotate(42f, pivot = bottom) { lotusPetal(color, bottom, s * 0.86f, sw * 0.9f) }
+            drawLine(
+                color,
+                Offset(c.x - s * 0.62f, bottom.y + sw * 2f),
+                Offset(c.x + s * 0.62f, bottom.y + sw * 2f),
+                sw * 0.8f,
+                cap = cap
             )
         }
         else -> { // вышка
