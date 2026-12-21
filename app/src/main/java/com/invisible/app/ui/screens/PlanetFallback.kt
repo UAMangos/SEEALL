@@ -114,7 +114,7 @@ internal fun planetFailReason(status: String, spoof: Int): String = when {
 
 /** Город является столицей: совпали имя и координаты со встроенной таблицей столиц. */
 internal fun isCapitalPlace(p: com.invisible.app.compass.Place): Boolean =
-    !p.isCountry && CAPITALS.values.any {
+    !p.isCountry && PlanetCapitals.isCapital(p) || !p.isCountry && CAPITALS.values.any {
         kotlin.math.abs(it.lat - p.lat) < 0.3 && kotlin.math.abs(it.lon - p.lon) < 0.3 && (it.name == p.ru || it.name == p.en)
     }
 

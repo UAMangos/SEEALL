@@ -393,20 +393,24 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     var allCountries by remember { mutableStateOf(labelPrefs.getBoolean("labels_on", true)) }
     var zoomHandsMs by remember { mutableLongStateOf(0L) }
     var colHidden by remember { mutableStateOf(false) }
+    var globeMoving by remember { mutableStateOf(false) }
     var earthMoved by remember { mutableStateOf(false) }
     var zoomedIn by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var borders by remember { mutableStateOf<PlanetBorders?>(null) }
     LaunchedEffect(Unit) { borders = withContext(Dispatchers.IO) { PlanetBorders.load(context.applicationContext) } }
     // Пока приближают пальцами (и ещё 1,5 с после) правый столбик скрыт. При входе поиск свёрнут.
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { PlanetCapitals.load(context.applicationContext) } }
     LaunchedEffect(fullscreen) {
         searchExpanded = false
+        globeMoving = false
+        zoomHandsMs = 0L
         zoomedIn = false
         colHidden = false
         earthMoved = false
         while (fullscreen) {
-            delay(200)
-            colHidden = System.currentTimeMillis() - zoomHandsMs < 1_500L
+            delay(100)
+            colHidden = globeMoving || System.currentTimeMillis() - zoomHandsMs < 1_000L
         }
     }
 
@@ -747,6 +751,18 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             }
         }
     }
+    // 5 с бездействия: пустая строка поиска сворачивается
+    LaunchedEffect(fullscreen, searchExpanded) {
+        lastActMs = System.currentTimeMillis()
+        while (fullscreen && searchExpanded) {
+            delay(400)
+            if (query.isEmpty() && countryPick == null && System.currentTimeMillis() - lastActMs >= 5_000L) {
+                searchExpanded = false
+                focus.clearFocus()
+                keyboard?.hide()
+            }
+        }
+    }
     LaunchedEffect(wantSearchFocus, searchExpanded) {
         if (wantSearchFocus && searchExpanded) {
             delay(60)
@@ -776,7 +792,8 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 val found = repo.suggestLocal(city.name).places
                     .filter { !it.isCountry && abs(it.lat - city.lat) < 0.5 && abs(it.lon - city.lon) < 0.5 }
                     .minByOrNull { abs(it.lat - city.lat) + abs(it.lon - city.lon) }
-                if (found != null) {
+                    ?: Place(city.name, city.name, city.lat, city.lon, "", false)
+                run {
                     choosePlace(found)
                     cardHidden = false
                     lastActMs = System.currentTimeMillis()
@@ -809,7 +826,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             ))
             "$distStr · ${((az + 360.0) % 360.0).roundToInt() % 360}°"
         }
-        TargetCardInfo(sel?.title ?: "Координаты", targetLat, targetLon, timeStr, distFull)
+        TargetCardInfo(sel?.let { planetTitle(it) } ?: "Координаты", targetLat, targetLon, timeStr, distFull)
     } else null
     val liveSuggestionsUi = SuggestionsUi(countryPick, countryLoading, searchLoading || !searchSettled, visiblePlaces, countryError)
     // Последние непустые данные: нужны, чтобы карточка и панель успели анимированно уйти при закрытии.
@@ -856,20 +873,40 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             animationSpec = tween(300, easing = FastOutSlowInEasing),
             label = "fsBottom"
         )
+        // Палец двигает глобус: всё прячется и потом возвращается свёрнутым.
+        val onGlobeMove = {
+            if (!globeMoving) {
+                globeMoving = true
+                colHidden = true
+                searchExpanded = false
+                countryPick = null
+                cardHidden = true
+                focus.clearFocus()
+                keyboard?.hide()
+            }
+            zoomHandsMs = System.currentTimeMillis()
+            lastActMs = zoomHandsMs
+        }
         val canvasMod = if (fullscreen) {
             Modifier
                 .fillMaxSize()
                 .pointerInput(earth) {
                     detectGlobeGestures(
                         onStart = { earthMoved = true; earth.beginDrag() },
-                        onDrag = { d -> earth.dragBy(d.x, d.y) },
+                        onDrag = { d -> onGlobeMove(); earth.dragBy(d.x, d.y) },
                         onZoom = { z ->
-                            zoomHandsMs = System.currentTimeMillis()
+                            onGlobeMove()
                             earthMoved = true
-                            lastActMs = zoomHandsMs
                             earth.zoomBy(z) },
-                        onRotate = { r -> earth.rotateBy(r) },
-                        onEnd = { earth.endDrag() },
+                        onRotate = { r -> onGlobeMove(); earth.rotateBy(r) },
+                        onEnd = {
+                            if (globeMoving) {
+                                globeMoving = false
+                                zoomHandsMs = System.currentTimeMillis()
+                                lastActMs = zoomHandsMs
+                            }
+                            earth.endDrag()
+                        },
                         onDoubleTap = { earth.toggleZoom() },
                         onTap = { pos -> tapHandler.value(pos) }
                     )
@@ -1096,6 +1133,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                                 onValueChange = {
                                     query = it
                                     countryPick = null
+                                    lastActMs = System.currentTimeMillis()
                                 },
                                 singleLine = true,
                                 textStyle = UiText.copy(color = Color.White, fontSize = 14.sp),
@@ -1210,7 +1248,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     }
 
                     AnimatedVisibility(
-                        visible = showSuggestions,
+                        visible = showSuggestions && !colHidden,
                         enter = fadeIn(tween(160)) + expandVertically(tween(200), expandFrom = Alignment.Top),
                         exit = fadeOut(tween(120)) + shrinkVertically(tween(180), shrinkTowards = Alignment.Top)
                     ) {
@@ -1235,7 +1273,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
 
                     Spacer(Modifier.weight(1f))
                     AnimatedVisibility(
-                        visible = hasTarget && !cardHidden,
+                        visible = hasTarget && !cardHidden && !colHidden,
                         enter = fadeIn(tween(200)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 3 },
                         exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 4 },
                         modifier = Modifier.onGloballyPositioned {
@@ -1255,7 +1293,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     }
                     // «Язычок» со скрытой плашки: тап возвращает её на место.
                     AnimatedVisibility(
-                        visible = hasTarget && cardHidden,
+                        visible = hasTarget && cardHidden && !colHidden,
                         enter = fadeIn(tween(200)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it },
                         exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it },
                         modifier = Modifier
@@ -1295,7 +1333,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
 
                 // Подсказка пустого состояния: плавно исчезает, как только появилась цель/поиск/подсказки.
                 AnimatedVisibility(
-                    visible = !hasTarget && query.isBlank() && !searchFocused && !showSuggestions,
+                    visible = !hasTarget && query.isBlank() && !searchFocused && !showSuggestions && !colHidden,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 18.dp),
@@ -1540,12 +1578,12 @@ private fun SuggestionsPanel(
                     )
                 }
                 Text(
-                    text = "Города: ${countryPick.ru}",
+                    text = planetTitle(countryPick),
                     modifier = Modifier
                         .weight(1f)
                         .padding(start = 4.dp, end = 12.dp),
                     style = UiText.copy(color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1684,7 +1722,7 @@ private fun TargetCard(
                 text = info.title,
                 modifier = Modifier.weight(1f),
                 style = UiText.copy(color = NeonAmber, fontSize = 15.sp, fontWeight = FontWeight.Bold, shadow = neonGlow(NeonAmber)),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Box(
@@ -1762,6 +1800,20 @@ private fun TargetCard(
                 .padding(end = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val mapCtx = LocalContext.current
+            Neon3DButton(
+                color = NeonGreen,
+                onClick = {
+                    AudioEngine.click()
+                    openInMaps(mapCtx, info.lat, info.lon, info.title)
+                },
+                depth = 4.dp,
+                cornerRadius = 12.dp,
+                horizontalPadding = 14.dp,
+                verticalPadding = 7.dp
+            ) {
+                Text(text = "Карта", style = BtnTextStyle, maxLines = 1, softWrap = false)
+            }
             Spacer(Modifier.weight(1f))
             if (orthodromeEnabled) {
                 // красная, компактнее и правее
