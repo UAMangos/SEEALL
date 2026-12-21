@@ -155,7 +155,7 @@ private fun neonGlow(c: Color) = Shadow(color = c.copy(alpha = 0.75f), offset = 
 
 private val MONTHS_SHORT = arrayOf("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
 private const val EARTH_KM = 6371.0088
-private const val ORTHO_OFF_LABEL = "провести ортодромию"
+private const val ORTHO_OFF_LABEL = "построить ортодромию"
 private const val ORTHO_ON_LABEL = "отключить"
 
 /** Основной шрифт надписей — Manrope, без раздутого межбуквенного интервала. */
@@ -519,14 +519,14 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         } else {
             // сначала города из встроенного списка (мгновенно), затем добавляем найденные в интернете
             val local = repo.localCitiesOf(cp)
-            countryCities = local
+            countryCities = capitalFirst(local)
             countryLoading = local.isEmpty()
             val full = repo.citiesOf(cp)
-            countryCities = full.places
+            countryCities = capitalFirst(full.places)
             countryError = full.remoteFailed && full.places.isEmpty()
             countryLoading = false
             // одноимённым городам списка дописываем область (по одному запросу в секунду, в фоне)
-            repo.fillRegions(full.places) { upd -> countryCities = upd }
+            repo.fillRegions(full.places) { upd -> countryCities = capitalFirst(upd) }
         }
     }
 
@@ -732,7 +732,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     LaunchedEffect(fullscreen, hasTarget, cardHidden) {
         while (fullscreen && hasTarget && !cardHidden) {
             delay(500)
-            if (System.currentTimeMillis() - lastActMs >= 4_000L && !searchFocused) cardHidden = true
+            if (System.currentTimeMillis() - lastActMs >= (if (orthodromeEnabled) 6_000L else 4_000L) && !searchFocused) cardHidden = true
         }
     }
     // 5 с без касаний: Земля возвращается в исходное положение (кроме ортодромии и открытого поиска)
@@ -769,7 +769,21 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 }
             }
         }
-        name != null
+        // тап по городу: открывается плашка с кнопкой ортодромии
+        val city = if (name == null) labelLayer?.cityAt(pos.x, pos.y, u) else null
+        if (city != null) {
+            scope.launch {
+                val found = repo.suggestLocal(city.name).places
+                    .filter { !it.isCountry && abs(it.lat - city.lat) < 0.5 && abs(it.lon - city.lon) < 0.5 }
+                    .minByOrNull { abs(it.lat - city.lat) + abs(it.lon - city.lon) }
+                if (found != null) {
+                    choosePlace(found)
+                    cardHidden = false
+                    lastActMs = System.currentTimeMillis()
+                }
+            }
+        }
+        name != null || city != null
     })
 
     val liveTargetInfo: TargetCardInfo? = if (targetLat != null && targetLon != null) {
@@ -784,7 +798,18 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 .withZone(ZoneOffset.ofHours(offsetHours))
                 .format(Instant.ofEpochMilli(nowMs))
         }
-        TargetCardInfo(sel?.title ?: "Координаты", targetLat, targetLon, timeStr, distStr)
+        // с ортодромией добавляем начальный азимут (курс от моей точки по большому кругу)
+        val distFull = if (!orthodromeEnabled || km < 1.0) distStr else {
+            val f1 = Math.toRadians(myLat)
+            val f2 = Math.toRadians(targetLat)
+            val dl = Math.toRadians(targetLon - myLon)
+            val az = Math.toDegrees(kotlin.math.atan2(
+                kotlin.math.sin(dl) * kotlin.math.cos(f2),
+                kotlin.math.cos(f1) * kotlin.math.sin(f2) - kotlin.math.sin(f1) * kotlin.math.cos(f2) * kotlin.math.cos(dl)
+            ))
+            "$distStr · ${((az + 360.0) % 360.0).roundToInt() % 360}°"
+        }
+        TargetCardInfo(sel?.title ?: "Координаты", targetLat, targetLon, timeStr, distFull)
     } else null
     val liveSuggestionsUi = SuggestionsUi(countryPick, countryLoading, searchLoading || !searchSettled, visiblePlaces, countryError)
     // Последние непустые данные: нужны, чтобы карточка и панель успели анимированно уйти при закрытии.
@@ -1594,7 +1619,7 @@ private fun SuggestionsPanel(
                 )
             }
             else -> {
-                for (p in visiblePlaces) {
+                for (p in capitalFirst(visiblePlaces)) {
                     val subHint = p.placeHint
                     Row(
                         modifier = Modifier
@@ -1620,7 +1645,7 @@ private fun SuggestionsPanel(
                             }
                         }
                         Text(
-                            text = if (p.isCountry) "страна" else "город",
+                            text = if (p.isCountry) "страна" else if (isCapitalPlace(p)) "★ столица" else "город",
                             style = UiText.copy(
                                 color = if (p.isCountry) Accent else Cyan,
                                 fontSize = 11.sp,

@@ -34,6 +34,33 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
     private val hitXY = FloatArray(RECTS * 2)
     private var hits = 0
 
+    class CityHit(val name: String, val lat: Double, val lon: Double)
+
+    private val cityXY = FloatArray(RECTS * 2)
+    private val cityIdx = IntArray(RECTS)
+    private var cityHits = 0
+
+    /** Подписанный город под пальцем или null. */
+    fun cityAt(x: Float, y: Float, u: Float): CityHit? {
+        var best = -1
+        var bestD = 28f * u * 28f * u
+        for (i in 0 until cityHits) {
+            // берём ближайшее из двух: точка города или начало его подписи
+            val dx = cityXY[i * 2] - x
+            val dy = cityXY[i * 2 + 1] - y
+            val dx2 = dx + 26f * u
+            val d = minOf(dx * dx + dy * dy, dx2 * dx2 + dy * dy)
+            if (d < bestD) { bestD = d; best = cityIdx[i] }
+        }
+        if (best < 0) return null
+        val e = entries[best]
+        return CityHit(
+            e.short,
+            Math.toDegrees(kotlin.math.asin(e.ez.toDouble().coerceIn(-1.0, 1.0))),
+            Math.toDegrees(kotlin.math.atan2(e.ey.toDouble(), e.ex.toDouble()))
+        )
+    }
+
     /** Название страны под пальцем или null. */
     fun countryAt(x: Float, y: Float, u: Float): String? {
         var best: String? = null
@@ -85,6 +112,7 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
         sel: PlanetSelLabel?, avoid: FloatArray, avoidN: Int, all: Boolean
     ) {
         hits = 0
+        cityHits = 0
         if (alpha <= 0.02f || earth.projectedRadius < 40f) return
         ensurePaints(u)
         val zoom = earth.userZoom
@@ -174,6 +202,7 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
             if (r > w - 2f * u) continue
             if (hit(n, l - 8f * u, t, r, b)) continue
             n = addRect(n, l - 8f * u, t, r, b)
+            if (cityHits < RECTS) { cityIdx[cityHits] = i; cityXY[cityHits * 2] = x; cityXY[cityHits * 2 + 1] = y; cityHits++ }
             val fade = ((depth - 0.12f) / 0.2f).coerceIn(0f, 1f) * fadeIn * alpha
             dotPaint.color = 0xFFFFFFFF.toInt()
             dotPaint.alpha = (230 * fade).toInt()

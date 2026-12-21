@@ -111,3 +111,13 @@ internal fun planetFailReason(status: String, spoof: Int): String = when {
     status.startsWith("Включите") -> "геолокация выключена в телефоне"
     else -> "нет сигнала GPS"
 }
+
+/** Город является столицей: совпали имя и координаты со встроенной таблицей столиц. */
+internal fun isCapitalPlace(p: com.invisible.app.compass.Place): Boolean =
+    !p.isCountry && CAPITALS.values.any {
+        kotlin.math.abs(it.lat - p.lat) < 0.3 && kotlin.math.abs(it.lon - p.lon) < 0.3 && (it.name == p.ru || it.name == p.en)
+    }
+
+/** Страна, затем столица, затем остальные (порядок внутри групп сохраняется). */
+internal fun capitalFirst(list: List<com.invisible.app.compass.Place>): List<com.invisible.app.compass.Place> =
+    list.sortedBy { if (it.isCountry) 0 else if (isCapitalPlace(it)) 1 else 2 }
