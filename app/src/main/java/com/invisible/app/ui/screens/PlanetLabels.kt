@@ -117,17 +117,19 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
             }
         }
 
+        if (!all) return // подписи выключены: остаётся только выбранное место
+
         // страны: только на дальнем плане, плавно гаснут при приближении
-        countryPaint.textSize = (if (all) 9f else 11f) * u
+        countryPaint.textSize = 11f * u
         wCountry.clear()
-        val countryA = if (all) alpha else ((COUNTRY_FADE_END - zoom) / 0.7f).coerceIn(0f, 1f) * alpha
+        val countryA = alpha
         if (countryA > 0.02f) {
             for (i in 0 until countryCount) {
-                if (n >= (if (all) RECTS else MAX_LABELS)) break
+                if (n >= MAX_LABELS) break
                 val e = entries[i]
                 earth.project(e.ex, e.ey, e.ez, cx, cy, out)
                 val depth = out[2]
-                if (depth < (if (all) 0.15f else 0.25f)) continue
+                if (depth < 0.25f) continue
                 val x = out[0]
                 val y = out[1]
                 val tw = width(countryPaint, e.short)
@@ -137,14 +139,8 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
                 val r = x + tw / 2f
                 val b = y + 5f * u
                 val busy = hit(n, l, t, r, b)
-                if (busy && !all) continue
+                if (busy) continue
                 if (hits < RECTS) { hitName[hits] = e.short; hitXY[hits * 2] = x; hitXY[hits * 2 + 1] = y; hits++ }
-                if (busy) {
-                    dotPaint.color = 0xFF9FEFFF.toInt()
-                    dotPaint.alpha = (180 * alpha).toInt()
-                    canvas.drawCircle(x, y, 1.6f * u, dotPaint)
-                    continue
-                }
                 n = addRect(n, l, t, r, b)
                 val fade = ((depth - 0.15f) / 0.25f).coerceIn(0f, 1f)
                 countryPaint.color = 0xFF9FEFFF.toInt()
@@ -153,15 +149,13 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
             }
         }
 
-        if (all) return
-
         // города: ярусы по приближению; список уже отсортирован по важности
         val withCountry = zoom >= COUNTRY_IN_LABEL_ZOOM
         var maxTier = 0
         for (t in 1..4) if (zoom >= TIER_ZOOM[t - 1]) maxTier = t
         if (maxTier == 0) return
         for (i in countryCount until entries.size) {
-            if (n >= MAX_LABELS) break
+            if (n >= RECTS) break
             val e = entries[i]
             if (e.tier > maxTier) break
             val fadeIn = ((zoom - TIER_ZOOM[e.tier - 1]) / 0.5f).coerceIn(0f, 1f)

@@ -72,6 +72,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -386,24 +387,26 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     var wantSearchFocus by remember { mutableStateOf(false) }
     val searchFocusReq = remember { FocusRequester() }
 
-    var allCountries by remember { mutableStateOf(false) }
+    // подписи стран и городов: вкл/выкл, выбор запоминается
+    val planetCtx = androidx.compose.ui.platform.LocalContext.current
+    val labelPrefs = remember { planetCtx.getSharedPreferences("planet_ui", android.content.Context.MODE_PRIVATE) }
+    var allCountries by remember { mutableStateOf(labelPrefs.getBoolean("labels_on", true)) }
+    var zoomHandsMs by remember { mutableLongStateOf(0L) }
+    var colHidden by remember { mutableStateOf(false) }
+    var earthMoved by remember { mutableStateOf(false) }
     var zoomedIn by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var borders by remember { mutableStateOf<PlanetBorders?>(null) }
     LaunchedEffect(Unit) { borders = withContext(Dispatchers.IO) { PlanetBorders.load(context.applicationContext) } }
-    // Приблизили - строка поиска сворачивается в кнопку; отдалили - возвращается. Два порога против мигания.
+    // Пока приближают пальцами (и ещё 1,5 с после) правый столбик скрыт. При входе поиск свёрнут.
     LaunchedEffect(fullscreen) {
+        searchExpanded = false
         zoomedIn = false
+        colHidden = false
+        earthMoved = false
         while (fullscreen) {
-            delay(150)
-            val z = earth.userZoom
-            if (!zoomedIn && z > 1.5f) {
-                zoomedIn = true
-                if (!searchFocused && countryPick == null) searchExpanded = false
-            } else if (zoomedIn && z < 1.2f) {
-                zoomedIn = false
-                searchExpanded = true
-            }
+            delay(200)
+            colHidden = System.currentTimeMillis() - zoomHandsMs < 1_500L
         }
     }
 
@@ -729,7 +732,19 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     LaunchedEffect(fullscreen, hasTarget, cardHidden) {
         while (fullscreen && hasTarget && !cardHidden) {
             delay(500)
-            if (System.currentTimeMillis() - lastActMs >= 10_000L && !searchFocused) cardHidden = true
+            if (System.currentTimeMillis() - lastActMs >= 4_000L && !searchFocused) cardHidden = true
+        }
+    }
+    // 5 с без касаний: Земля возвращается в исходное положение (кроме ортодромии и открытого поиска)
+    LaunchedEffect(fullscreen) {
+        while (fullscreen) {
+            delay(400)
+            if (earthMoved && !orthodromeEnabled && !searchExpanded && !searchFocused &&
+                System.currentTimeMillis() - lastActMs >= 5_000L
+            ) {
+                earthMoved = false
+                earth.recenter()
+            }
         }
     }
     LaunchedEffect(wantSearchFocus, searchExpanded) {
@@ -821,9 +836,13 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 .fillMaxSize()
                 .pointerInput(earth) {
                     detectGlobeGestures(
-                        onStart = { earth.beginDrag() },
+                        onStart = { earthMoved = true; earth.beginDrag() },
                         onDrag = { d -> earth.dragBy(d.x, d.y) },
-                        onZoom = { z -> earth.zoomBy(z) },
+                        onZoom = { z ->
+                            zoomHandsMs = System.currentTimeMillis()
+                            earthMoved = true
+                            lastActMs = zoomHandsMs
+                            earth.zoomBy(z) },
                         onRotate = { r -> earth.rotateBy(r) },
                         onEnd = { earth.endDrag() },
                         onDoubleTap = { earth.toggleZoom() },
@@ -985,6 +1004,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 val listMaxHeight = (maxHeight - 310.dp).coerceIn(140.dp, 340.dp)
                 Column(Modifier.fillMaxSize()) {
                     FullTopBar(
+                        hideMy = colHidden,
                         myTime = myTime,
                         myDate = myDate,
                         onBack = { goBack() },
@@ -996,7 +1016,8 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     )
                     Spacer(Modifier.height(10.dp))
 
-                    val showSearchField = searchExpanded || (!hasTarget && !zoomedIn)
+                    if (!colHidden) {
+                    val showSearchField = searchExpanded
                     if (showSearchField) {
                     val searchShape = RoundedCornerShape(12.dp)
                     val focusGlow = searchFocusState.value
@@ -1112,13 +1133,14 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                             .fillMaxWidth()
                             .padding(top = 8.dp)
                             .onGloballyPositioned { fsSearchBottomPx = it.boundsInRoot().bottom - rootTop },
-                        horizontalArrangement = Arrangement.Start
+                        horizontalArrangement = Arrangement.End
                     ) {
                         Neon3DButton(
                             color = if (allCountries) NeonGreen else Cyan,
                             onClick = {
                                 AudioEngine.click()
                                 allCountries = !allCountries
+                                labelPrefs.edit().putBoolean("labels_on", allCountries).apply()
                             },
                             depth = 4.dp,
                             cornerRadius = 12.dp,
@@ -1126,12 +1148,14 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                             verticalPadding = 7.dp
                         ) {
                             Text(
-                                text = if (allCountries) "Все страны: вкл" else "Все страны: выкл",
+                                text = if (allCountries) "подписи: вкл" else "подписи: выкл",
                                 style = UiText.copy(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold),
                                 maxLines = 1,
                                 softWrap = false
                             )
                         }
+                    }
+
                     }
 
                     val pc = parsedCoords
@@ -1391,6 +1415,7 @@ private fun MainInfoBlock(
 
 @Composable
 private fun FullTopBar(
+    hideMy: Boolean,
     myTime: String,
     myDate: String,
     onBack: () -> Unit,
@@ -1426,14 +1451,15 @@ private fun FullTopBar(
         )
         Neon3DButton(
             color = NeonGreen,
-            onClick = onMyPoint,
+            onClick = { if (!hideMy) onMyPoint() },
+            modifier = Modifier.graphicsLayer { alpha = if (hideMy) 0f else 1f },
             depth = 4.dp,
             cornerRadius = 12.dp,
             horizontalPadding = 10.dp,
             verticalPadding = 7.dp
         ) {
             Text(
-                text = "Моя точка",
+                text = "моя точка",
                 style = UiText.copy(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold),
                 maxLines = 1,
                 softWrap = false
