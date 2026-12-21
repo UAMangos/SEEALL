@@ -7,7 +7,6 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.invisible.app.ui.screens.RadioStation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -74,46 +73,6 @@ object SettingsRepository {
     suspend fun setPulseEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.invisibleDataStore.edit { prefs -> prefs[PULSE_ENABLED] = enabled }
     }
-
-    // ─── «♥ Свои» радиостанции из Radio Browser ───
-
-    private val RADIO_FAVORITES = stringPreferencesKey("radio_favorites")
-
-    /** Любимые станции (♥), сохраняются в DataStore как JSON-массив. */
-    fun radioFavorites(context: Context): Flow<List<RadioStation>> =
-        context.applicationContext.invisibleDataStore.data
-            .map { prefs -> RadioStation.jsonToArray(prefs[RADIO_FAVORITES]) }
-            .catch { emit(emptyList()) }
-
-    suspend fun saveRadioFavorites(context: Context, stations: List<RadioStation>) {
-        context.applicationContext.invisibleDataStore.edit { prefs ->
-            if (stations.isEmpty()) prefs.remove(RADIO_FAVORITES)
-            else prefs[RADIO_FAVORITES] = RadioStation.arrayToJson(stations)
-        }
-    }
-
-    /**
-     * Добавить или убрать из «♥ Своих» по id; возвращает новый список.
-     * Чтение и запись выполняются в одной транзакции [edit], поэтому быстрые двойные нажатия не теряют переключение.
-     */
-    suspend fun toggleFavorite(context: Context, station: RadioStation): List<RadioStation> {
-        var updated = emptyList<RadioStation>()
-        context.applicationContext.invisibleDataStore.edit { prefs ->
-            val current = RadioStation.jsonToArray(prefs[RADIO_FAVORITES])
-            updated = if (current.any { it.id == station.id }) {
-                current.filterNot { it.id == station.id }
-            } else {
-                current + station
-            }
-            if (updated.isEmpty()) prefs.remove(RADIO_FAVORITES)
-            else prefs[RADIO_FAVORITES] = RadioStation.arrayToJson(updated)
-        }
-        return updated
-    }
-
-    suspend fun isFavorite(context: Context, station: RadioStation): Boolean =
-        radioFavorites(context).first().any { it.id == station.id }
-
     suspend fun getOpenCellIdKey(context: Context): String? =
         context.applicationContext.invisibleDataStore.data.first()[OPENCELLID_API_KEY]
 
