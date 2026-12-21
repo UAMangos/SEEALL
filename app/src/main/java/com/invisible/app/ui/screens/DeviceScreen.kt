@@ -1039,6 +1039,27 @@ fun DeviceScreen(onBack: () -> Unit) {
                         val percent = d.batteryPercent.coerceIn(0, 100)
                         val levelColor = batteryLevelColor(percent)
                         val etaText = fmtBatteryEta(percent, d.charging, s.forecast)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CTitle("Батарея", AccentBattery, icon = DeviceIconType.BATTERY, charging = d.charging)
+                            BasicText(
+                                "$percent%",
+                                style = TextStyle(color = levelColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            )
+                        }
+                        BatteryGauge(
+                            percent = percent,
+                            accent = AccentBattery,
+                            levelColor = levelColor,
+                            charging = d.charging,
+                            timeState = flowTime,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(20.dp)
+                        )
                         val fullMah = d.fullEstimateMah
                         val designMah = d.designMah
                         val healthText = if (fullMah != null && designMah != null && designMah > 0) {
