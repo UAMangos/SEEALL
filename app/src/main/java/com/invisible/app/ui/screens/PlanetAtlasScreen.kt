@@ -1,5 +1,7 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import android.Manifest
 import android.content.Context
 import android.location.Address
@@ -384,6 +386,27 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     var wantSearchFocus by remember { mutableStateOf(false) }
     val searchFocusReq = remember { FocusRequester() }
 
+    var allCountries by remember { mutableStateOf(false) }
+    var zoomedIn by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var borders by remember { mutableStateOf<PlanetBorders?>(null) }
+    LaunchedEffect(Unit) { borders = withContext(Dispatchers.IO) { PlanetBorders.load(context.applicationContext) } }
+    // Приблизили - строка поиска сворачивается в кнопку; отдалили - возвращается. Два порога против мигания.
+    LaunchedEffect(fullscreen) {
+        zoomedIn = false
+        while (fullscreen) {
+            delay(150)
+            val z = earth.userZoom
+            if (!zoomedIn && z > 1.5f) {
+                zoomedIn = true
+                if (!searchFocused && countryPick == null) searchExpanded = false
+            } else if (zoomedIn && z < 1.2f) {
+                zoomedIn = false
+                searchExpanded = true
+            }
+        }
+    }
+
     val targetLat = selected?.lat ?: customCoords?.first
     val targetLon = selected?.lon ?: customCoords?.second
 
@@ -719,7 +742,20 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     }
 
     // Линия ортодромии пульсирует сама; касаться её не нужно.
-    val tapHandler = rememberUpdatedState(newValue = { _: Offset -> false })
+    val tapHandler = rememberUpdatedState(newValue = { pos: Offset ->
+        val name = labelLayer?.countryAt(pos.x, pos.y, u)
+        if (name != null) {
+            scope.launch {
+                val found = repo.suggestLocal(name).places.firstOrNull { it.isCountry }
+                if (found != null) {
+                    choosePlace(found)
+                    searchExpanded = true
+                    earth.flyTo(found.lat, found.lon, ZOOM_COUNTRY)
+                }
+            }
+        }
+        name != null
+    })
 
     val liveTargetInfo: TargetCardInfo? = if (targetLat != null && targetLon != null) {
         val km = distanceKm(myLat, myLon, targetLat, targetLon)
@@ -858,8 +894,10 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     val sl = selected?.let { p ->
                         PlanetSelLabel(if (p.isCountry || p.countryName.isNullOrBlank()) p.ru else "${p.ru} (${p.countryName})", p.lat, p.lon)
                     }
-                    layer.draw(this, earth, cx, cy, u, f, sl, avoidBuf, an)
+                    layer.draw(this, earth, cx, cy, u, f, sl, avoidBuf, an, allCountries)
                 }
+                val country = countryPick ?: selected?.takeIf { it.isCountry }
+                if (country != null) borders?.draw(this, earth, cx, cy, u, country.lat, country.lon)
                 if (orthodromeEnabled && targetLat != null && targetLon != null) {
                     earth.drawOrthodrome(
                         this, cx, cy, rad, myLat, myLon, targetLat, targetLon, u,
@@ -958,7 +996,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     )
                     Spacer(Modifier.height(10.dp))
 
-                    val showSearchField = searchExpanded || !hasTarget
+                    val showSearchField = searchExpanded || (!hasTarget && !zoomedIn)
                     if (showSearchField) {
                     val searchShape = RoundedCornerShape(12.dp)
                     val focusGlow = searchFocusState.value
@@ -969,7 +1007,6 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                             .clip(searchShape)
                             .background(Color(0xD90A0F1A))
                             .border(1.dp, Cyan.copy(alpha = 0.6f + 0.4f * focusGlow), searchShape)
-                            .onGloballyPositioned { fsSearchBottomPx = it.boundsInRoot().bottom - rootTop }
                             .padding(start = 14.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1045,8 +1082,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     } else {
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .onGloballyPositioned { fsSearchBottomPx = it.boundsInRoot().bottom - rootTop },
+                                .fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
                         ) {
                             Neon3DButton(
@@ -1068,6 +1104,33 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                                     softWrap = false
                                 )
                             }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .onGloballyPositioned { fsSearchBottomPx = it.boundsInRoot().bottom - rootTop },
+                        horizontalArrangement = Arrangement.Start
+                    ) {
+                        Neon3DButton(
+                            color = if (allCountries) NeonGreen else Cyan,
+                            onClick = {
+                                AudioEngine.click()
+                                allCountries = !allCountries
+                            },
+                            depth = 4.dp,
+                            cornerRadius = 12.dp,
+                            horizontalPadding = 12.dp,
+                            verticalPadding = 7.dp
+                        ) {
+                            Text(
+                                text = if (allCountries) "Все страны: вкл" else "Все страны: выкл",
+                                style = UiText.copy(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
 

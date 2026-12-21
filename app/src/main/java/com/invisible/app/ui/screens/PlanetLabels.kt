@@ -29,7 +29,22 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
     )
 
     private val out = FloatArray(5)
-    private val rects = FloatArray(MAX_LABELS * 4)
+    private val rects = FloatArray(RECTS * 4)
+    private val hitName = arrayOfNulls<String>(RECTS)
+    private val hitXY = FloatArray(RECTS * 2)
+    private var hits = 0
+
+    /** Название страны под пальцем или null. */
+    fun countryAt(x: Float, y: Float, u: Float): String? {
+        var best: String? = null
+        var bestD = 28f * u * 28f * u
+        for (i in 0 until hits) {
+            val dx = hitXY[i * 2] - x
+            val dy = hitXY[i * 2 + 1] - y
+            if (dx * dx + dy * dy < bestD) { bestD = dx * dx + dy * dy; best = hitName[i] }
+        }
+        return best
+    }
     private val wCity = HashMap<String, Float>(512)
     private val wCountry = HashMap<String, Float>(256)
     private val wSel = HashMap<String, Float>(8)
@@ -67,8 +82,9 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
      */
     fun draw(
         ds: DrawScope, earth: EarthGlobe, cx: Float, cy: Float, u: Float, alpha: Float,
-        sel: PlanetSelLabel?, avoid: FloatArray, avoidN: Int
+        sel: PlanetSelLabel?, avoid: FloatArray, avoidN: Int, all: Boolean
     ) {
+        hits = 0
         if (alpha <= 0.02f || earth.projectedRadius < 40f) return
         ensurePaints(u)
         val zoom = earth.userZoom
@@ -102,14 +118,16 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
         }
 
         // страны: только на дальнем плане, плавно гаснут при приближении
-        val countryA = ((COUNTRY_FADE_END - zoom) / 0.7f).coerceIn(0f, 1f) * alpha
+        countryPaint.textSize = (if (all) 9f else 11f) * u
+        wCountry.clear()
+        val countryA = if (all) alpha else ((COUNTRY_FADE_END - zoom) / 0.7f).coerceIn(0f, 1f) * alpha
         if (countryA > 0.02f) {
             for (i in 0 until countryCount) {
-                if (n >= MAX_LABELS) break
+                if (n >= (if (all) RECTS else MAX_LABELS)) break
                 val e = entries[i]
                 earth.project(e.ex, e.ey, e.ez, cx, cy, out)
                 val depth = out[2]
-                if (depth < 0.25f) continue
+                if (depth < (if (all) 0.15f else 0.25f)) continue
                 val x = out[0]
                 val y = out[1]
                 val tw = width(countryPaint, e.short)
@@ -118,14 +136,24 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
                 val t = y - 10f * u
                 val r = x + tw / 2f
                 val b = y + 5f * u
-                if (hit(n, l, t, r, b)) continue
+                val busy = hit(n, l, t, r, b)
+                if (busy && !all) continue
+                if (hits < RECTS) { hitName[hits] = e.short; hitXY[hits * 2] = x; hitXY[hits * 2 + 1] = y; hits++ }
+                if (busy) {
+                    dotPaint.color = 0xFF9FEFFF.toInt()
+                    dotPaint.alpha = (180 * alpha).toInt()
+                    canvas.drawCircle(x, y, 1.6f * u, dotPaint)
+                    continue
+                }
                 n = addRect(n, l, t, r, b)
-                val fade = ((depth - 0.25f) / 0.25f).coerceIn(0f, 1f)
+                val fade = ((depth - 0.15f) / 0.25f).coerceIn(0f, 1f)
                 countryPaint.color = 0xFF9FEFFF.toInt()
                 countryPaint.alpha = (200 * countryA * fade).toInt()
                 canvas.drawText(e.short, x, y + 3f * u, countryPaint)
             }
         }
+
+        if (all) return
 
         // города: ярусы по приближению; список уже отсортирован по важности
         val withCountry = zoom >= COUNTRY_IN_LABEL_ZOOM
@@ -163,7 +191,7 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
     }
 
     private fun addRect(n: Int, l: Float, t: Float, r: Float, b: Float): Int {
-        if (n >= MAX_LABELS) return n
+        if (n >= RECTS) return n
         val k = n * 4
         rects[k] = l; rects[k + 1] = t; rects[k + 2] = r; rects[k + 3] = b
         return n + 1
@@ -179,6 +207,7 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
 
     companion object {
         private const val MAX_LABELS = 34
+        private const val RECTS = 240
         private const val COUNTRY_FADE_END = 2.8f
         private const val COUNTRY_IN_LABEL_ZOOM = 2.2f
         private val TIER_ZOOM = floatArrayOf(1.0f, 2.2f, 3.5f, 5.5f)
