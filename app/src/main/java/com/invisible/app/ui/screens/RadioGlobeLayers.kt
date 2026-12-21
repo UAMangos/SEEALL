@@ -327,7 +327,7 @@ class RadioGlobeOverlay {
         if (rad < 8f) return
         val o = tmp
 
-        // точки станций списка; в FOCUS каждая вырастает в маленькую неоновую вышку
+        // точки станций списка; в FOCUS каждая вырастает в маленький маяк-кристалл
         val fe = focusEase()
         for (i in 0 until n) {
             earth.project(ex[i], ey[i], ez[i], cx, cy, o)
@@ -340,10 +340,7 @@ class RadioGlobeOverlay {
             if (fe > 0.05f) {
                 val hh = 15f * u * fe
                 val tp = Offset(o[0] + o[3] * hh * 0.6f, o[1] - (o[4] * 0.6f + 0.55f * vz + 0.25f) * hh)
-                ds.drawLine(color = RgCyan.copy(alpha = 0.30f * a * fe), start = c, end = tp, strokeWidth = 4.5f * u, cap = StrokeCap.Round)
-                ds.drawLine(color = RgWhite.copy(alpha = 0.85f * a * fe), start = c, end = tp, strokeWidth = 1.2f * u, cap = StrokeCap.Round)
-                ds.drawCircle(color = RgCyan.copy(alpha = 0.35f * a * fe), radius = 5.5f * u, center = tp)
-                ds.drawCircle(color = RgWhite.copy(alpha = a * fe), radius = 1.8f * u, center = tp)
+                RadioBeacon.drawMini(ds, tp.x, tp.y, u, RgCyan, a * fe, idleT, i * 1.3f)
             }
         }
     }

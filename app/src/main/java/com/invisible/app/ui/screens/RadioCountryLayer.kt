@@ -40,7 +40,7 @@ private val RcViolet = Color(0xFFA78BFF)
 /** Сколько вышек рисует слой страны: активная станция + 2 других (или 3 топ, если активная из другой страны). */
 const val RC_MAX = 3
 
-/** Через сколько секунд без касаний и смены станции COUNTRY сам возвращается в FOCUS. */
+/** Через сколько секунд без касаний и смены станции камера COUNTRY возвращается на вид с вышками и спутником. */
 const val RC_IDLE_S = 10f
 
 private const val RC_LABEL_W_DP = 112f
@@ -89,6 +89,11 @@ class RadioCountryLayer {
     private val ha = FloatArray(RC_MAX)
     private val order = IntArray(RC_MAX)
     private val placed = IntArray(RC_MAX)
+
+    // кристаллы вышек в последнем кадре (для лучей спутника-ретранслятора)
+    private val tpx = FloatArray(RC_MAX)
+    private val tpy = FloatArray(RC_MAX)
+    private val tpa = FloatArray(RC_MAX)
 
     private var activeIdx = -1
     private var activeId: String? = null
@@ -244,6 +249,12 @@ class RadioCountryLayer {
 
     fun stationAt(i: Int): RadioStation? = if (i in 0 until n) stations[i] else null
 
+    fun count(): Int = n
+    fun activeIndex(): Int = activeIdx
+    fun tipX(i: Int): Float = tpx[i]
+    fun tipY(i: Int): Float = tpy[i]
+    fun tipA(i: Int): Float = tpa[i]
+
     fun labelX(i: Int): Float = lx[i]
     fun labelY(i: Int): Float = ly[i]
     fun labelAlpha(i: Int): Float = la[i]
@@ -259,6 +270,7 @@ class RadioCountryLayer {
         for (i in 0 until RC_MAX) {
             la[i] = 0f
             ha[i] = 0f
+            tpa[i] = 0f
         }
         if (n == 0 || amt < 0.01f || earth.projectedRadius < 8f) return
         ensureStroke(u)
@@ -296,25 +308,11 @@ class RadioCountryLayer {
                 continue
             }
 
-            // основание
-            ds.drawCircle(col.copy(alpha = 0.22f * a), 26f * u, base)
-            ds.drawCircle(col.copy(alpha = 0.90f * a), 6f * u, base)
-            // мачта: широкое свечение и тонкая яркая жила
-            ds.drawLine(col.copy(alpha = 0.38f * a), base, tip, 13f * u, StrokeCap.Round)
-            ds.drawLine(rcLight(col).copy(alpha = 0.98f * a), base, tip, 3.6f * u, StrokeCap.Round)
-            // перекладины
-            val dx = tx - bx
-            val dy = ty - by
-            val inv = 1f / (kotlin.math.sqrt(dx * dx + dy * dy) + 0.001f)
-            val px = -dy * inv
-            val py = dx * inv
-            crossbar(ds, col, bx + dx * 0.55f, by + dy * 0.55f, px, py, 7.5f * u, a)
-            crossbar(ds, col, bx + dx * 0.78f, by + dy * 0.78f, px, py, 5.0f * u, a)
-            // верхушка
-            ds.drawCircle(col.copy(alpha = 0.18f * a), (23f + 8f * pulse) * u, tip)
-            ds.drawCircle(col.copy(alpha = 0.40f * a), (14f + 4f * pulse) * u, tip)
-            ds.drawCircle(col.copy(alpha = 0.95f * a), 8f * u, tip)
-            ds.drawCircle(RcWhite.copy(alpha = a), 2.8f * u, tip)
+            // вышка-маяк: кольцо на земле, конус света и парящий кристалл (без мачт и перекладин)
+            RadioBeacon.draw(ds, bx, by, tx, ty, o[3], -o[4], vz, u, col, a, t, i * 1.9f, 1.15f)
+            tpx[i] = tx
+            tpy[i] = ty
+            tpa[i] = a
 
             // флаг страны у основания вышки
             val fc = codes[i]
@@ -326,16 +324,6 @@ class RadioCountryLayer {
             la[i] = a
         }
         declutter(u, hgt)
-    }
-
-    private fun crossbar(ds: DrawScope, col: Color, mx: Float, my: Float, px: Float, py: Float, half: Float, a: Float) {
-        ds.drawLine(
-            color = col.copy(alpha = 0.85f * a),
-            start = Offset(mx - px * half, my - py * half),
-            end = Offset(mx + px * half, my + py * half),
-            strokeWidth = half * 0.3f,
-            cap = StrokeCap.Round
-        )
     }
 
     /**

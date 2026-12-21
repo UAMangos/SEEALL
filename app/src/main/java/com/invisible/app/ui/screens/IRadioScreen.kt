@@ -303,6 +303,7 @@ fun IRadioScreen(
     val overlay = remember { RadioGlobeOverlay() }
     val signal = remember { RadioSignalLayer() }
     val aurora = remember { RadioAurora() }
+    val relay = remember { RadioRelaySatellite() }
     val countryLayer = remember { RadioCountryLayer() }
     val unp = remember { DoubleArray(2) }
     val countryCache = remember { HashMap<String, List<RadioStation>>() }
@@ -484,6 +485,7 @@ fun IRadioScreen(
         overlay.adoptCamera(earth)
         overlay.setCountryGoal(c.lat.toFloat(), c.lon.toFloat())
         overlay.setCountry(true)
+        relay.setCenter(c.lat.toFloat(), c.lon.toFloat())
         earth.setZoomGoal(rcZoomFor(RadioBrowserApi.radiusKmOf(code)).coerceAtMost(RADIO_FOCUS_MAX_ZOOM))
         countryLayer.touch()
         countryAutoplay = autoplay
@@ -511,6 +513,16 @@ fun IRadioScreen(
             signal.setUserFocus(false)
             if (signal.hasMid) overlay.setFocusGoal(signal.midLat, signal.midLon) else overlay.clearFocusGoal()
         }
+    }
+
+    // 10 секунд без касаний в COUNTRY: камера плавно возвращается на позицию, где видны вышки станций и спутник
+    // (центр страны и стартовый зум страны), режим остаётся полноэкранным, музыка играет дальше.
+    fun recenterCountry() {
+        val code = countryCode ?: return
+        val c = RadioBrowserApi.centerOf(code) ?: return
+        overlay.adoptCamera(earth)
+        overlay.setCountryGoal(c.lat.toFloat(), c.lon.toFloat())
+        earth.setZoomGoal(rcZoomFor(RadioBrowserApi.radiusKmOf(code)).coerceAtMost(RADIO_FOCUS_MAX_ZOOM))
     }
 
     // тап по вышке: станция сразу играет, дуга сигнала идёт к антенне пользователя (концы дуги обновляет LaunchedEffect(current, userSpot))
@@ -614,10 +626,13 @@ fun IRadioScreen(
             signal.update(dt, player.isPlaying, player.isBuffering, bass)
             aurora.setCountry(mode == RadioMode.COUNTRY)
             aurora.update(dt, player.isPlaying, bass)
-            // 10 секунд без касаний и смены станции: COUNTRY плавно возвращается в FOCUS на точку пользователя
-            // (загрузку и ошибку не прерываем); последняя станция продолжает эфир.
+            relay.setCountry(mode == RadioMode.COUNTRY)
+            signal.setRelay(mode == RadioMode.COUNTRY)
+            relay.update(dt, player.isPlaying, bass)
+            // 10 секунд без касаний и смены станции: камера COUNTRY плавно возвращается на вид с вышками и спутником
+            // (загрузку и ошибку не прерываем); станция продолжает эфир.
             val countryIdle = mode == RadioMode.COUNTRY && !countryLoading && !countryError
-            if (countryLayer.update(dt, countryIdle, countryIdle)) leaveCountry(idle = true)
+            if (countryLayer.update(dt, countryIdle, countryIdle)) recenterCountry()
             overlay.applyCamera(earth)
             // потолок ручного зума радио (двойной тап и щипок не уходят выше него)
             if (mode != RadioMode.HOME) {
@@ -828,6 +843,7 @@ fun IRadioScreen(
             overlay.draw(this, earth, cx, cy, u)
             countryLayer.draw(this, earth, cx, cy, u)
             signal.draw(this, earth, cx, cy, u, 1f)
+            relay.draw(this, earth, cx, cy, u, countryLayer, signal)
         }
 
         // плавающие подписи вышек: позиция меняется в graphicsLayer, без рекомпозиции

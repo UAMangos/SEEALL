@@ -208,20 +208,19 @@ class RadioAurora {
     @Suppress("UNUSED_PARAMETER")
     fun drawRim(ds: DrawScope, cx: Float, cy: Float, rad: Float, u: Float, alpha: Float) = Unit
 
-    /** HOME: мягкий ореол над верхним краем глобуса. [topSpace] - свободная высота над глобусом. */
+    /** HOME: ореол над глобусом убран по просьбе (неоновое свечение глобуса на главном экране не рисуется). */
     @Suppress("UNUSED_PARAMETER")
-    fun drawSwirls(ds: DrawScope, cx: Float, cy: Float, rad: Float, u: Float, alpha: Float, topSpace: Float) {
-        if (alpha <= 0.01f || rad < 8f || topSpace < 20f) return
-        val ext = minOf(0.50f, topSpace * 0.95f / rad).coerceAtLeast(0.05f)
-        val gain = alpha * (0.70f + 0.15f * live + 0.20f * loud)
-        paintHalo(ds, homeShader, homeBrush, cx, cy, rad, ext, 1f, gain, 0f, cy)
-    }
+    fun drawSwirls(ds: DrawScope, cx: Float, cy: Float, rad: Float, u: Float, alpha: Float, topSpace: Float) = Unit
 
-    /** FOCUS и COUNTRY: тонкая неоновая лента по краю глобуса и две плавные кометы. */
+    /**
+     * Тонкая неоновая лента по краю глобуса и две плавные кометы. Теперь только в COUNTRY (полный экран):
+     * на главном экране и в фокусе свечения нет, при входе и выходе из COUNTRY лента плавно появляется и гаснет.
+     */
     @Suppress("UNUSED_PARAMETER")
     fun drawFlames(ds: DrawScope, cx: Float, cy: Float, rad: Float, u: Float, alpha: Float) {
-        if (alpha <= 0.01f || rad < 8f) return
-        val gain = alpha * (0.75f + 0.15f * live + 0.15f * loud)
+        val aa = alpha * countryK
+        if (aa <= 0.01f || rad < 8f) return
+        val gain = aa * (0.75f + 0.15f * live + 0.15f * loud)
         paintHalo(ds, focusShader, focusBrush, cx, cy, rad, 0.30f, 0f, gain, 1f, Float.MAX_VALUE)
     }
 

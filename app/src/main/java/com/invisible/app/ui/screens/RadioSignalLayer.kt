@@ -288,6 +288,28 @@ class RadioSignalLayer {
     fun labelX(i: Int): Float = labelXs[i]
     fun labelY(i: Int): Float = labelYs[i]
 
+    /** Положение кристаллов вышки станции и вышки пользователя в последнем кадре (лучи спутника-ретранслятора). */
+    var stTipX = 0f
+        private set
+    var stTipY = 0f
+        private set
+    var stTipA = 0f
+        private set
+    var usTipX = 0f
+        private set
+    var usTipY = 0f
+        private set
+    var usTipA = 0f
+        private set
+
+    private var relayGoal = 0f
+    private var relayK = 0f
+
+    /** COUNTRY: связь идёт через спутник, поэтому прямая дуга станция - пользователь плавно гаснет. */
+    fun setRelay(on: Boolean) {
+        relayGoal = if (on) 1f else 0f
+    }
+
     /**
      * Концы дуги. Станция без координат ([stLat] или [stLon] null) - вышки и дуги нет; пользователь без координат - только вышка станции.
      * [stCode]/[userCode] - коды стран для флагов-бейджей у вышек.
@@ -496,6 +518,8 @@ class RadioSignalLayer {
         if (time >= 100f) time -= 100f
         if (morphK < 1f) morphK = minOf(1f, morphK + dt / SG_MORPH_S)
         rxK += (rxGoal - rxK) * (1f - exp(-dt / 0.35f))
+        relayK += (relayGoal - relayK) * (1f - exp(-dt / 0.6f))
+        if (relayGoal == 0f && relayK < 0.002f) relayK = 0f
         val kf = 1f - exp(-dt / 0.35f)
         playK += ((if (playing && !buffering) 1f else 0f) - playK) * kf
         bufK += ((if (buffering) 1f else 0f) - bufK) * kf
@@ -550,6 +574,8 @@ class RadioSignalLayer {
     fun draw(ds: DrawScope, earth: EarthGlobe, cx: Float, cy: Float, u: Float, alpha: Float) {
         labelAs[0] = 0f
         labelAs[1] = 0f
+        stTipA = 0f
+        usTipA = 0f
         if (alpha <= 0.01f || !hasSt) return
         if (earth.projectedRadius < 8f) return
         val zoom = earth.userZoom.coerceAtLeast(1f)
@@ -564,9 +590,9 @@ class RadioSignalLayer {
         tCol = sgPalette(drift + driftOff, sat)
 
         val ap = appear * appear * (3f - 2f * appear)
-        if (hasArc && !near) {
+        if (hasArc && !near && relayK < 0.99f) {
             projectArc(earth, cx, cy, u)
-            drawArc(ds, u * (Math.round(zk * 20f) / 20f), alpha * ap)
+            drawArc(ds, u * (Math.round(zk * 20f) / 20f), alpha * ap * (1f - relayK))
         }
         val hs = 1f + 0.18f * loudSm * playK
         if (oldK > 0.01f) {
@@ -737,67 +763,15 @@ class RadioSignalLayer {
         val dy = ty - byp
         val len = sqrt(dx * dx + dy * dy)
 
-        // основание: мягкий ореол и яркая точка
-        ds.drawCircle(color = col, radius = 14f * u * hs, center = base, alpha = 0.12f * fade, blendMode = BlendMode.Plus)
-        ds.drawCircle(color = col, radius = 4f * u, center = base, alpha = 0.70f * fade)
-
-        if (len > 2f) {
-            val qx = -dy / len
-            val qy = dx / len
-            // площадка у основания
-            ds.drawLine(color = col, start = Offset(bxp - qx * 9f * u, byp - qy * 9f * u), end = Offset(bxp + qx * 9f * u, byp + qy * 9f * u), strokeWidth = 2.4f * u, alpha = 0.80f * fade, cap = StrokeCap.Round)
-            // решётчатая мачта: две ноги, сужающиеся кверху, и зигзаг между ними
-            val wBase = 4.6f * u
-            val wTop = 1.4f * u
-            val l0x = bxp - qx * wBase
-            val l0y = byp - qy * wBase
-            val r0x = bxp + qx * wBase
-            val r0y = byp + qy * wBase
-            val l1x = tx - qx * wTop
-            val l1y = ty - qy * wTop
-            val r1x = tx + qx * wTop
-            val r1y = ty + qy * wTop
-            ds.drawLine(color = col, start = base, end = tip, strokeWidth = 8f * u, alpha = 0.18f * fade, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
-            ds.drawLine(color = col, start = Offset(l0x, l0y), end = Offset(l1x, l1y), strokeWidth = 2.0f * u, alpha = 0.95f * fade, cap = StrokeCap.Round)
-            ds.drawLine(color = col, start = Offset(r0x, r0y), end = Offset(r1x, r1y), strokeWidth = 2.0f * u, alpha = 0.95f * fade, cap = StrokeCap.Round)
-            var zx = l0x
-            var zy = l0y
-            for (k in 1..5) {
-                val s = k / 5f
-                val w = wBase + (wTop - wBase) * s
-                val sd = if (k % 2 == 1) 1f else -1f
-                val zx2 = bxp + dx * s + qx * w * sd
-                val zy2 = byp + dy * s + qy * w * sd
-                ds.drawLine(color = col, start = Offset(zx, zy), end = Offset(zx2, zy2), strokeWidth = 1.3f * u, alpha = 0.65f * fade, cap = StrokeCap.Round)
-                zx = zx2
-                zy = zy2
-            }
-            ds.drawLine(color = SgWhite, start = base, end = tip, strokeWidth = 1.0f * u, alpha = 0.50f * fade, cap = StrokeCap.Round)
-            if (transmitter) {
-                // две перекладины передатчика
-                bar(ds, bxp + dx * 0.55f, byp + dy * 0.55f, qx, qy, 8f * u, col, fade)
-                bar(ds, bxp + dx * 0.78f, byp + dy * 0.78f, qx, qy, 5.5f * u, col, fade)
-                // красный маячок: очень плавное мигание раз в 4 с
-                val bk = 0.5f + 0.5f * sin(SG_TWO_PI * time / 4f)
-                val bs = bk * bk * (3f - 2f * bk)
-                val bpx = bxp + dx * 0.90f + qx * 3f * u
-                val bpy = byp + dy * 0.90f + qy * 3f * u
-                ds.drawCircle(color = SgRed, radius = 6f * u, center = Offset(bpx, bpy), alpha = 0.30f * bs * fade, blendMode = BlendMode.Plus)
-                ds.drawCircle(color = SgRed, radius = 1.8f * u, center = Offset(bpx, bpy), alpha = (0.35f + 0.65f * bs) * fade)
-            } else {
-                // приёмная антенна: чаша на вершине, раскрыта наружу, с облучателем
-                val ul = hypot(ox, oy)
-                val nxo = if (ul > 1e-3f) ox / ul else 0f
-                val nyo = if (ul > 1e-3f) oy / ul else -1f
-                val hw = 11f * u
-                val hh = 8f * u
-                ds.drawLine(color = col, start = tip, end = Offset(tx + qx * hw + nxo * hh, ty + qy * hw + nyo * hh), strokeWidth = 2.6f * u, alpha = 0.95f * fade, cap = StrokeCap.Round)
-                ds.drawLine(color = col, start = tip, end = Offset(tx - qx * hw + nxo * hh, ty - qy * hw + nyo * hh), strokeWidth = 2.6f * u, alpha = 0.95f * fade, cap = StrokeCap.Round)
-                val hx = tx + nxo * 7f * u
-                val hy = ty + nyo * 7f * u
-                ds.drawLine(color = SgWhite, start = tip, end = Offset(hx, hy), strokeWidth = 1.2f * u, alpha = 0.80f * fade, cap = StrokeCap.Round)
-                ds.drawCircle(color = SgWhite, radius = 1.8f * u, center = Offset(hx, hy), alpha = 0.90f * fade)
-            }
+        // вышка-маяк: кольцо на земле, конус света, парящий кристалл с орбитой (вместо мачты с перекладинами)
+        RadioBeacon.draw(
+            ds, bxp, byp, tx, ty, ox, oy, bvz, u0, col, fade, time,
+            if (transmitter) 0f else 2.3f, if (transmitter) 1.3f else 1.15f, 0.35f + 0.65f * playK
+        )
+        if (idx == 0) {
+            stTipX = tx; stTipY = ty; stTipA = fade
+        } else if (idx == 1) {
+            usTipX = tx; usTipY = ty; usTipA = fade
         }
         if (transmitter) {
             // Мягкое дыхание ореола (цикл ~5 с) и кольца, медленно расходящиеся от вышки. Кольцо рождается плавно.
@@ -805,9 +779,7 @@ class RadioSignalLayer {
             val react = 1f + 0.25f * loudSm * reactK
             val live = 0.35f + 0.65f * playK
             val hr = (13f + 9f * breath * playK) * u * react
-            ds.drawCircle(color = col, radius = hr * 2.1f, center = tip, alpha = 0.06f * fade * live, blendMode = BlendMode.Plus)
-            ds.drawCircle(color = col, radius = hr * 1.25f, center = tip, alpha = 0.13f * fade * live, blendMode = BlendMode.Plus)
-            ds.drawCircle(color = col, radius = hr * 0.6f, center = tip, alpha = 0.26f * fade * live, blendMode = BlendMode.Plus)
+            ds.drawCircle(color = col, radius = hr * 1.1f, center = tip, alpha = 0.05f * fade * live, blendMode = BlendMode.Plus)
             if (playK > 0.02f) {
                 val amp = fade * playK * (1f + 0.35f * loudSm * reactK)
                 for (j in 0 until 3) {
@@ -825,11 +797,6 @@ class RadioSignalLayer {
                 }
             }
         }
-
-        // верхушка
-        ds.drawCircle(color = col, radius = 11f * u * hs, center = tip, alpha = 0.18f * fade, blendMode = BlendMode.Plus)
-        ds.drawCircle(color = SgWhite, radius = 2.4f * u, center = tip, alpha = fade)
-        ds.drawCircle(color = col, radius = 4.2f * u, center = tip, alpha = 0.55f * fade, blendMode = BlendMode.Plus)
 
         // флаг страны у основания вышки
         val code = if (transmitter) stCode else userCode
