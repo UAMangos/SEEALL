@@ -179,36 +179,36 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                         modifier = Modifier.drumBend(0, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
-                        NeonTile("Мой телефон", "память · батарея", 0, phaseState, 0.00f, side) { onNavigate("device") }
-                        NeonTile("Wi-Fi", "сети · радар", 1, phaseState, 0.20f, side) { onNavigate("wifi") }
+                        NeonTile("Мой телефон", "память · батарея", 0, phaseState, 0.00f, side, { drumAmount(0, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("device") }
+                        NeonTile("Wi-Fi", "сети · радар", 1, phaseState, 0.20f, side, { drumAmount(0, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("wifi") }
                     }
                     Row(
                         modifier = Modifier.drumBend(1, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
-                        NeonTile("Bluetooth", "устройства рядом", 2, phaseState, 0.40f, side) { onNavigate("bluetooth") }
-                        NeonTile("GPS", "координаты · сонар", 3, phaseState, 0.60f, side) { onNavigate("gps") }
+                        NeonTile("Bluetooth", "устройства рядом", 2, phaseState, 0.40f, side, { drumAmount(1, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("bluetooth") }
+                        NeonTile("GPS", "координаты · сонар", 3, phaseState, 0.60f, side, { drumAmount(1, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("gps") }
                     }
                     Row(
                         modifier = Modifier.drumBend(2, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
-                        NeonTile("SOTA", "сигнал · дистанция", 4, phaseState, 0.80f, side) { onNavigate("cellular") }
-                        NeonTile("Погода", "небо · что надеть", 5, phaseState, 0.90f, side) { onNavigate("weather") }
+                        NeonTile("SOTA", "сигнал · дистанция", 4, phaseState, 0.80f, side, { drumAmount(2, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("cellular") }
+                        NeonTile("Погода", "небо · что надеть", 5, phaseState, 0.90f, side, { drumAmount(2, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("weather") }
                     }
                     Row(
                         modifier = Modifier.drumBend(3, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
-                        NeonTile("Compass", "азимут · север", COMPASS_KIND, phaseState, 0.30f, side) { onNavigate("compass") }
-                        NeonTile("IRadio", "эфир · станции", IRADIO_KIND, phaseState, 0.70f, side) { onNavigate("iradio") }
+                        NeonTile("Compass", "азимут · север", COMPASS_KIND, phaseState, 0.30f, side, { drumAmount(3, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("compass") }
+                        NeonTile("IRadio", "эфир · станции", IRADIO_KIND, phaseState, 0.70f, side, { drumAmount(3, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("iradio") }
                     }
                     Row(
                         modifier = Modifier.drumBend(4, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
-                        NeonTile("Планета", "атлас · города мира", ATLAS_KIND, phaseState, 0.50f, side) { onNavigate("atlas") }
-                        NeonTile("Relax", "отдых · факты · загадки", RELAX_KIND, phaseState, 0.10f, side) { onNavigate("relax") }
+                        NeonTile("Планета", "атлас · города мира", ATLAS_KIND, phaseState, 0.50f, side, { drumAmount(4, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("atlas") }
+                        NeonTile("Relax", "отдых · факты · загадки", RELAX_KIND, phaseState, 0.10f, side, { drumAmount(4, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("relax") }
                     }
                 }
             }
@@ -319,6 +319,19 @@ private fun CopyrightFooter(phaseState: State<Float>, onClick: () -> Unit) {
     )
 }
 
+private fun drumAmount(
+    rowIndex: Int,
+    scrollState: androidx.compose.foundation.ScrollState,
+    rowStepPx: Float,
+    rowHeightPx: Float,
+    viewportPx: Float
+): Float {
+    if (rowStepPx <= 1f) return 0f
+    val rowTop = rowIndex * rowStepPx - scrollState.value
+    val over = maxOf(-rowTop, rowTop + rowHeightPx - viewportPx)
+    return (over / (rowStepPx * 0.92f)).coerceIn(0f, 1f)
+}
+
 /**
  * Эффект 3D-барабана у верхней и нижней границы списка: ряд, уходящий за край, заваливается назад
  * (сверху вращение вокруг нижней кромки ряда, снизу вокруг верхней), сужается и плавно гаснет.
@@ -417,6 +430,7 @@ private fun NeonTile(
     phaseState: State<Float>,
     offset: Float,
     side: Dp,
+    bend: () -> Float,
     onClick: () -> Unit
 ) {
     val phase = phaseState.value
@@ -501,7 +515,8 @@ private fun NeonTile(
             val faceH = size.height - inset * 2 - depth
             val tl = Offset(inset, inset + sink)
             val sz = Size(size.width - inset * 2, faceH)
-            val cr = CornerRadius(26.dp.toPx())
+            // чем сильнее ряд уходит за край «барабана», тем круглее углы плитки
+            val cr = CornerRadius((26f + 30f * bend()).dp.toPx())
             // значок остаётся на прежнем месте и прежнего размера: считаем от высоты плитки без добавки
             val ctr = Offset(size.width / 2f, tl.y + (faceH - TILE_EXTRA_H.toPx()) * 0.42f)
             val iconS = size.width * 0.30f
