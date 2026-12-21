@@ -20,13 +20,8 @@ import com.invisible.app.ui.screens.HomeScreen
 import com.invisible.app.ui.screens.IRadioScreen
 import com.invisible.app.ui.screens.MailScreen
 import com.invisible.app.ui.screens.PlanetAtlasScreen
-import com.invisible.app.ui.screens.RelaxBreathScreen
-import com.invisible.app.ui.screens.RelaxBubblesScreen
 import com.invisible.app.ui.screens.RelaxMandalaScreen
 import com.invisible.app.ui.screens.RelaxScreen
-import com.invisible.app.ui.screens.RelaxSkyScreen
-import com.invisible.app.ui.screens.RelaxSleepScreen
-import com.invisible.app.ui.screens.RelaxSoundsScreen
 import com.invisible.app.ui.screens.RelaxWisdomScreen
 import com.invisible.app.ui.screens.SettingsScreen
 import com.invisible.app.ui.screens.WeatherScreen
@@ -73,13 +68,8 @@ fun AppNavGraph() {
         }
         composable("atlas") { PlanetAtlasScreen(onBack = { navController.popBackStack() }) }
         composable("relax") { RelaxScreen(onBack = { navController.popBackStack() }, onOpen = { navController.navigate(it) }) }
-        composable("relax_breath") { RelaxBreathScreen(onBack = { navController.popBackStack() }) }
-        composable("relax_sounds") { RelaxSoundsScreen(onBack = { navController.popBackStack() }) }
         composable("relax_wisdom") { RelaxWisdomScreen(onBack = { navController.popBackStack() }) }
-        composable("relax_sky") { RelaxSkyScreen(onBack = { navController.popBackStack() }) }
-        composable("relax_bubbles") { RelaxBubblesScreen(onBack = { navController.popBackStack() }) }
         composable("relax_mandala") { RelaxMandalaScreen(onBack = { navController.popBackStack() }) }
-        composable("relax_sleep") { RelaxSleepScreen(onBack = { navController.popBackStack() }) }
         composable("iradio") { IRadioScreen(onBackPress = { navController.popBackStack() }, lifecycleOwner = LocalLifecycleOwner.current) }
         composable("settings") { SettingsScreen(onBack = { navController.popBackStack() }) }
         composable("mail") {

@@ -1,11 +1,20 @@
 package com.invisible.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,70 +33,95 @@ import com.invisible.app.ui.components.HintText
 import com.invisible.app.ui.components.ScreenScaffold
 import com.invisible.app.ui.theme.BodyStyle
 import com.invisible.app.ui.theme.CaptionStyle
+import com.invisible.app.ui.theme.NeonAmber
 import com.invisible.app.ui.theme.NeonCyan
 import com.invisible.app.ui.theme.neonColor
 
-private class RelaxSection(val title: String, val subtitle: String, val route: String? = null)
+private class RelaxSection(val title: String, val subtitle: String, val route: String, val accent: Color)
 
-/** Разделы Relax. Если route задан, карточка открывает экран, иначе показывает «скоро». */
 private val RELAX_SECTIONS = listOf(
-    RelaxSection("Дыхание", "неоновый шар · 4-7-8 · фокус", "relax_breath"),
-    RelaxSection("Звуки", "дождь · океан · ветер · огонь · ночь", "relax_sounds"),
-    RelaxSection("Мудрость", "цитаты · факты · загадки · смешное", "relax_wisdom"),
-    RelaxSection("Небо", "Луна · восход и закат · схема неба", "relax_sky"),
-    RelaxSection("Пузыри", "антистресс · лопай пальцем", "relax_bubbles"),
-    RelaxSection("Мандала", "рисуй лучами · калейдоскоп", "relax_mandala"),
-    RelaxSection("Сон", "тёмный экран · затухающий шум", "relax_sleep"),
-    RelaxSection("Кроссворды", "слова · логика"),
-    RelaxSection("Гороскоп", "знаки · прогноз на день"),
-    RelaxSection("И ещё", "идеи будут добавляться")
+    RelaxSection("Мудрость", "цитаты · факты · загадки · смешное", "relax_wisdom", NeonAmber),
+    RelaxSection("Мандала", "рисуй лучами · калейдоскоп", "relax_mandala", neonColor(0.83f))
 )
 
 @Composable
 fun RelaxScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
+    val time = rememberRelaxTime()
     ScreenScaffold(title = "Relax", onBack = onBack, accent = NeonCyan) {
-        HintText("Отдых и развлечения. Открывай разделы и выбирай, что по душе.")
-        RELAX_SECTIONS.forEachIndexed { i, s ->
-            RelaxCard(s, neonColor(i * 0.13f)) { s.route?.let(onOpen) }
+        HintText("Выбирай, что по душе.")
+        RELAX_SECTIONS.forEach { s ->
+            RelaxCard(s, time = { time.value }) { onOpen(s.route) }
         }
     }
 }
 
+/** Крупная карточка раздела с живым неоновым рисунком. Время читается только в draw-фазе. */
 @Composable
-private fun RelaxCard(section: RelaxSection, accent: Color, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
-    Row(
+private fun RelaxCard(section: RelaxSection, time: () -> Float, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(22.dp)
+    val accent = section.accent
+    Box(
         modifier = Modifier
             .fillMaxWidth()
+            .height(210.dp)
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(lerp(Color(0xFF0B1120), accent, 0.22f), Color(0xFF070C18))
-                )
-            )
-            .border(1.dp, accent.copy(alpha = 0.55f), shape)
-            .clickable(enabled = section.route != null, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+            .background(Brush.verticalGradient(listOf(lerp(Color(0xFF0B1120), accent, 0.24f), Color(0xFF050810))))
+            .border(1.2.dp, accent.copy(alpha = 0.6f), shape)
+            .clickable(onClick = onClick)
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                text = section.title,
-                style = BodyStyle.copy(color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            )
-            Text(
-                text = section.subtitle,
-                style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
-            )
+        Canvas(Modifier.matchParentSize()) {
+            if (section.route == "relax_mandala") drawFlower(accent, time()) else drawDeck(accent, time())
         }
-        Text(
-            text = if (section.route != null) "открыть" else "скоро",
-            style = CaptionStyle.copy(color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(50))
-                .padding(horizontal = 10.dp, vertical = 4.dp)
-        )
+        Column(
+            Modifier.align(Alignment.BottomStart).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(section.title, style = BodyStyle.copy(color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold))
+            Text(section.subtitle, style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp))
+        }
+    }
+}
+
+/** Мандала: два встречно вращающихся венца лепестков. */
+private fun DrawScope.drawFlower(accent: Color, t: Float) {
+    val c = Offset(size.width * 0.72f, size.height * 0.45f)
+    val r = size.height * 0.38f
+    val line = Stroke(width = 1.6.dp.toPx())
+    for (ring in 0..1) {
+        val color = if (ring == 0) accent else NeonCyan
+        val len = r * (1f - ring * 0.42f)
+        val turn = t * (if (ring == 0) 7f else -11f)
+        for (i in 0 until 12) {
+            rotate(turn + i * 30f, c) {
+                drawOval(
+                    color.copy(alpha = 0.55f), Offset(c.x - len * 0.17f, c.y - len), Size(len * 0.34f, len),
+                    style = line, blendMode = BlendMode.Plus
+                )
+            }
+        }
+    }
+    drawCircle(accent.copy(alpha = 0.8f), r * 0.07f, c)
+}
+
+/** Мудрость: веер карточек, который медленно «дышит». */
+private fun DrawScope.drawDeck(accent: Color, t: Float) {
+    val w = size.height * 0.34f
+    val h = size.height * 0.52f
+    val pivot = Offset(size.width * 0.72f, size.height * 0.82f)
+    val spread = 17f + 4f * kotlin.math.sin(t * 0.9f)
+    val corner = CornerRadius(10.dp.toPx())
+    for (i in -2..2) {
+        rotate(i * spread, pivot) {
+            val top = Offset(pivot.x - w / 2f, pivot.y - h * 1.2f)
+            drawRoundRect(lerp(Color(0xFF0B1120), accent, 0.12f + (i + 2) * 0.05f), top, Size(w, h), corner)
+            drawRoundRect(accent.copy(alpha = 0.75f), top, Size(w, h), corner, style = Stroke(1.4.dp.toPx()))
+            for (k in 0..2) {
+                val y = top.y + h * (0.22f + k * 0.13f)
+                drawLine(
+                    Color.White.copy(alpha = 0.28f), Offset(top.x + w * 0.18f, y),
+                    Offset(top.x + w * (0.82f - k * 0.12f), y), 1.5.dp.toPx()
+                )
+            }
+        }
     }
 }
