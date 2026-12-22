@@ -395,14 +395,12 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     var tapSelect by remember { mutableStateOf(labelPrefs.getBoolean("tap_on", true)) }
     var layerId by remember { mutableIntStateOf(labelPrefs.getInt("layer", 0)) }
     var picked by remember { mutableStateOf<GeoItem?>(null) }
-    var mineral by remember { mutableIntStateOf(labelPrefs.getInt("mineral", 0)) }
     var peopleLimit by remember { mutableLongStateOf(labelPrefs.getLong("people_limit", 100_000_000L)) }
     var peopleMore by remember { mutableStateOf(labelPrefs.getBoolean("people_more", true)) }
     var countries by remember { mutableStateOf<List<Country>>(emptyList()) }
     LaunchedEffect(Unit) { countries = withContext(Dispatchers.IO) { loadCountries(planetCtx.applicationContext) } }
-    val activeLayer = remember(layerId, mineral, peopleLimit, peopleMore, countries) {
+    val activeLayer = remember(layerId, peopleLimit, peopleMore, countries) {
         when (layerId) {
-            LAYER_MINERALS -> MINERALS.getOrNull(mineral)
             LAYER_PEOPLE -> peopleLayer(countries, peopleLimit, peopleMore)
             else -> GEO_LAYERS.getOrNull(layerId - 1)
         }
@@ -719,10 +717,8 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             viewSec = viewSec,
             tapSelect = tapSelect,
             layer = layerId,
-            mineral = mineral,
             peopleLimit = peopleLimit,
             peopleMore = peopleMore,
-            onMineral = { mineral = it; picked = null; labelPrefs.edit().putInt("mineral", it).apply() },
             onPeople = { limit, more ->
                 peopleLimit = limit
                 peopleMore = more
@@ -733,6 +729,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             onLayer = {
                 layerId = it
                 picked = null
+                if (it != 0 && it != LAYER_PEOPLE) settingsOpen = false
                 searchExpanded = false
                 labelPrefs.edit().putInt("layer", it).apply()
             },

@@ -10,6 +10,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,54 +72,6 @@ internal val GEO_LAYERS = listOf(
         g("Балтийское море", 58.0, 20.0, "очень слабосолёное", 3.0f),
         g("Северное море", 56.0, 3.0, "около 570 тыс. км²", 3.0f),
         g("Азовское море", 46.0, 36.8, "самое мелкое в мире, до 14 м", 4.5f)
-    )),
-    GeoLayer("реки", 0xFF5AA8FF, listOf(
-        g("Нил", 26.0, 32.0, "около 6 650 км", 3.0f),
-        g("Амазонка", -3.2, -60.0, "около 6 400 км, самая полноводная", 3.0f),
-        g("Янцзы", 30.5, 112.0, "около 6 300 км", 3.0f),
-        g("Миссисипи", 33.0, -91.0, "с Миссури около 6 000 км", 3.0f),
-        g("Енисей", 62.0, 88.0, "с Ангарой около 5 500 км", 3.0f),
-        g("Хуанхэ", 37.5, 110.5, "около 5 460 км", 3.0f),
-        g("Обь", 62.0, 68.0, "с Иртышом около 5 400 км", 3.0f),
-        g("Парана", -29.0, -59.7, "около 4 900 км", 3.0f),
-        g("Конго", 0.5, 20.0, "около 4 700 км, одна из самых глубоких рек", 3.0f),
-        g("Амур", 49.5, 129.0, "с притоками около 4 400 км", 3.0f),
-        g("Лена", 64.0, 126.5, "около 4 400 км", 3.0f),
-        g("Меконг", 15.5, 105.7, "около 4 350 км", 3.0f),
-        g("Нигер", 14.0, 0.0, "около 4 200 км", 3.0f),
-        g("Волга", 52.0, 47.0, "около 3 530 км, самая длинная в Европе", 3.4f),
-        g("Дунай", 45.2, 20.0, "около 2 850 км", 3.6f),
-        g("Ганг", 25.4, 83.0, "около 2 500 км", 3.4f),
-        g("Днепр", 49.0, 33.0, "около 2 200 км", 3.8f)
-    )),
-    GeoLayer("самые большие озёра", 0xFF8DFF8A, listOf(
-        g("Каспийское море", 42.0, 50.5, "около 370 тыс. км², самое большое озеро", 3.0f),
-        g("Верхнее", 47.7, -87.5, "около 82 тыс. км²", 3.6f),
-        g("Виктория", -1.0, 33.0, "около 69 тыс. км²", 3.6f),
-        g("Гурон", 44.8, -82.4, "около 60 тыс. км²", 3.8f),
-        g("Мичиган", 44.0, -87.0, "около 58 тыс. км²", 3.8f),
-        g("Танганьика", -6.5, 29.6, "около 33 тыс. км²", 3.6f),
-        g("Байкал", 53.5, 108.0, "около 31 тыс. км²", 3.6f),
-        g("Большое Медвежье", 66.0, -121.0, "около 31 тыс. км²", 3.6f),
-        g("Ньяса (Малави)", -12.0, 34.6, "около 30 тыс. км²", 3.6f),
-        g("Большое Невольничье", 61.7, -114.0, "около 27 тыс. км²", 3.6f),
-        g("Эри", 42.2, -81.2, "около 26 тыс. км²", 4.0f),
-        g("Виннипег", 52.5, -97.8, "около 24 тыс. км²", 4.0f),
-        g("Онтарио", 43.7, -77.9, "около 19 тыс. км²", 4.0f),
-        g("Ладожское", 60.8, 31.5, "около 18 тыс. км², крупнейшее в Европе", 4.0f)
-    )),
-    GeoLayer("самые глубокие", 0xFFD59BFF, listOf(
-        g("Марианский жёлоб", 11.35, 142.2, "около 10 900 м", 2.4f),
-        g("жёлоб Тонга", -23.3, -174.7, "около 10 800 м", 2.4f),
-        g("Филиппинский жёлоб", 10.0, 126.7, "около 10 500 м", 2.4f),
-        g("жёлоб Кермадек", -31.9, -177.3, "около 10 000 м", 2.4f),
-        g("Курило-Камчатский жёлоб", 45.0, 152.0, "около 9 600 м", 2.4f),
-        g("жёлоб Пуэрто-Рико", 19.8, -66.3, "около 8 400 м, самый глубокий в Атлантике", 2.4f),
-        g("Южно-Сандвичев жёлоб", -56.0, -25.0, "около 8 200 м", 2.4f),
-        g("Зондский жёлоб", -10.3, 110.0, "около 7 200 м, самый глубокий в Индийском океане", 2.4f),
-        g("озеро Байкал", 53.5, 108.0, "около 1 640 м, самое глубокое озеро", 3.6f),
-        g("озеро Танганьика", -6.5, 29.6, "около 1 470 м", 3.6f),
-        g("Каспийское море", 39.5, 51.0, "около 1 000 м", 3.0f)
     ))
 )
 
@@ -172,29 +129,35 @@ internal class GeoPainter {
     }
 }
 
-/** Колонка справа со списком объектов слоя. */
+/** Список слоя: после выбора сворачивается в маленькую кнопку, чтобы не закрывать глобус. */
 @Composable
 internal fun GeoListPanel(layer: GeoLayer, picked: String?, modifier: Modifier, onPick: (GeoItem) -> Unit, onClose: () -> Unit) {
+    var open by remember(layer.title) { mutableStateOf(picked == null) }
+    LaunchedEffect(picked) { if (picked != null) open = false }
     val shape = RoundedCornerShape(16.dp)
     val color = Color(layer.color)
-    Column(
-        modifier
-            .width(172.dp)
-            .clip(shape)
-            .background(Color(0xE60A1122))
-            .border(1.dp, color.copy(alpha = 0.6f), shape)
-            .padding(vertical = 6.dp)
-    ) {
-        Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(layer.title, style = BodyStyle.copy(color = color, fontSize = 13.sp, fontWeight = FontWeight.Bold), modifier = Modifier.weight(1f))
-            Text("✕", style = BodyStyle.copy(color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp), modifier = Modifier.clickable(onClick = onClose).padding(horizontal = 12.dp, vertical = 6.dp))
+    val frame = modifier.clip(shape).background(Color(0xCC0A1122)).border(1.dp, color.copy(alpha = 0.6f), shape)
+    val head = BodyStyle.copy(color = color, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    val cross = BodyStyle.copy(color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp)
+    if (!open) {
+        Row(frame, verticalAlignment = Alignment.CenterVertically) {
+            Text("☰", style = head, modifier = Modifier.clickable { open = true }.padding(12.dp))
+            Text("✕", style = cross, modifier = Modifier.clickable(onClick = onClose).padding(12.dp))
         }
-        Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+        return
+    }
+    Column(frame.width(150.dp).padding(vertical = 4.dp)) {
+        Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(layer.title, style = head, modifier = Modifier.weight(1f))
+            Text("—", style = cross, modifier = Modifier.clickable { open = false }.padding(8.dp))
+            Text("✕", style = cross, modifier = Modifier.clickable(onClick = onClose).padding(8.dp))
+        }
+        Column(Modifier.heightIn(max = 190.dp).verticalScroll(rememberScrollState())) {
             layer.items.forEach { item ->
                 Text(
                     item.name,
-                    style = BodyStyle.copy(color = if (item.name == picked) NeonCyan else Color.White.copy(alpha = 0.85f), fontSize = 13.sp),
-                    modifier = Modifier.fillMaxWidth().clickable { onPick(item) }.padding(horizontal = 12.dp, vertical = 8.dp)
+                    style = BodyStyle.copy(color = if (item.name == picked) NeonCyan else Color.White.copy(alpha = 0.85f), fontSize = 12.sp),
+                    modifier = Modifier.fillMaxWidth().clickable { open = false; onPick(item) }.padding(horizontal = 10.dp, vertical = 7.dp)
                 )
             }
         }

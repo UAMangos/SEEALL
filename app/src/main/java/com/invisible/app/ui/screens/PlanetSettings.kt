@@ -51,10 +51,8 @@ internal fun PlanetSettingsDialog(
     layer: Int,
     onTapSelect: (Boolean) -> Unit,
     onLayer: (Int) -> Unit,
-    mineral: Int,
     peopleLimit: Long,
     peopleMore: Boolean,
-    onMineral: (Int) -> Unit,
     onPeople: (Long, Boolean) -> Unit,
     onOrthodrome: (Boolean) -> Unit,
     onDistance: (Boolean) -> Unit,
@@ -88,12 +86,6 @@ internal fun PlanetSettingsDialog(
             }
             Label("слои")
             GEO_LAYERS.forEachIndexed { i, l -> SwitchRow(l.title, layer == i + 1) { onLayer(if (layer == i + 1) 0 else i + 1) } }
-            SwitchRow("полезные ископаемые", layer == LAYER_MINERALS) { onLayer(if (layer == LAYER_MINERALS) 0 else LAYER_MINERALS) }
-            if (layer == LAYER_MINERALS) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MINERALS.forEachIndexed { i, m -> RelaxChip(m.title, i == mineral, NeonCyan) { onMineral(i) } }
-                }
-            }
             SwitchRow("страны по населению", layer == LAYER_PEOPLE) { onLayer(if (layer == LAYER_PEOPLE) 0 else LAYER_PEOPLE) }
             if (layer == LAYER_PEOPLE) PeopleControls(peopleLimit, peopleMore, onPeople)
         }
