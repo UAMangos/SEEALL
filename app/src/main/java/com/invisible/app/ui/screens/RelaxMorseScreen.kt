@@ -3,6 +3,7 @@ package com.invisible.app.ui.screens
 import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -10,6 +11,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -35,6 +38,8 @@ private val MORSE: Map<Char, String> = (
     ". ...... , .-.-.- ? ..--.. ! --..--"
     ).split(" ").chunked(2).associate { it[0][0] to it[1] }
 
+private val SIGNALS = listOf("фонарик", "звук", "фонарик и звук")
+
 private fun encode(text: String) = text.lowercase().trim().split(Regex("\\s+"))
     .joinToString("  /  ") { word -> word.mapNotNull { MORSE[it] }.joinToString("  ") }
 
@@ -52,13 +57,14 @@ fun RelaxMorseScreen(onBack: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
     var lit by remember { mutableStateOf(false) }
-    var sound by remember { mutableStateOf(true) }
+    var signal by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf(false) }
     var dot by remember { mutableIntStateOf(200) }
     var letter by remember { mutableStateOf("") }
 
     fun light(on: Boolean) {
         lit = on
-        if (torchId != null) runCatching { camera.setTorchMode(torchId, on) }
+        if (torchId != null && (!on || signal != 1)) runCatching { camera.setTorchMode(torchId, on) }
     }
 
     fun stop() {
@@ -79,7 +85,7 @@ fun RelaxMorseScreen(onBack: () -> Unit) {
                         for (sign in code) {
                             val len = if (sign == '-') dot * 3 else dot
                             light(true)
-                            if (sound) beep(750f, 750f, len)
+                            if (signal != 0) beep(750f, 750f, len)
                             delay(len.toLong())
                             light(false)
                             delay(dot.toLong())
@@ -121,17 +127,31 @@ fun RelaxMorseScreen(onBack: () -> Unit) {
                     modifier = Modifier.verticalScroll(rememberScrollState()))
             }
             Text(
-                if (torchId == null) "Фонарик не найден, сигнал виден на экране" else letter,
+                if (torchId == null && signal != 1) "Фонарик не найден, сигнал виден на экране" else letter,
                 style = BodyStyle.copy(color = Color.White, fontSize = 20.sp), modifier = Modifier.align(Alignment.CenterHorizontally)
             )
+            Box(Modifier.align(Alignment.CenterHorizontally)) {
+                RelaxChip("сигнал: ${SIGNALS[signal]} ▾", menu, accent) { menu = true }
+                DropdownMenu(
+                    expanded = menu, onDismissRequest = { menu = false },
+                    shape = RoundedCornerShape(18.dp), containerColor = Color(0xFF0B1426),
+                    border = BorderStroke(1.2.dp, accent.copy(alpha = 0.6f))
+                ) {
+                    SIGNALS.forEachIndexed { i, name ->
+                        DropdownMenuItem(
+                            text = { Text((if (i == signal) "● " else "○ ") + name, style = BodyStyle.copy(color = if (i == signal) accent else Color.White, fontSize = 16.sp)) },
+                            onClick = { stop(); signal = i; menu = false }
+                        )
+                    }
+                }
+            }
             Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RelaxChip("звук", sound, accent) { sound = !sound }
                 listOf("медленно" to 350, "средне" to 200, "быстро" to 120).forEach { (n, ms) ->
                     RelaxChip(n, dot == ms, accent) { dot = ms }
                 }
             }
             Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (job == null) RelaxButton("🔦 Передать", accent) { if (text.isNotBlank()) send(text) }
+                if (job == null) RelaxButton("Передать", accent) { if (text.isNotBlank()) send(text) }
                 else RelaxButton("Стоп", Color(0xFFFF4060)) { stop() }
             }
         }
