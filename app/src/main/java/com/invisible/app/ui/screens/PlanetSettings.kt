@@ -25,9 +25,7 @@ import androidx.compose.ui.window.Dialog
 import com.invisible.app.ui.theme.BodyStyle
 import com.invisible.app.ui.theme.NeonCyan
 
-private val SOON_LAYERS = listOf(
-    "океаны", "моря", "реки", "самые большие озёра", "самые глубокие", "полезные ископаемые", "страны по населению"
-)
+private val SOON_LAYERS = listOf("полезные ископаемые", "страны по населению")
 
 private val VIEW_TIMES = listOf(5 to "5 с", 10 to "10 с", 20 to "20 с", 0 to "не прятать")
 
@@ -38,6 +36,10 @@ internal fun PlanetSettingsDialog(
     distance: Boolean,
     card: Boolean,
     viewSec: Int,
+    tapSelect: Boolean,
+    layer: Int,
+    onTapSelect: (Boolean) -> Unit,
+    onLayer: (Int) -> Unit,
     onOrthodrome: (Boolean) -> Unit,
     onDistance: (Boolean) -> Unit,
     onCard: (Boolean) -> Unit,
@@ -63,11 +65,13 @@ internal fun PlanetSettingsDialog(
             SwitchRow("показывать ортодромию", orthodrome) { onOrthodrome(!orthodrome) }
             SwitchRow("расстояние до выбранной точки", distance) { onDistance(!distance) }
             SwitchRow("плашка внизу", card) { onCard(!card) }
+            SwitchRow("выбирать касанием по глобусу", tapSelect) { onTapSelect(!tapSelect) }
             Label("время просмотра")
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 VIEW_TIMES.forEach { (sec, name) -> RelaxChip(name, sec == viewSec, NeonCyan) { onViewSec(sec) } }
             }
             Label("слои")
+            GEO_LAYERS.forEachIndexed { i, l -> SwitchRow(l.title, layer == i + 1) { onLayer(if (layer == i + 1) 0 else i + 1) } }
             SOON_LAYERS.forEach { SwitchRow("$it · скоро", false, enabled = false) {} }
         }
     }

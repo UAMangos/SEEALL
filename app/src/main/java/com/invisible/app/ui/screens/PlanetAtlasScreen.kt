@@ -392,6 +392,13 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     val planetCtx = androidx.compose.ui.platform.LocalContext.current
     val labelPrefs = remember { planetCtx.getSharedPreferences("planet_ui", android.content.Context.MODE_PRIVATE) }
     var settingsOpen by remember { mutableStateOf(false) }
+    var tapSelect by remember { mutableStateOf(labelPrefs.getBoolean("tap_on", true)) }
+    var layerId by remember { mutableIntStateOf(labelPrefs.getInt("layer", 0)) }
+    var picked by remember { mutableStateOf<GeoItem?>(null) }
+    val geoPainter = remember { GeoPainter() }
+    val globeCenter = remember { FloatArray(2) }
+    val tapOut = remember { DoubleArray(2) }
+    var cityPoints by remember { mutableStateOf<List<CityPoint>>(emptyList()) }
     var orthoPref by remember { mutableStateOf(labelPrefs.getBoolean("ortho_on", false)) }
     var distPref by remember { mutableStateOf(labelPrefs.getBoolean("dist_on", true)) }
     var cardEnabled by remember { mutableStateOf(labelPrefs.getBoolean("card_on", true)) }
@@ -698,6 +705,15 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             distance = distPref,
             card = cardEnabled,
             viewSec = viewSec,
+            tapSelect = tapSelect,
+            layer = layerId,
+            onTapSelect = { tapSelect = it; labelPrefs.edit().putBoolean("tap_on", it).apply() },
+            onLayer = {
+                layerId = it
+                picked = null
+                searchExpanded = false
+                labelPrefs.edit().putInt("layer", it).apply()
+            },
             onOrthodrome = { orthoPref = it; labelPrefs.edit().putBoolean("ortho_on", it).apply() },
             onDistance = { distPref = it; labelPrefs.edit().putBoolean("dist_on", it).apply() },
             onCard = { cardEnabled = it; cardHidden = false; labelPrefs.edit().putBoolean("card_on", it).apply() },
@@ -796,34 +812,60 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     }
 
     // Линия ортодромии пульсирует сама; касаться её не нужно.
+    LaunchedEffect(Unit) { cityPoints = withContext(Dispatchers.IO) { loadCityPoints(appContext) } }
+
+    fun showItem(item: GeoItem) {
+        AudioEngine.planetWarmChime()
+        picked = item
+        countryPick = null
+        customCoords = null
+        orthodromeEnabled = false
+        selected = Place(item.name, item.name, item.lat, item.lon, "", false)
+        query = ""
+        searchExpanded = false
+        cardHidden = false
+        earthMoved = true
+        lastActMs = System.currentTimeMillis()
+        earth.flyTo(item.lat, item.lon, item.zoom)
+    }
+
+    // Объект из списка: после паузы Земля возвращается, список остаётся.
+    LaunchedEffect(picked, viewSec) {
+        while (picked != null && viewSec > 0) {
+            delay(400)
+            if (System.currentTimeMillis() - lastActMs >= viewSec * 1000L) {
+                if (selected?.ru == picked?.name) {
+                    clearSelection()
+                    searchExpanded = false
+                    earth.recenter()
+                }
+                picked = null
+            }
+        }
+    }
+
     val tapHandler = rememberUpdatedState(newValue = { pos: Offset ->
-        val name = labelLayer?.countryAt(pos.x, pos.y, u)
-        if (name != null) {
-            scope.launch {
-                val found = repo.suggestLocal(name).places.firstOrNull { it.isCountry }
-                if (found != null) {
-                    choosePlace(found)
-                    searchExpanded = true
-                    earth.flyTo(found.lat, found.lon, ZOOM_COUNTRY)
-                }
+        val layer = GEO_LAYERS.getOrNull(layerId - 1)
+        val item = layer?.let { geoPainter.itemAt(earth, globeCenter[0], globeCenter[1], u, pos, it) }
+        if (item != null) {
+            showItem(item)
+            true
+        } else if (tapSelect && earth.unproject(pos.x, pos.y, globeCenter[0], globeCenter[1], tapOut)) {
+            val lat = tapOut[0]
+            val lon = tapOut[1]
+            val city = nearestCity(cityPoints, lat, lon)
+            picked = null
+            if (city != null) {
+                choosePlace(Place(city.name, city.name, city.lat, city.lon, "", false, city.country))
+            } else {
+                chooseCoords(lat to lon)
             }
+            cardHidden = false
+            lastActMs = System.currentTimeMillis()
+            true
+        } else {
+            false
         }
-        // тап по городу: открывается плашка с кнопкой ортодромии
-        val city = if (name == null) labelLayer?.cityAt(pos.x, pos.y, u) else null
-        if (city != null) {
-            scope.launch {
-                val found = repo.suggestLocal(city.name).places
-                    .filter { !it.isCountry && abs(it.lat - city.lat) < 0.5 && abs(it.lon - city.lon) < 0.5 }
-                    .minByOrNull { abs(it.lat - city.lat) + abs(it.lon - city.lon) }
-                    ?: Place(city.name, city.name, city.lat, city.lon, "", false)
-                run {
-                    choosePlace(found)
-                    cardHidden = false
-                    lastActMs = System.currentTimeMillis()
-                }
-            }
-        }
-        name != null || city != null
     })
 
     val liveTargetInfo: TargetCardInfo? = if (targetLat != null && targetLon != null) {
@@ -849,7 +891,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             ))
             "$distStr · ${((az + 360.0) % 360.0).roundToInt() % 360}°"
         }
-        TargetCardInfo(sel?.let { planetTitle(it) } ?: "координаты", targetLat, targetLon, timeStr, distFull)
+        TargetCardInfo(sel?.let { s -> picked?.takeIf { it.name == s.ru }?.let { "${it.name} · ${it.fact}" } ?: planetTitle(s) } ?: "координаты", targetLat, targetLon, timeStr, distFull)
     } else null
     val liveSuggestionsUi = SuggestionsUi(countryPick, countryLoading, searchLoading || !searchSettled, visiblePlaces, countryError)
     // Последние непустые данные: нужны, чтобы карточка и панель успели анимированно уйти при закрытии.
@@ -962,6 +1004,8 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
 
             val rad = lerpF(mainRad, fullRad, f)
             val cy = lerpF(mainCy, fullCy, f)
+            globeCenter[0] = cx
+            globeCenter[1] = cy
 
             // Дешёвый ореол вокруг планеты: три полупрозрачных круга, без Brush и без аллокаций.
             drawCircle(Color(0x0E38E8FF), radius = rad * 1.18f, center = Offset(cx, cy))
@@ -1000,6 +1044,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     }
                     layer.draw(this, earth, cx, cy, u, f, sl, avoidBuf, an, false)
                 }
+                GEO_LAYERS.getOrNull(layerId - 1)?.let { geoPainter.draw(this, earth, cx, cy, u, it) }
                 val country = countryPick ?: selected?.takeIf { it.isCountry }
                 if (country != null) borders?.draw(this, earth, cx, cy, u, country.lat, country.lon)
                 if (orthodromeEnabled && targetLat != null && targetLon != null) {
@@ -1352,6 +1397,22 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                             )
                         }
                     }
+                }
+
+                val openLayer = GEO_LAYERS.getOrNull(layerId - 1)
+                if (fullscreen && openLayer != null && !colHidden && !searchExpanded && !searchFocused) {
+                    GeoListPanel(
+                        layer = openLayer,
+                        picked = picked?.name,
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
+                        onPick = { showItem(it) },
+                        onClose = {
+                            AudioEngine.back()
+                            layerId = 0
+                            picked = null
+                            labelPrefs.edit().putInt("layer", 0).apply()
+                        }
+                    )
                 }
 
                 // Подсказка пустого состояния: плавно исчезает, как только появилась цель/поиск/подсказки.
