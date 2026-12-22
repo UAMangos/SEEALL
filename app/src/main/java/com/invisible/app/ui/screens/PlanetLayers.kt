@@ -124,7 +124,7 @@ internal class GeoPainter {
         textAlign = android.graphics.Paint.Align.CENTER
         isFakeBoldText = true
     }
-    private val out = FloatArray(3)
+    private val out = FloatArray(5)
     private val rects = FloatArray(4 * 64)
 
     fun draw(ds: DrawScope, earth: EarthGlobe, cx: Float, cy: Float, u: Float, layer: GeoLayer) {
