@@ -9,6 +9,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -160,8 +161,8 @@ private suspend fun play(song: Song, position: (Int) -> Unit) = withContext(Disp
     val track = AudioTrack.Builder()
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
         .setAudioFormat(AudioFormat.Builder().setSampleRate(VOICE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-        .setBufferSizeInBytes(16384)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
+        .setBufferSizeInBytes(32768)
         .build()
     try {
         track.play()
@@ -199,6 +200,9 @@ fun RelaxSongScreen(onBack: () -> Unit) {
     val prefs = remember { context.getSharedPreferences("relax_song", Context.MODE_PRIVATE) }
     var genre by remember { mutableIntStateOf(0) }
     var effect by remember { mutableIntStateOf(0) }
+    var variant by remember { mutableIntStateOf(0) }
+    var bank by remember { mutableStateOf<SampleBank?>(null) }
+    var leaving by remember { mutableStateOf(false) }
     var list by remember { mutableIntStateOf(0) } // 1 жанры, 2 эффекты
     var tips by remember { mutableStateOf(prefs.getBoolean("tips", true)) }
     var intro by remember { mutableStateOf(prefs.getBoolean("intro", true)) }
@@ -272,10 +276,20 @@ fun RelaxSongScreen(onBack: () -> Unit) {
         val sung = words.toList()
         val style = genre
         val fx = effect
+        val take = variant
         playing = scope.launch {
             busy = "Делаю песню…"
             val song = try {
-                withContext(Dispatchers.Default) { renderSong(sung, style, fx) }
+                withContext(Dispatchers.Default) {
+                    val samples = bank ?: SampleBank(context).also { bank = it }
+                    renderSong(samples, sung, style, fx, take)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "Не получилось собрать песню"
+                playing = null
+                return@launch
             } finally {
                 busy = ""
             }
@@ -296,32 +310,45 @@ fun RelaxSongScreen(onBack: () -> Unit) {
         }
     }
 
-    if (intro) SongDialog("Мой голос — песня", accent, {
+    if (intro) SongDialog("Песня", accent, {
         intro = false
         prefs.edit().putBoolean("intro", false).apply()
     }) {
         Text(
             "1. Скажите фразу.\n2. Она появится словами.\n3. Переставляйте, убирайте и переговаривайте слова.\n" +
-                "4. Выберите жанр и эффект и нажмите «Спеть».\n\nНовое слово нужно произнести: набранный текст вашим голосом не зазвучит.",
+                "4. Выберите жанр и эффект и нажмите «Спеть». «Другой вариант» меняет аккорды и мелодию.\nИнструменты: FluidR3 (CC BY 3.0), VSCO 2 (CC0).\n\nНовое слово нужно произнести: набранный текст вашим голосом не зазвучит.",
             style = BodyStyle.copy(color = Color.White, fontSize = 16.sp)
         )
     }
-    if (list != 0) SongDialog(if (list == 1) "жанр" else "эффект", accent, { list = 0 }) {
-        val names = if (list == 1) GENRES.map { it.title } else EFFECTS
-        names.forEachIndexed { i, name ->
-            val on = i == if (list == 1) genre else effect
-            Column(Modifier.fillMaxWidth().clickable {
-                stopSong()
-                if (list == 1) genre = i else effect = i
-                list = 0
-            }.padding(vertical = 8.dp)) {
-                Text((if (on) "● " else "○ ") + name, style = BodyStyle.copy(color = if (on) accent else Color.White, fontSize = 17.sp))
-                if (list == 1) Text(GENRES[i].about, style = BodyStyle.copy(color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp))
+    if (list == 1) RelaxPickerDialog("жанр", GENRES.map { it.title }, accent, { it == genre }, GENRES.map { it.about }, { list = 0 }) {
+        stopSong(); genre = it; list = 0
+    }
+    if (list == 2) RelaxPickerDialog("эффект", EFFECTS, accent, { it == effect }, null, { list = 0 }) {
+        stopSong(); effect = it; list = 0
+    }
+
+    // перед выходом предлагаем удалить скачанные модели
+    val leave: () -> Unit = {
+        if (busy.isEmpty() && loading == null && LANGS.any { modelDir(context, it).exists() }) leaving = true else onBack()
+    }
+    BackHandler(onBack = leave)
+    if (leaving) SongDialog("перед выходом", accent, { leaving = false }) {
+        Text("Удалить скачанную модель распознавания, чтобы освободить память? Потом её придётся скачать снова.",
+            style = BodyStyle.copy(color = Color.White, fontSize = 16.sp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RelaxButton("Оставить", accent) { leaving = false; onBack() }
+            RelaxButton("Удалить", Color(0xFFFF4060)) {
+                model?.second?.close()
+                model = null
+                LANGS.forEach { modelDir(context, it).deleteRecursively() }
+                ready = false
+                leaving = false
+                onBack()
             }
         }
     }
 
-    RelaxFrame(title = "Голос в песню", onBack = onBack, accent = accent) {
+    RelaxFrame(title = "Песня", onBack = leave, accent = accent) {
         Column(
             Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()
                 .padding(start = 16.dp, end = 16.dp, top = 80.dp, bottom = 12.dp),
@@ -405,6 +432,9 @@ fun RelaxSongScreen(onBack: () -> Unit) {
                 RelaxChip("жанр: ${GENRES[genre].title} ▾", list == 1, accent) { list = 1 }
                 RelaxChip("эффект: ${EFFECTS[effect]} ▾", list == 2, accent) { list = 2 }
             }
+            RelaxChip("другой вариант · ${variant + 1}", false, accent) {
+                if (words.isNotEmpty() && free) { variant++; sing() }
+            }
             if (tips) Text(
                 when {
                     !ready -> "Совет: модель скачивайте по Wi-Fi."
@@ -433,7 +463,7 @@ fun RelaxSongScreen(onBack: () -> Unit) {
 
 /** Окно в стиле настроек «Планеты». */
 @Composable
-private fun SongDialog(title: String, accent: Color, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun SongDialog(title: String, accent: Color, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(22.dp)
     Dialog(onDismissRequest = onClose) {
         Column(

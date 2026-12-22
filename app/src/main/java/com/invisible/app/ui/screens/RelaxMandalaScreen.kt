@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.material3.Slider
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -207,11 +205,9 @@ private fun Drop(title: String, options: List<String>, selected: Int, color: Col
     var open by remember { mutableStateOf(false) }
     Box {
         RelaxChip(if (checked == null) "$title: ${options[selected]} ▾" else "$title ▾", open, color) { open = true }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            options.forEachIndexed { i, n ->
-                val on = checked?.get(i) ?: (i == selected)
-                DropdownMenuItem(text = { Text(if (on) "✓ $n" else n) }, onClick = { onPick(i); if (checked == null) open = false })
-            }
+        if (open) RelaxPickerDialog(title, options, color, { checked?.get(it) ?: (it == selected) }, null, { open = false }) {
+            onPick(it)
+            if (checked == null) open = false
         }
     }
 }

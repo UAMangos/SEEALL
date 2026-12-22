@@ -1,0 +1,2 @@
+piano, guitar, strings, accordion, bass: FluidR3_GM (github.com/gleitz/midi-js-soundfonts), CC BY 3.0
+kick, snare: VSCO 2 Community Edition (github.com/sgossner/VSCO-2-CE), CC0; trimmed, converted to MP3

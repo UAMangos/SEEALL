@@ -164,3 +164,15 @@ internal class PopSounds {
         tracks.clear()
     }
 }
+
+/** Выпадающий список в виде окна настроек «Планеты». */
+@Composable
+internal fun RelaxPickerDialog(
+    title: String, options: List<String>, accent: Color, isOn: (Int) -> Boolean,
+    about: List<String>?, onClose: () -> Unit, onPick: (Int) -> Unit
+) = SongDialog(title, accent, onClose) {
+    options.forEachIndexed { i, name ->
+        SwitchRow(name, isOn(i)) { onPick(i) }
+        if (about != null) Text(about[i], style = BodyStyle.copy(color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp))
+    }
+}

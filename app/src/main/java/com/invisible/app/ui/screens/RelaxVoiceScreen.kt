@@ -101,7 +101,22 @@ fun RelaxVoiceScreen(onBack: () -> Unit) {
     val label = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
     val view = LocalView.current
 
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { front = false }
+    var testing by remember { mutableStateOf(false) }
+    val taken = remember { ArrayList<Float>() }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var verdict by remember { mutableStateOf<VocalResult?>(null) }
+    LaunchedEffect(testing) {
+        if (!testing) return@LaunchedEffect
+        taken.clear()
+        val start = androidx.compose.runtime.withFrameNanos { it }
+        while (progress < 1f) progress = (androidx.compose.runtime.withFrameNanos { it } - start) / (TEST_SEC * 1e9f)
+        verdict = judge(taken)
+        testing = false
+        progress = 0f
+    }
+    verdict?.let { VocalDialog(it) { verdict = null } }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { front = false; testing = false; progress = 0f }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         front = true
         granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -120,6 +135,7 @@ fun RelaxVoiceScreen(onBack: () -> Unit) {
             history.addLast(f)
             if (history.size > HISTORY) history.removeFirst()
             version++
+            if (testing) taken.add(f.midi)
             if (f.midi >= 0f) {
                 // нота засчитывается, когда держится хотя бы три кадра подряд
                 steady = if (kotlin.math.abs(f.midi - last) < 0.7f) steady + 1 else 0
@@ -232,6 +248,18 @@ fun RelaxVoiceScreen(onBack: () -> Unit) {
                 }
             }
 
+            if (granted) {
+                if (testing) {
+                    Text("тяните «а-а-а»: ровно, выше, ниже · ${((1f - progress) * TEST_SEC).toInt().coerceAtLeast(0)} с",
+                        style = BodyStyle.copy(color = Color(0xFF7CFF6B), fontSize = 15.sp))
+                    Canvas(Modifier.fillMaxWidth().height(14.dp).padding(horizontal = 30.dp)) {
+                        val y = size.height / 2f
+                        drawLine(Color.White.copy(alpha = 0.15f), Offset(0f, y), Offset(size.width, y), 8.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(neonColor(progress), Offset(0f, y), Offset(size.width * progress.coerceAtMost(1f), y), 8.dp.toPx(), cap = StrokeCap.Round)
+                    }
+                } else RelaxButton("Проверить вокальность", Color(0xFF7CFF6B)) { paused = false; progress = 0f; testing = true }
+                Spacer(Modifier.height(10.dp))
+            }
             if (!granted) RelaxButton("Разрешить микрофон", accent) { ask.launch(Manifest.permission.RECORD_AUDIO) }
             else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 RelaxButton(if (paused) "Слушать" else "Пауза", accent) { paused = !paused }
@@ -241,6 +269,75 @@ fun RelaxVoiceScreen(onBack: () -> Unit) {
             }
             if (failed) Text("Микрофон занят или недоступен. Нажмите «Пауза», затем «Слушать».",
                 style = BodyStyle.copy(color = Color(0xFFFFD54A), fontSize = 13.sp), modifier = Modifier.padding(8.dp))
+        }
+    }
+}
+
+private const val TEST_SEC = 15
+
+/** Оценки 0..100: ровность, точность нот, дыхание, диапазон. score < 0: голоса не было. */
+private class VocalResult(val score: Int, val parts: List<Pair<String, Int>>)
+
+private fun judge(frames: List<Float>): VocalResult {
+    val voiced = frames.filter { it >= 0f }.sorted()
+    if (voiced.size < 60) return VocalResult(-1, emptyList())
+    var pairs = 0
+    var steady = 0
+    var run = 0
+    var longest = 0
+    var off = 0f
+    for (i in 1 until frames.size) {
+        val a = frames[i - 1]
+        val b = frames[i]
+        if (b >= 0f) longest = maxOf(longest, ++run) else run = 0
+        if (a < 0f || b < 0f) continue
+        pairs++
+        if (kotlin.math.abs(a - b) < 0.3f) {
+            steady++
+            off += kotlin.math.abs(b - b.roundToInt())
+        }
+    }
+    val even = if (pairs > 0) steady * 100 / pairs else 0
+    val exact = if (steady > 0) ((1f - off / steady / 0.4f) * 100).toInt().coerceIn(0, 100) else 0
+    val breath = (longest * TEST_SEC.toFloat() / frames.size / 8f * 100).toInt().coerceIn(0, 100)
+    val range = ((voiced[voiced.size * 95 / 100] - voiced[voiced.size * 5 / 100]) / 12f * 100).toInt().coerceIn(0, 100)
+    return VocalResult(
+        (even * 35 + exact * 25 + breath * 20 + range * 20) / 100,
+        listOf("ровность" to even, "точность нот" to exact, "дыхание" to breath, "диапазон" to range)
+    )
+}
+
+@Composable
+private fun VocalDialog(result: VocalResult, onClose: () -> Unit) {
+    val grow = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) { grow.animateTo(1f, androidx.compose.animation.core.tween(1600)) }
+    val accent = Color(0xFFB66CFF)
+    SongDialog("ваш голос", accent, onClose) {
+        if (result.score < 0) Text("Голоса почти не было слышно. Попробуйте ещё раз, ближе к микрофону.",
+            style = BodyStyle.copy(color = Color.White, fontSize = 16.sp))
+        else {
+            Box(Modifier.align(Alignment.CenterHorizontally).size(150.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.matchParentSize().padding(8.dp)) {
+                    drawArc(Color.White.copy(alpha = 0.1f), 0f, 360f, false, style = Stroke(12.dp.toPx()))
+                    drawArc(neonColor(result.score / 300f), -90f, 3.6f * result.score * grow.value, false,
+                        style = Stroke(12.dp.toPx(), cap = StrokeCap.Round))
+                }
+                Text("${(result.score * grow.value).toInt()}", style = BodyStyle.copy(color = Color.White, fontSize = 40.sp))
+            }
+            Text(when {
+                result.score >= 75 -> "Отличные вокальные данные!"
+                result.score >= 50 -> "Хороший голос, есть что развивать."
+                else -> "Начало положено: тяните ноту ровнее и дольше."
+            }, style = BodyStyle.copy(color = accent, fontSize = 17.sp))
+            result.parts.forEach { (name, value) ->
+                Text("$name · $value", style = BodyStyle.copy(color = Color.White, fontSize = 14.sp))
+                Canvas(Modifier.fillMaxWidth().height(10.dp)) {
+                    val y = size.height / 2f
+                    drawLine(neonColor(value / 300f), Offset(0f, y), Offset((size.width * value / 100f * grow.value).coerceAtLeast(1f), y), 6.dp.toPx(), cap = StrokeCap.Round)
+                }
+            }
+            Text("Это игровая оценка, а не мнение педагога по вокалу.",
+                style = BodyStyle.copy(color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp))
         }
     }
 }

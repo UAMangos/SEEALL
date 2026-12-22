@@ -134,7 +134,7 @@ private fun Label(text: String) {
 }
 
 @Composable
-private fun SwitchRow(title: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun SwitchRow(title: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val knob by animateDpAsState(if (on) 27.dp else 3.dp, label = "knob")
     val track by animateColorAsState(if (on) NeonCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f), label = "track")
     Row(

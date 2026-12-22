@@ -1,8 +1,6 @@
 package com.invisible.app.ui.screens
 
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -427,10 +425,8 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
             Box(Modifier.align(Alignment.CenterHorizontally)) {
                 val titles = TABS.map { it.title } + "♥ Моё"
                 RelaxChip("${titles[tab]}  ▾", true, accent) { menu = true }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    titles.forEachIndexed { i, n ->
-                        DropdownMenuItem(text = { Text(if (i == tab) "✓ $n" else n) }, onClick = { tab = i; menu = false })
-                    }
+                if (menu) RelaxPickerDialog("раздел", titles, accent, { it == tab }, null, { menu = false }) {
+                    tab = it; menu = false
                 }
             }
 

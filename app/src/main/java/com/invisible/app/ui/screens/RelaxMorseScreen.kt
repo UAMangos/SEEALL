@@ -11,8 +11,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -132,17 +130,8 @@ fun RelaxMorseScreen(onBack: () -> Unit) {
             )
             Box(Modifier.align(Alignment.CenterHorizontally)) {
                 RelaxChip("сигнал: ${SIGNALS[signal]} ▾", menu, accent) { menu = true }
-                DropdownMenu(
-                    expanded = menu, onDismissRequest = { menu = false },
-                    shape = RoundedCornerShape(18.dp), containerColor = Color(0xFF0B1426),
-                    border = BorderStroke(1.2.dp, accent.copy(alpha = 0.6f))
-                ) {
-                    SIGNALS.forEachIndexed { i, name ->
-                        DropdownMenuItem(
-                            text = { Text((if (i == signal) "● " else "○ ") + name, style = BodyStyle.copy(color = if (i == signal) accent else Color.White, fontSize = 16.sp)) },
-                            onClick = { stop(); signal = i; menu = false }
-                        )
-                    }
+                if (menu) RelaxPickerDialog("сигнал", SIGNALS.toList(), accent, { it == signal }, null, { menu = false }) {
+                    stop(); signal = it; menu = false
                 }
             }
             Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
