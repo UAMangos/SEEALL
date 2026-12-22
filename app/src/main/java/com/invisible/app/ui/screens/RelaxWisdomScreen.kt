@@ -520,6 +520,10 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
+                                    if (e.kind.hasAnswer) {
+                                        if (!RiddleScene(e.item.body, revealed) { time.value }) RiddleArt(e.item.body, col, revealed) { time.value }
+                                        RiddleText(e.item.body) { time.value }
+                                    } else {
                                     val shown = (e.item.body.length * typed.value).toInt()
                                     Text(
                                         buildAnnotatedString {
@@ -529,6 +533,7 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
                                         style = BodyStyle.copy(color = Color.White, fontSize = if (e.item.body.length > 80) 22.sp else 26.sp, lineHeight = if (e.item.body.length > 80) 31.sp else 36.sp, fontWeight = FontWeight.SemiBold),
                                         textAlign = TextAlign.Center
                                     )
+                                    }
                                     if (e.kind.hasAnswer) {
                                         RelaxAnswer(e.item.extra, revealed)
                                     } else if (e.kind.key != "f2" && e.item.extra.isNotEmpty()) {
