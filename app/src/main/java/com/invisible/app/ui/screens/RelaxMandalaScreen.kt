@@ -179,6 +179,7 @@ private fun ColumnScope.PhotoNeon() {
     var result by remember { mutableStateOf<Bitmap?>(null) }
     var style by remember { mutableIntStateOf(0) }
     var mood by remember { mutableIntStateOf(1) }
+    var live by remember { mutableIntStateOf(1) }
     var power by remember { mutableFloatStateOf(1f) }
     val verts = remember { FloatArray(61 * 61 * 2) }
     val point = remember { FloatArray(2) }
@@ -229,7 +230,7 @@ private fun ColumnScope.PhotoNeon() {
         val bmp = result
         if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
         else Canvas(Modifier.fillMaxSize().padding(12.dp)) {
-            val t = if (mood > 0) time.value else 0f
+            val t = if (mood > 0 || live > 0) time.value else 0f
             val found = faces
             val k = minOf(size.width / bmp.width, size.height / bmp.height)
             val w = bmp.width * k
@@ -240,7 +241,7 @@ private fun ColumnScope.PhotoNeon() {
                 val v = gy / 60f
                 point[0] = u * bmp.width
                 point[1] = v * bmp.height
-                for (f in found) f.warp(point, mood, t, power)
+                for (f in found) { f.warp(point, mood, t, power); f.animate(point, live, t) }
                 val x = center.x + (point[0] / bmp.width - 0.5f) * w
                 val y = center.y + (point[1] / bmp.height - 0.5f) * h
                 verts[i++] = x
@@ -254,6 +255,7 @@ private fun ColumnScope.PhotoNeon() {
             RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
             Drop("стиль", STYLES, style, INKS[0]) { style = it }
             Drop("эмоция", EMOTIONS, mood, INKS[1]) { mood = it }
+            Drop("оживить", LIVE, live, INKS[2]) { live = it }
         }
     }
     if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))

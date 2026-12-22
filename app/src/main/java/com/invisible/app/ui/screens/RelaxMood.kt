@@ -14,6 +14,74 @@ import kotlin.math.sin
 
 internal val EMOTIONS = listOf("нет", "плакса", "злюка", "влюблённый", "в шоке")
 
+internal val LIVE = listOf("нет", "моргает", "говорит", "подмигивает", "смеётся", "зевает", "жуёт",
+    "играет бровями", "шевелит носом", "кивает «да»", "мотает «нет»")
+
+/** Оживление: сдвиг точки сетки в выпрямленных координатах лица. */
+internal fun FaceMap.animate(p: FloatArray, live: Int, t: Float) {
+    if (live == 0) return
+    var x = p[0] * tiltX + p[1] * tiltY
+    var y = p[1] * tiltX - p[0] * tiltY
+    val w = width
+    fun fall(cx: Float, cy: Float, r: Float): Float {
+        val d = hypot(x - cx, y - cy) / r
+        return if (d < 1f) (1f - d) * (1f - d) else 0f
+    }
+    fun close(eye: PointF, amount: Float) {
+        y -= (y - eye.y) * minOf(1f, fall(eye.x, eye.y, w * 0.2f) * 2f) * 0.85f * amount
+    }
+    /** Волна 0..1..0 длиной len секунд раз в period секунд. */
+    fun pulse(period: Float, len: Float): Float {
+        val phase = t % period
+        return if (phase < len) sin(phase / len * 3.1416f) else 0f
+    }
+    fun jaw(open: Float) {
+        if (y > mouth.y) y += w * open * fall(mouth.x, mouth.y, w * 0.55f)
+    }
+    fun corners(dx: Float, dy: Float) {
+        for ((c, side) in listOf(mouthLeft to -1f, mouthRight to 1f)) {
+            val f = fall(c.x, c.y, w * 0.28f)
+            x += side * dx * w * f
+            y += dy * w * f
+        }
+    }
+    when (live) {
+        1 -> pulse(2.2f, 0.3f).let { close(leftEye, it); close(rightEye, it) }
+        2 -> jaw(0.15f * kotlin.math.abs(sin(t * 9f) * sin(t * 2.3f + 1f)))
+        3 -> {
+            val wink = pulse(2f, 0.6f)
+            close(rightEye, wink)
+            corners(0f, -0.09f * wink)
+        }
+        4 -> {
+            val ha = kotlin.math.abs(sin(t * 8f))
+            corners(0.06f, -0.12f)
+            jaw(0.14f * ha)
+            close(leftEye, 0.5f); close(rightEye, 0.5f)
+            y -= w * 0.03f * ha * fall(center.x, center.y, w * 1.2f)
+        }
+        5 -> {
+            val yawn = pulse(4f, 2.2f)
+            jaw(0.32f * yawn)
+            corners(-0.07f * yawn, 0f)
+            close(leftEye, yawn); close(rightEye, yawn)
+        }
+        6 -> {
+            x += w * 0.06f * sin(t * 6f) * fall(mouth.x, mouth.y, w * 0.45f)
+            jaw(0.07f * kotlin.math.abs(sin(t * 6f)))
+        }
+        7 -> for (eye in listOf(leftEye, rightEye)) y -= w * 0.12f * kotlin.math.abs(sin(t * 7f)) * fall(eye.x, eye.y - w * 0.14f, w * 0.2f)
+        8 -> {
+            val sniff = sin(t * 14f) * pulse(1.8f, 0.9f)
+            x += w * 0.06f * sniff * fall(nose.x, nose.y, w * 0.28f)
+        }
+        9 -> y += w * 0.14f * sin(t * 5f) * fall(center.x, center.y, w * 1.2f)
+        else -> x += w * 0.16f * sin(t * 6f) * fall(center.x, center.y, w * 1.2f)
+    }
+    p[0] = x * tiltX - y * tiltY
+    p[1] = y * tiltX + x * tiltY
+}
+
 /** Искажает точку сетки p = [x, y] (пиксели фото) под эмоцию. */
 internal fun FaceMap.warp(p: FloatArray, mood: Int, t: Float, power: Float) {
     if (mood == 0) return
