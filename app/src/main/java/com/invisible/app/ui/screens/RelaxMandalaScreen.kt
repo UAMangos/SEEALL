@@ -174,18 +174,7 @@ private fun DrawScope.stroke(ink: Ink, n: Int, t: Float, path: Path) {
                 neon(path, if (side == 0) color else second, w * 0.55f, 0.8f)
             }
         }
-        3 -> {
-            val hot = lerp(color, Color(0xFFFF6A1F), 0.7f)
-            build { sin(it * 0.5f - t * 8f) * 1.5f * d }
-            neon(path, hot, w, 0.8f + 0.2f * sin(t * 9f + n))
-            for (i in 0..last step 2) for (j in 0 until 4) {
-                val life = (t * (0.8f + 0.5f * noise(i + j * 57)) + noise(i * 13 + j)) % 1f
-                val sway = sin(t * 3f + i * 0.4f + j * 2f) * 10f * d * life
-                val at = pts[i] + Offset(sway, -life * life * 30f * d - life * (20f + w * 6f) * d)
-                val c = if (life < 0.4f) lerp(Color(0xFFFFF3B0), Color(0xFFFF9A1F), life / 0.4f) else lerp(Color(0xFFFF9A1F), Color(0xFFE01E3C), (life - 0.4f) / 0.6f)
-                drawCircle(c.copy(alpha = 0.4f * sin(3.1416f * (0.1f + 0.9f * life))), (w * 1.9f + 3f) * d * (1f - 0.8f * life), at, blendMode = BlendMode.Plus)
-            }
-        }
+        3 -> fire(pts, w, n, t)
         4 -> {
             build { 0f }
             neon(path, color, w * 0.5f, 0.3f)
