@@ -1,49 +1,39 @@
 package com.invisible.app.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.ui.graphics.graphicsLayer
-import com.invisible.app.ui.components.Back3DButton
-import com.invisible.app.ui.components.NeonBackground
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.invisible.app.ui.components.Back3DButton
+import com.invisible.app.ui.components.NeonBackground
 import com.invisible.app.ui.theme.BodyStyle
 import com.invisible.app.ui.theme.CaptionStyle
 import com.invisible.app.ui.theme.NeonAmber
 import com.invisible.app.ui.theme.NeonCyan
 import com.invisible.app.ui.theme.neonColor
+import kotlin.math.cos
+import kotlin.math.sin
 
 private class RelaxSection(val title: String, val subtitle: String, val route: String, val accent: Color)
 
@@ -58,121 +48,134 @@ private val RELAX_SECTIONS = listOf(
 @Composable
 fun RelaxScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
     val time = rememberRelaxTime()
-    val list = rememberLazyListState()
     Box(Modifier.fillMaxSize()) {
         NeonBackground()
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
+        Column(
+            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Back3DButton(onClick = onBack, color = NeonCyan)
-            LazyColumn(
-                state = list,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                itemsIndexed(RELAX_SECTIONS) { index, s ->
-                    Box(Modifier.graphicsLayer {
-                        // карточка плавно тает у верхнего и нижнего края
-                        val info = list.layoutInfo
-                        val items = info.visibleItemsInfo
-                        val item = items.getOrNull(index - (items.firstOrNull()?.index ?: 0))
-                        if (item != null && item.size > 0) {
-                            val top = (item.offset - info.viewportStartOffset + item.size).toFloat() / item.size
-                            val bottom = (info.viewportEndOffset - item.offset).toFloat() / item.size
-                            val f = minOf(top, bottom).coerceIn(0f, 1f)
-                            alpha = f * f
-                            scaleX = 0.88f + 0.12f * f
-                            scaleY = scaleX
-                        }
-                    }) {
-                        RelaxCard(s, time = { time.value }) { onOpen(s.route) }
-                    }
-                }
+            // все разделы помещаются на одном экране: на низких экранах карточки сжимаются
+            RELAX_SECTIONS.forEach { s ->
+                RelaxCard(s, Modifier.weight(1f, fill = false), time = { time.value }) { onOpen(s.route) }
             }
         }
     }
 }
 
-/** Крупная карточка раздела с живым неоновым рисунком. Время читается только в draw-фазе. */
+/** Компактная карточка раздела со своим живым значком. Время читается только в draw-фазе. */
 @Composable
-private fun RelaxCard(section: RelaxSection, time: () -> Float, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(22.dp)
+private fun RelaxCard(section: RelaxSection, modifier: Modifier, time: () -> Float, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
     val accent = section.accent
+    val path = remember { Path() }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .height(118.dp)
+            .height(96.dp)
             .clip(shape)
             .background(Brush.verticalGradient(listOf(lerp(Color(0xFF0B1120), accent, 0.24f), Color(0xFF050810))))
             .border(1.2.dp, accent.copy(alpha = 0.6f), shape)
             .clickable(onClick = onClick)
     ) {
         Canvas(Modifier.matchParentSize()) {
+            val t = time()
+            val c = Offset(size.width * 0.85f, size.height * 0.5f)
+            val r = size.height * 0.3f
             when (section.route) {
-                "relax_wisdom" -> drawDeck(accent, time())
-                "relax_heart" -> {
-                    val beat = kotlin.math.exp(-(time() % 1f) * 5f)
-                    val c = Offset(size.width * 0.72f, size.height * 0.4f)
-                    drawCircle(accent.copy(alpha = 0.25f), size.height * (0.3f + 0.08f * beat), c)
-                    drawCircle(accent, size.height * (0.16f + 0.04f * beat), c)
-                }
-                "relax_vocal" -> for (i in 0..28) {
-                    val x = size.width * (0.45f + i * 0.018f)
-                    val h = size.height * (0.06f + 0.2f * kotlin.math.abs(kotlin.math.sin(time() * 2.5f + i * 0.45f) * kotlin.math.sin(i * 0.21f)))
-                    drawLine(neonColor(i / 29f), Offset(x, size.height * 0.42f - h), Offset(x, size.height * 0.42f + h), 4.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
-                }
-                else -> drawFlower(accent, time())
+                "relax_heart" -> heartSun(path, c, r, accent, t)
+                "relax_wisdom" -> bulb(c, r, accent, t)
+                "relax_mandala" -> brush(path, c, r, t)
+                "relax_morse" -> morse(c, r, accent, t)
+                else -> microphone(c, r, accent, t)
             }
         }
         Column(
-            Modifier.align(Alignment.BottomStart).padding(12.dp),
+            Modifier.align(Alignment.CenterStart).fillMaxWidth(0.72f).padding(start = 14.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Text(section.title, style = BodyStyle.copy(color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold))
-            Text(section.subtitle, style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp))
+            Text(section.title, style = BodyStyle.copy(color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold))
+            Text(section.subtitle, style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp))
         }
     }
 }
 
-/** Мандала: два встречно вращающихся венца лепестков. */
-private fun DrawScope.drawFlower(accent: Color, t: Float) {
-    val c = Offset(size.width * 0.72f, size.height * 0.45f)
-    val r = size.height * 0.38f
-    val line = Stroke(width = 1.6.dp.toPx())
-    for (ring in 0..1) {
-        val color = if (ring == 0) accent else NeonCyan
-        val len = r * (1f - ring * 0.42f)
-        val turn = t * (if (ring == 0) 7f else -11f)
-        for (i in 0 until 12) {
-            rotate(turn + i * 30f, c) {
-                drawOval(
-                    color.copy(alpha = 0.55f), Offset(c.x - len * 0.17f, c.y - len), Size(len * 0.34f, len),
-                    style = line, blendMode = BlendMode.Plus
-                )
-            }
-        }
+/** Лучи вокруг точки. */
+private fun DrawScope.rays(c: Offset, from: Float, to: Float, count: Int, turn: Float, color: Color) {
+    for (i in 0 until count) {
+        val a = turn + i * 6.2832f / count
+        drawLine(color, Offset(c.x + cos(a) * from, c.y + sin(a) * from), Offset(c.x + cos(a) * to, c.y + sin(a) * to),
+            2.dp.toPx(), cap = StrokeCap.Round)
     }
-    drawCircle(accent.copy(alpha = 0.8f), r * 0.07f, c)
 }
 
-/** Мудрость: веер карточек, который медленно «дышит». */
-private fun DrawScope.drawDeck(accent: Color, t: Float) {
-    val w = size.height * 0.34f
-    val h = size.height * 0.52f
-    val pivot = Offset(size.width * 0.72f, size.height * 0.82f)
-    val spread = 17f + 4f * kotlin.math.sin(t * 0.9f)
-    val corner = CornerRadius(10.dp.toPx())
-    for (i in -2..2) {
-        rotate(i * spread, pivot) {
-            val top = Offset(pivot.x - w / 2f, pivot.y - h * 1.2f)
-            drawRoundRect(lerp(Color(0xFF0B1120), accent, 0.12f + (i + 2) * 0.05f), top, Size(w, h), corner)
-            drawRoundRect(accent.copy(alpha = 0.75f), top, Size(w, h), corner, style = Stroke(1.4.dp.toPx()))
-            for (k in 0..2) {
-                val y = top.y + h * (0.22f + k * 0.13f)
-                drawLine(
-                    Color.White.copy(alpha = 0.28f), Offset(top.x + w * 0.18f, y),
-                    Offset(top.x + w * (0.82f - k * 0.12f), y), 1.5.dp.toPx()
-                )
-            }
+/** Сердце-солнце: бьющееся сердце в вращающихся лучах. */
+private fun DrawScope.heartSun(path: Path, c: Offset, r: Float, accent: Color, t: Float) {
+    val beat = 1f + 0.18f * kotlin.math.exp(-(t % 1f) * 5f)
+    rays(c, r * 1.1f, r * 1.45f, 12, t * 0.4f, Color(0xFFFFB627))
+    val s = r * 0.85f * beat
+    path.reset()
+    path.moveTo(c.x, c.y + s)
+    path.cubicTo(c.x - s * 1.7f, c.y - s * 0.1f, c.x - s * 0.7f, c.y - s * 1.3f, c.x, c.y - s * 0.4f)
+    path.cubicTo(c.x + s * 0.7f, c.y - s * 1.3f, c.x + s * 1.7f, c.y - s * 0.1f, c.x, c.y + s)
+    drawPath(path, accent)
+}
+
+/** Мудрость: лампочка-идея. */
+private fun DrawScope.bulb(c: Offset, r: Float, accent: Color, t: Float) {
+    val glow = 0.5f + 0.5f * sin(t * 2.5f)
+    val head = Offset(c.x, c.y - r * 0.25f)
+    drawCircle(accent.copy(alpha = 0.12f + 0.2f * glow), r * 1.2f, head)
+    drawCircle(accent, r * 0.7f, head)
+    rays(head, r * 0.95f, r * (1.15f + 0.15f * glow), 8, 0f, accent)
+    for (i in 0..2) drawRoundRect(Color(0xFFB8C4D8), Offset(c.x - r * 0.35f, c.y + r * (0.55f + i * 0.22f)),
+        Size(r * 0.7f, r * 0.14f), CornerRadius(r * 0.07f))
+}
+
+/** Рисуем: кисть выводит радужную волну. */
+private fun DrawScope.brush(path: Path, c: Offset, r: Float, t: Float) {
+    val phase = (t * 0.5f) % 1f
+    val start = c.x - r * 1.5f
+    path.reset()
+    var x = start
+    var y = c.y
+    for (i in 0..(phase * 30).toInt()) {
+        x = start + r * 3f * i / 30f
+        y = c.y + sin(i * 0.42f) * r * 0.55f
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    drawPath(path, neonColor(t * 0.1f), style = Stroke(5.dp.toPx(), cap = StrokeCap.Round))
+    drawLine(Color(0xFFFFD9A0), Offset(x + r * 0.15f, y - r * 0.25f), Offset(x + r * 0.7f, y - r * 1.1f), 5.dp.toPx(), cap = StrokeCap.Round)
+    drawCircle(Color.White, 4.dp.toPx(), Offset(x + r * 0.08f, y - r * 0.12f))
+}
+
+/** Морзянка: точки и тире загораются по очереди. */
+private fun DrawScope.morse(c: Offset, r: Float, accent: Color, t: Float) {
+    val active = (t * 4f).toInt() % 9
+    var i = 0
+    for (row in 0..2) {
+        var x = c.x - r * 1.3f
+        for (k in 0..2) {
+            val dash = row == 1
+            val w = r * if (dash) 0.7f else 0.28f
+            drawRoundRect(if (i == active) Color.White else accent.copy(alpha = 0.55f),
+                Offset(x, c.y + (row - 1) * r * 0.65f - r * 0.14f), Size(w, r * 0.28f), CornerRadius(r * 0.14f))
+            x += w + r * 0.25f
+            i++
         }
+    }
+}
+
+/** Вокал: микрофон и расходящиеся звуковые волны. */
+private fun DrawScope.microphone(c: Offset, r: Float, accent: Color, t: Float) {
+    val line = 3.dp.toPx()
+    drawRoundRect(accent, Offset(c.x - r * 0.35f, c.y - r), Size(r * 0.7f, r * 1.3f), CornerRadius(r * 0.35f))
+    drawArc(Color.White, 0f, 180f, false, Offset(c.x - r * 0.6f, c.y - r * 0.55f), Size(r * 1.2f, r * 1.2f), style = Stroke(line, cap = StrokeCap.Round))
+    drawLine(Color.White, Offset(c.x, c.y + r * 0.65f), Offset(c.x, c.y + r), line, cap = StrokeCap.Round)
+    for (i in 0..1) {
+        val life = (t * 0.8f + i * 0.5f) % 1f
+        val w = r * (0.8f + life * 0.8f)
+        for (start in 0..1) drawArc(accent.copy(alpha = 1f - life), -40f + start * 180f, 80f, false,
+            Offset(c.x - w, c.y - r * 0.35f - w), Size(w * 2, w * 2), style = Stroke(line, cap = StrokeCap.Round))
     }
 }
