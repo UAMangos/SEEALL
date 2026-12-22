@@ -12,6 +12,13 @@ import android.media.MediaRecorder
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -189,7 +196,12 @@ fun RelaxSongScreen(onBack: () -> Unit) {
     var recording by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
-    var rap by remember { mutableStateOf(true) }
+    val prefs = remember { context.getSharedPreferences("relax_song", Context.MODE_PRIVATE) }
+    var genre by remember { mutableIntStateOf(0) }
+    var effect by remember { mutableIntStateOf(0) }
+    var list by remember { mutableIntStateOf(0) } // 1 жанры, 2 эффекты
+    var tips by remember { mutableStateOf(prefs.getBoolean("tips", true)) }
+    var intro by remember { mutableStateOf(prefs.getBoolean("intro", true)) }
     var playing by remember { mutableStateOf<Job?>(null) }
     var singing by remember { mutableIntStateOf(-1) }
     val levels = remember { FloatArray(64) }
@@ -257,12 +269,13 @@ fun RelaxSongScreen(onBack: () -> Unit) {
 
     fun sing() {
         stopSong()
-        val list = words.toList()
-        val style = rap
+        val sung = words.toList()
+        val style = genre
+        val fx = effect
         playing = scope.launch {
             busy = "Делаю песню…"
             val song = try {
-                withContext(Dispatchers.Default) { renderSong(list, style) }
+                withContext(Dispatchers.Default) { renderSong(sung, style, fx) }
             } finally {
                 busy = ""
             }
@@ -280,6 +293,31 @@ fun RelaxSongScreen(onBack: () -> Unit) {
         onDispose {
             recording = false
             if (busy.isEmpty()) model?.second?.close()
+        }
+    }
+
+    if (intro) SongDialog("Мой голос — песня", accent, {
+        intro = false
+        prefs.edit().putBoolean("intro", false).apply()
+    }) {
+        Text(
+            "1. Скажите фразу.\n2. Она появится словами.\n3. Переставляйте, убирайте и переговаривайте слова.\n" +
+                "4. Выберите жанр и эффект и нажмите «Спеть».\n\nНовое слово нужно произнести: набранный текст вашим голосом не зазвучит.",
+            style = BodyStyle.copy(color = Color.White, fontSize = 16.sp)
+        )
+    }
+    if (list != 0) SongDialog(if (list == 1) "жанр" else "эффект", accent, { list = 0 }) {
+        val names = if (list == 1) GENRES.map { it.title } else EFFECTS
+        names.forEachIndexed { i, name ->
+            val on = i == if (list == 1) genre else effect
+            Column(Modifier.fillMaxWidth().clickable {
+                stopSong()
+                if (list == 1) genre = i else effect = i
+                list = 0
+            }.padding(vertical = 8.dp)) {
+                Text((if (on) "● " else "○ ") + name, style = BodyStyle.copy(color = if (on) accent else Color.White, fontSize = 17.sp))
+                if (list == 1) Text(GENRES[i].about, style = BodyStyle.copy(color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp))
+            }
         }
     }
 
@@ -363,14 +401,53 @@ fun RelaxSongScreen(onBack: () -> Unit) {
                     RelaxChip("удалить", false, Color(0xFFFF4060)) { stopSong(); words.removeAt(i); selected = -1 }
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RelaxChip("жанр: ${GENRES[genre].title} ▾", list == 1, accent) { list = 1 }
+                RelaxChip("эффект: ${EFFECTS[effect]} ▾", list == 2, accent) { list = 2 }
+            }
+            if (tips) Text(
+                when {
+                    !ready -> "Совет: модель скачивайте по Wi-Fi."
+                    recording -> "Говорите чётко, делайте короткие паузы и нажмите «Готово»."
+                    words.isEmpty() -> "Нажмите «Записать» и скажите фразу, например «Привет, как дела»."
+                    selected in words.indices -> "Переставьте или повторите слово. Чтобы заменить его, нажмите «сказать иначе» и произнесите новое."
+                    genre == 0 || genre == 6 -> "Этот жанр сохраняет мелодику речи: говорите выразительно."
+                    else -> "Протяжные гласные поются лучше. Коснитесь слова, чтобы изменить его."
+                },
+                style = BodyStyle.copy(color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                RelaxChip("РЭП", rap, accent) { stopSong(); rap = true }
-                RelaxChip("СОЛО", !rap, accent) { stopSong(); rap = false }
+                RelaxChip(if (tips) "советы: вкл" else "советы: выкл", tips, accent) {
+                    tips = !tips
+                    prefs.edit().putBoolean("tips", tips).apply()
+                }
+                RelaxChip("?", false, accent) { intro = true }
                 if (playing != null) RelaxButton("Стоп", Color(0xFFFF4060)) { stopSong() }
                 else RelaxButton("▶ Спеть", Color(0xFF7CFF6B)) { if (words.isNotEmpty() && free) sing() }
             }
             val status = busy.ifEmpty { message }
             if (status.isNotEmpty()) Text(status, style = BodyStyle.copy(color = Color(0xFFFFD54A), fontSize = 14.sp))
+        }
+    }
+}
+
+/** Окно в стиле настроек «Планеты». */
+@Composable
+private fun SongDialog(title: String, accent: Color, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(22.dp)
+    Dialog(onDismissRequest = onClose) {
+        Column(
+            Modifier.fillMaxWidth().clip(shape)
+                .background(Brush.verticalGradient(listOf(Color(0xFF101B33), Color(0xFF060A14))))
+                .border(1.2.dp, accent.copy(alpha = 0.6f), shape)
+                .verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = BodyStyle.copy(color = accent, fontSize = 20.sp), modifier = Modifier.weight(1f))
+                Text("✕", style = BodyStyle.copy(color = Color.White, fontSize = 20.sp), modifier = Modifier.clickable(onClick = onClose).padding(10.dp))
+            }
+            content()
         }
     }
 }

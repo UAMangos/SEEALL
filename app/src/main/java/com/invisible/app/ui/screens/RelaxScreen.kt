@@ -45,7 +45,7 @@ private val RELAX_SECTIONS = listOf(
     RelaxSection("Рисуем", "живой рисунок · эффекты на фото", "relax_mandala", neonColor(0.83f)),
     RelaxSection("Морзянка", "текст в точки и тире · фонарик", "relax_morse", Color(0xFF7CFF6B)),
     RelaxSection("Голос", "ноты и тональность вживую", "relax_voice", Color(0xFFB66CFF)),
-    RelaxSection("Мой голос — песня", "надиктуй · поправь слова · рэп или соло", "relax_song", Color(0xFFFF8A2D))
+    RelaxSection("Мой голос — песня", "надиктуй · поправь слова · выбери жанр", "relax_song", Color(0xFFFF8A2D))
 )
 
 @Composable
