@@ -1,6 +1,16 @@
 package com.invisible.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.graphicsLayer
+import com.invisible.app.ui.components.Back3DButton
+import com.invisible.app.ui.components.NeonBackground
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -29,8 +39,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.invisible.app.ui.components.HintText
-import com.invisible.app.ui.components.ScreenScaffold
 import com.invisible.app.ui.theme.BodyStyle
 import com.invisible.app.ui.theme.CaptionStyle
 import com.invisible.app.ui.theme.NeonAmber
@@ -50,10 +58,36 @@ private val RELAX_SECTIONS = listOf(
 @Composable
 fun RelaxScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
     val time = rememberRelaxTime()
-    ScreenScaffold(title = "Relax", onBack = onBack, accent = NeonCyan) {
-        HintText("Выбирай, что по душе.")
-        RELAX_SECTIONS.forEach { s ->
-            RelaxCard(s, time = { time.value }) { onOpen(s.route) }
+    val list = rememberLazyListState()
+    Box(Modifier.fillMaxSize()) {
+        NeonBackground()
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
+            Back3DButton(onClick = onBack, color = NeonCyan)
+            LazyColumn(
+                state = list,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                itemsIndexed(RELAX_SECTIONS) { index, s ->
+                    Box(Modifier.graphicsLayer {
+                        // карточка плавно тает у верхнего и нижнего края
+                        val info = list.layoutInfo
+                        val items = info.visibleItemsInfo
+                        val item = items.getOrNull(index - (items.firstOrNull()?.index ?: 0))
+                        if (item != null && item.size > 0) {
+                            val top = (item.offset - info.viewportStartOffset + item.size).toFloat() / item.size
+                            val bottom = (info.viewportEndOffset - item.offset).toFloat() / item.size
+                            val f = minOf(top, bottom).coerceIn(0f, 1f)
+                            alpha = f * f
+                            scaleX = 0.88f + 0.12f * f
+                            scaleY = scaleX
+                        }
+                    }) {
+                        RelaxCard(s, time = { time.value }) { onOpen(s.route) }
+                    }
+                }
+            }
         }
     }
 }
@@ -66,7 +100,7 @@ private fun RelaxCard(section: RelaxSection, time: () -> Float, onClick: () -> U
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(210.dp)
+            .height(118.dp)
             .clip(shape)
             .background(Brush.verticalGradient(listOf(lerp(Color(0xFF0B1120), accent, 0.24f), Color(0xFF050810))))
             .border(1.2.dp, accent.copy(alpha = 0.6f), shape)
@@ -90,11 +124,11 @@ private fun RelaxCard(section: RelaxSection, time: () -> Float, onClick: () -> U
             }
         }
         Column(
-            Modifier.align(Alignment.BottomStart).padding(18.dp),
+            Modifier.align(Alignment.BottomStart).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Text(section.title, style = BodyStyle.copy(color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold))
-            Text(section.subtitle, style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp))
+            Text(section.title, style = BodyStyle.copy(color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold))
+            Text(section.subtitle, style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp))
         }
     }
 }
