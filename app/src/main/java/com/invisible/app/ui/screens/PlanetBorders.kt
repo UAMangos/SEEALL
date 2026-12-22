@@ -58,6 +58,29 @@ internal class PlanetBorders private constructor(private val list: List<Country>
         }
     }
 
+    private val thin = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88FFC857.toInt() }
+
+    /** Границы всех стран. */
+    fun drawAll(ds: DrawScope, earth: EarthGlobe, cx: Float, cy: Float, u: Float) {
+        val canvas = ds.drawContext.canvas.nativeCanvas
+        thin.strokeWidth = 0.8f * u
+        for (country in list) for (r in country.rings) {
+            var px = 0f
+            var py = 0f
+            var visible = false
+            var i = 0
+            while (i < r.size) {
+                earth.project(r[i], r[i + 1], r[i + 2], cx, cy, out)
+                val front = out[2] > 0.02f
+                if (front && visible) canvas.drawLine(px, py, out[0], out[1], thin)
+                px = out[0]
+                py = out[1]
+                visible = front
+                i += 3
+            }
+        }
+    }
+
     companion object {
         fun load(context: Context): PlanetBorders? = runCatching {
             val list = context.assets.open("planet_borders.tsv").bufferedReader().useLines { lines ->

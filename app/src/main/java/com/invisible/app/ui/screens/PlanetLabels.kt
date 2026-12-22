@@ -109,7 +109,8 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
      */
     fun draw(
         ds: DrawScope, earth: EarthGlobe, cx: Float, cy: Float, u: Float, alpha: Float,
-        sel: PlanetSelLabel?, avoid: FloatArray, avoidN: Int, all: Boolean
+        sel: PlanetSelLabel?, avoid: FloatArray, avoidN: Int, all: Boolean,
+        countriesOnly: Boolean = false
     ) {
         hits = 0
         cityHits = 0
@@ -178,6 +179,7 @@ internal class PlanetLabelLayer private constructor(private val entries: Array<E
         }
 
         // города: ярусы по приближению; список уже отсортирован по важности
+        if (countriesOnly) return
         val withCountry = zoom >= COUNTRY_IN_LABEL_ZOOM
         var maxTier = 0
         for (t in 1..4) if (zoom >= TIER_ZOOM[t - 1]) maxTier = t

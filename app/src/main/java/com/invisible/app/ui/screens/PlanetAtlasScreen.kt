@@ -392,7 +392,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     val planetCtx = androidx.compose.ui.platform.LocalContext.current
     val labelPrefs = remember { planetCtx.getSharedPreferences("planet_ui", android.content.Context.MODE_PRIVATE) }
     var settingsOpen by remember { mutableStateOf(false) }
-    var tapSelect by remember { mutableStateOf(labelPrefs.getBoolean("tap_on", true)) }
+    var tapSelect by remember { mutableStateOf(labelPrefs.getBoolean("tap_on2", false)) }
     var layerId by remember { mutableIntStateOf(labelPrefs.getInt("layer", 0)) }
     var picked by remember { mutableStateOf<GeoItem?>(null) }
     var peopleLimit by remember { mutableLongStateOf(labelPrefs.getLong("people_limit", 100_000_000L)) }
@@ -409,9 +409,10 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     val globeCenter = remember { FloatArray(2) }
     val tapOut = remember { DoubleArray(2) }
     var cityPoints by remember { mutableStateOf<List<CityPoint>>(emptyList()) }
-    var orthoPref by remember { mutableStateOf(labelPrefs.getBoolean("ortho_on", false)) }
-    var distPref by remember { mutableStateOf(labelPrefs.getBoolean("dist_on", true)) }
-    var cardEnabled by remember { mutableStateOf(labelPrefs.getBoolean("card_on", true)) }
+    var orthoPref by remember { mutableStateOf(labelPrefs.getBoolean("ortho_on2", false)) }
+    var distPref by remember { mutableStateOf(labelPrefs.getBoolean("dist_on2", false)) }
+    var cardEnabled by remember { mutableStateOf(labelPrefs.getBoolean("card_on2", false)) }
+    var countriesOn by remember { mutableStateOf(labelPrefs.getBoolean("countries_on", false)) }
     var viewSec by remember { mutableIntStateOf(labelPrefs.getInt("view_sec", 10)) }
     var zoomHandsMs by remember { mutableLongStateOf(0L) }
     var colHidden by remember { mutableStateOf(false) }
@@ -725,7 +726,9 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 picked = null
                 labelPrefs.edit().putLong("people_limit", limit).putBoolean("people_more", more).apply()
             },
-            onTapSelect = { tapSelect = it; labelPrefs.edit().putBoolean("tap_on", it).apply() },
+            countries = countriesOn,
+            onCountries = { countriesOn = it; labelPrefs.edit().putBoolean("countries_on", it).apply() },
+            onTapSelect = { tapSelect = it; labelPrefs.edit().putBoolean("tap_on2", it).apply() },
             onLayer = {
                 layerId = it
                 picked = null
@@ -733,9 +736,9 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                 searchExpanded = false
                 labelPrefs.edit().putInt("layer", it).apply()
             },
-            onOrthodrome = { orthoPref = it; labelPrefs.edit().putBoolean("ortho_on", it).apply() },
-            onDistance = { distPref = it; labelPrefs.edit().putBoolean("dist_on", it).apply() },
-            onCard = { cardEnabled = it; cardHidden = false; labelPrefs.edit().putBoolean("card_on", it).apply() },
+            onOrthodrome = { orthoPref = it; labelPrefs.edit().putBoolean("ortho_on2", it).apply() },
+            onDistance = { distPref = it; labelPrefs.edit().putBoolean("dist_on2", it).apply() },
+            onCard = { cardEnabled = it; cardHidden = false; labelPrefs.edit().putBoolean("card_on2", it).apply() },
             onViewSec = { viewSec = it; labelPrefs.edit().putInt("view_sec", it).apply() },
             onClose = { settingsOpen = false; lastActMs = System.currentTimeMillis() }
         )
@@ -1061,8 +1064,9 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     val sl = selected?.let { p ->
                         PlanetSelLabel(if (p.isCountry || p.countryName.isNullOrBlank()) p.ru else "${p.ru} (${p.countryName})", p.lat, p.lon)
                     }
-                    layer.draw(this, earth, cx, cy, u, f, sl, avoidBuf, an, false)
+                    layer.draw(this, earth, cx, cy, u, f, sl, avoidBuf, an, countriesOn, countriesOnly = true)
                 }
+                if (countriesOn) borders?.drawAll(this, earth, cx, cy, u)
                 activeLayer?.let { geoPainter.draw(this, earth, cx, cy, u, it) }
                 val country = countryPick ?: selected?.takeIf { it.isCountry }
                 if (country != null) borders?.draw(this, earth, cx, cy, u, country.lat, country.lon)
@@ -1423,7 +1427,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     GeoListPanel(
                         layer = openLayer,
                         picked = picked?.name,
-                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
+                        modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 8.dp, top = 72.dp),
                         onPick = { showItem(it) },
                         onClose = {
                             AudioEngine.back()

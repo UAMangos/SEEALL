@@ -48,6 +48,8 @@ internal fun PlanetSettingsDialog(
     card: Boolean,
     viewSec: Int,
     tapSelect: Boolean,
+    countries: Boolean,
+    onCountries: (Boolean) -> Unit,
     layer: Int,
     onTapSelect: (Boolean) -> Unit,
     onLayer: (Int) -> Unit,
@@ -76,6 +78,7 @@ internal fun PlanetSettingsDialog(
                 Text("настройки", style = BodyStyle.copy(color = NeonCyan, fontSize = 20.sp, fontWeight = FontWeight.Bold), modifier = Modifier.weight(1f))
                 Text("✕", style = BodyStyle.copy(color = Color.White.copy(alpha = 0.7f), fontSize = 20.sp), modifier = Modifier.clickable(onClick = onClose).padding(10.dp))
             }
+            SwitchRow("страны: границы и названия", countries) { onCountries(!countries) }
             SwitchRow("показывать ортодромию", orthodrome) { onOrthodrome(!orthodrome) }
             SwitchRow("расстояние до выбранной точки", distance) { onDistance(!distance) }
             SwitchRow("плашка внизу", card) { onCard(!card) }
