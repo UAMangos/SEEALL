@@ -75,6 +75,7 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.play.services.location)
+    implementation("com.google.mlkit:face-detection:16.1.7")
     implementation(libs.sceneview)
     implementation(libs.retrofit)
     implementation(libs.retrofit.converter.gson)

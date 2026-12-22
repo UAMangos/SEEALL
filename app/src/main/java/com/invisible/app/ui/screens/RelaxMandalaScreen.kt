@@ -237,7 +237,22 @@ private fun ColumnScope.PhotoNeon() {
     var result by remember { mutableStateOf<Bitmap?>(null) }
     var style by remember { mutableIntStateOf(0) }
     var motion by remember { mutableIntStateOf(1) }
-    val verts = remember { FloatArray(21 * 21 * 2) }
+    val verts = remember { FloatArray(61 * 61 * 2) }
+    val point = remember { FloatArray(2) }
+    val fx = remember { mutableStateListOf(*Array(FACE_FX.size) { false }) }
+    var face by remember { mutableStateOf<FaceMap?>(null) }
+    var faceNote by remember { mutableStateOf("") }
+    LaunchedEffect(source) {
+        val src = source ?: return@LaunchedEffect
+        face = null
+        faceNote = "Ищу лицо…"
+        findFace(src) {
+            if (source === src) {
+                face = it
+                faceNote = if (it == null) "Лицо не найдено: нужно фото анфас при хорошем свете" else ""
+            }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
             source = withContext(Dispatchers.IO) {
@@ -259,31 +274,37 @@ private fun ColumnScope.PhotoNeon() {
         val bmp = result
         if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
         else Canvas(Modifier.fillMaxSize().padding(12.dp)) {
-            val t = if (motion > 0) time.value else 0f
+            val t = if (motion > 0 || fx[4] || fx[5]) time.value else 0f
+            val found = face
             val k = minOf(size.width / bmp.width, size.height / bmp.height)
             val w = bmp.width * k
             val h = bmp.height * k
             val zoom = if (motion == 1) 1f + 0.025f * sin(t * 1.6f) else 1f
             var i = 0
-            for (gy in 0..20) for (gx in 0..20) {
-                val u = gx / 20f
-                val v = gy / 20f
+            for (gy in 0..60) for (gx in 0..60) {
+                val u = gx / 60f
+                val v = gy / 60f
+                point[0] = u * bmp.width
+                point[1] = v * bmp.height
+                found?.warp(point, fx, t)
                 val edge = sin(u * 3.1416f) * sin(v * 3.1416f)
-                var x = center.x + (u - 0.5f) * w * zoom
-                var y = center.y + (v - 0.5f) * h * zoom
+                var x = center.x + (point[0] / bmp.width - 0.5f) * w * zoom
+                var y = center.y + (point[1] / bmp.height - 0.5f) * h * zoom
                 if (motion == 1) x += sin(t * 1.1f + v * 3f) * w * 0.012f * edge
                 if (motion == 2) { x += sin(t * 3f + v * 14f) * w * 0.02f * edge; y += sin(t * 2.4f + u * 12f) * h * 0.015f * edge }
                 if (motion == 3) { x += sin(t * 9f + v * 5f) * w * 0.035f * edge; y -= abs(sin(t * 4f)) * h * 0.04f * edge }
                 verts[i++] = x
                 verts[i++] = y
             }
-            drawContext.canvas.nativeCanvas.drawBitmapMesh(bmp, 20, 20, verts, 0, null, 0, null)
+            drawContext.canvas.nativeCanvas.drawBitmapMesh(bmp, 60, 60, verts, 0, null, 0, null)
         }
     }
     Chips {
         RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
         listOf("стоп", "дышит", "волны", "танец").forEachIndexed { i, n -> RelaxChip(n, i == motion, INKS[2]) { motion = i } }
     }
+    if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
+    if (face != null) Chips { FACE_FX.forEachIndexed { i, n -> RelaxChip(n, fx[i], INKS[3]) { fx[i] = !fx[i] } } }
     Chips { STYLES.forEachIndexed { i, n -> RelaxChip(n, i == style, INKS[0]) { style = i } } }
 }
 
