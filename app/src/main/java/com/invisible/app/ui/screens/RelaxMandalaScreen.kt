@@ -240,16 +240,17 @@ private fun ColumnScope.PhotoNeon() {
     val verts = remember { FloatArray(61 * 61 * 2) }
     val point = remember { FloatArray(2) }
     val fx = remember { mutableStateListOf(*Array(FACE_FX.size) { false }) }
-    var face by remember { mutableStateOf<FaceMap?>(null) }
+    var faces by remember { mutableStateOf<List<FaceMap>>(emptyList()) }
+    var dots by remember { mutableStateOf(false) }
     var faceNote by remember { mutableStateOf("") }
     LaunchedEffect(source) {
         val src = source ?: return@LaunchedEffect
-        face = null
+        faces = emptyList()
         faceNote = "Ищу лицо…"
-        findFace(src) {
+        findFaces(src) {
             if (source === src) {
-                face = it
-                faceNote = if (it == null) "Лицо не найдено: нужно фото анфас при хорошем свете" else ""
+                faces = it.toList()
+                faceNote = if (it.isEmpty()) "Лицо не найдено: нужно фото анфас при хорошем свете" else "Найдено лиц: ${it.size}"
             }
         }
     }
@@ -259,7 +260,7 @@ private fun ColumnScope.PhotoNeon() {
                 runCatching {
                     ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
                         d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                        val k = minOf(1f, 720f / maxOf(info.size.width, info.size.height))
+                        val k = minOf(1f, 1280f / maxOf(info.size.width, info.size.height))
                         d.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1))
                     }
                 }.getOrNull()
@@ -275,7 +276,7 @@ private fun ColumnScope.PhotoNeon() {
         if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
         else Canvas(Modifier.fillMaxSize().padding(12.dp)) {
             val t = if (motion > 0 || fx[4] || fx[5]) time.value else 0f
-            val found = face
+            val found = faces
             val k = minOf(size.width / bmp.width, size.height / bmp.height)
             val w = bmp.width * k
             val h = bmp.height * k
@@ -286,7 +287,7 @@ private fun ColumnScope.PhotoNeon() {
                 val v = gy / 60f
                 point[0] = u * bmp.width
                 point[1] = v * bmp.height
-                found?.warp(point, fx, t)
+                for (f in found) f.warp(point, fx, t)
                 val edge = sin(u * 3.1416f) * sin(v * 3.1416f)
                 var x = center.x + (point[0] / bmp.width - 0.5f) * w * zoom
                 var y = center.y + (point[1] / bmp.height - 0.5f) * h * zoom
@@ -297,6 +298,9 @@ private fun ColumnScope.PhotoNeon() {
                 verts[i++] = y
             }
             drawContext.canvas.nativeCanvas.drawBitmapMesh(bmp, 60, 60, verts, 0, null, 0, null)
+            // точки показываются на неискажённом фото, поэтому только при выключенных эффектах
+            if (dots && motion == 0 && fx.none { it }) for (f in found) for (p in f.points)
+                drawCircle(INKS[2], 2.dp.toPx(), Offset(center.x + (p.x / bmp.width - 0.5f) * w, center.y + (p.y / bmp.height - 0.5f) * h))
         }
     }
     Chips {
@@ -304,7 +308,10 @@ private fun ColumnScope.PhotoNeon() {
         listOf("стоп", "дышит", "волны", "танец").forEachIndexed { i, n -> RelaxChip(n, i == motion, INKS[2]) { motion = i } }
     }
     if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
-    if (face != null) Chips { FACE_FX.forEachIndexed { i, n -> RelaxChip(n, fx[i], INKS[3]) { fx[i] = !fx[i] } } }
+    if (faces.isNotEmpty()) Chips {
+        RelaxChip("точки", dots, INKS[2]) { dots = !dots; if (dots) { motion = 0; for (i in fx.indices) fx[i] = false } }
+        FACE_FX.forEachIndexed { i, n -> RelaxChip(n, fx[i], INKS[3]) { fx[i] = !fx[i] } }
+    }
     Chips { STYLES.forEachIndexed { i, n -> RelaxChip(n, i == style, INKS[0]) { style = i } } }
 }
 
