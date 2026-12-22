@@ -58,6 +58,9 @@ private class PulseCamera(private val context: Context) {
     @Volatile var bpm = 0
     @Volatile var beats = 0
     @Volatile var failed = false
+    /** Последние значения сигнала для живой кривой на экране. */
+    val wave = FloatArray(120)
+    @Volatile var waveAt = 0
 
     private var thread: HandlerThread? = null
     private var device: CameraDevice? = null
@@ -97,21 +100,23 @@ private class PulseCamera(private val context: Context) {
                     src.acquireLatestImage()?.use { img ->
                         val y = img.planes[0]
                         val v = img.planes[2]
+                        // читаем центр кадра по строкам: у цветового канала пиксели идут через pixelStride,
+                        // иначе V перемешивается с U и палец не распознаётся
                         var sy = 0L
                         var ny = 0
-                        var i = 0
-                        while (i < y.buffer.limit()) {
-                            sy += y.buffer.get(i).toInt() and 255
-                            ny++
-                            i += 7
+                        for (row in img.height / 4 until img.height * 3 / 4 step 3) {
+                            for (col in img.width / 4 until img.width * 3 / 4 step 3) {
+                                sy += y.buffer.get(row * y.rowStride + col * y.pixelStride).toInt() and 255
+                                ny++
+                            }
                         }
                         var sv = 0L
                         var nv = 0
-                        i = 0
-                        while (i < v.buffer.limit()) {
-                            sv += v.buffer.get(i).toInt() and 255
-                            nv++
-                            i += 7
+                        for (row in img.height / 8 until img.height * 3 / 8 step 2) {
+                            for (col in img.width / 8 until img.width * 3 / 8 step 2) {
+                                sv += v.buffer.get(row * v.rowStride + col * v.pixelStride).toInt() and 255
+                                nv++
+                            }
                         }
                         sample(sy.toFloat() / ny, sv.toFloat() / nv, img.timestamp / 1_000_000L)
                     }
@@ -149,7 +154,7 @@ private class PulseCamera(private val context: Context) {
 
     private fun sample(luma: Float, red: Float, ms: Long) {
         // палец на объективе: кадр насыщенно красный
-        val on = red > 155f && luma > 15f
+        val on = red > 148f && luma > 8f
         if (!on) {
             finger = false
             bpm = 0
@@ -170,7 +175,7 @@ private class PulseCamera(private val context: Context) {
         val x = slow - fast // удар сердца: крови больше, света меньше
         amp = maxOf(amp * 0.97f, x)
         val level = amp * 0.4f
-        if (ms - fingerSince > 1500 && prev <= level && x > level && x > 0.08f && ms - lastBeat > 330) {
+        if (ms - fingerSince > 1500 && prev <= level && x > level && x > 0.04f && ms - lastBeat > 330) {
             val gap = ms - lastBeat
             lastBeat = ms
             beats++
@@ -181,6 +186,8 @@ private class PulseCamera(private val context: Context) {
             }
         }
         prev = x
+        wave[waveAt % wave.size] = x
+        waveAt++
     }
 
     fun stop() {
@@ -264,6 +271,20 @@ fun RelaxHeartScreen(onBack: () -> Unit) {
             val since = t - beatAt
             val kick = exp(-since * 6f)
             val base = size.width * 0.2f
+            if (finger) {
+                // живая кривая пульса
+                val n = camera.wave.size
+                val start = camera.waveAt
+                var peak = 0.05f
+                for (w in camera.wave) peak = maxOf(peak, kotlin.math.abs(w))
+                var last = Offset.Zero
+                for (i in 0 until n) {
+                    val value = camera.wave[(start + i) % n] / peak
+                    val p = Offset(size.width * i / (n - 1f), size.height * 0.68f - value * 34.dp.toPx())
+                    if (i > 0) drawLine(accent, last, p, 2.dp.toPx(), StrokeCap.Round)
+                    last = p
+                }
+            }
             val r = base * (1f + 0.18f * kick + 0.02f * sin(t * 1.3f))
             drawCircle(
                 Brush.radialGradient(listOf(accent.copy(alpha = 0.55f + 0.3f * kick), Color.Transparent), c, r * 3f),

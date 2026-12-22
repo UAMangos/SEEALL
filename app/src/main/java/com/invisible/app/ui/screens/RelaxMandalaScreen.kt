@@ -1,5 +1,14 @@
 package com.invisible.app.ui.screens
 
+import android.app.WallpaperManager
+import android.widget.Toast
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -116,6 +125,28 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
     val strokes = remember { ArrayList<MStroke>() }
     val sparks = remember { ArrayList<Spark>() }
     var kaleido by remember { mutableStateOf(false) }
+    var bloom by remember { mutableStateOf(true) }
+    var flower by remember { mutableStateOf(newBloom()) }
+    var bornAt by remember { mutableFloatStateOf(0f) }
+    var viewPx by remember { mutableStateOf(IntSize.Zero) }
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    fun next() {
+        flower = newBloom()
+        bornAt = time.value
+    }
+    fun save(wallpaper: Boolean) {
+        if (viewPx.width == 0) return
+        val picture = renderBloom(flower, viewPx, density)
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                if (wallpaper) runCatching { WallpaperManager.getInstance(context).setBitmap(picture) }.isSuccess
+                else saveToGallery(context, picture)
+            }
+            Toast.makeText(context, if (ok) "готово" else "не получилось", Toast.LENGTH_SHORT).show()
+        }
+    }
     var sym by remember { mutableIntStateOf(8) }
     var palette by remember { mutableIntStateOf(0) }
     var brush by remember { mutableIntStateOf(0) }
@@ -142,8 +173,8 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
     }
 
     // «Само»: мандала рисуется без пальца плавными фигурами
-    LaunchedEffect(auto, kaleido) {
-        while (auto && !kaleido) {
+    LaunchedEffect(auto, kaleido, bloom) {
+        while (auto && !kaleido && !bloom) {
             val st = MStroke(Random.nextFloat(), brush, time.value)
             strokes.add(st)
             val a = 60f + Random.nextFloat() * 260f
@@ -164,9 +195,15 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
         Canvas(
             Modifier
                 .fillMaxSize()
+                .onSizeChanged { viewPx = it }
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        if (bloom) {
+                            down.consume()
+                            next()
+                            return@awaitEachGesture
+                        }
                         if (kaleido) seed += 0.37f
                         val st = if (kaleido) null else MStroke(Random.nextFloat(), brush, time.value).also { strokes.add(it) }
                         fun put(p: Offset) {
@@ -201,7 +238,9 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
                 size.width * 0.7f, center
             )
             translate(center.x, center.y) {
-                if (kaleido) {
+                if (bloom) {
+                    drawBloom(flower, now, now - bornAt)
+                } else if (kaleido) {
                     kaleidoscope(now, sym, palette, seed, shard)
                 } else {
                     // дышащие кольца-ориентиры
@@ -239,16 +278,27 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                if (kaleido) "коснись или веди пальцем: стёклышки пересыпаются" else "рисуй пальцем: линия повторяется лучами",
+                if (bloom) "коснись, и расцветёт новый узор" else if (kaleido) "коснись или веди пальцем: стёклышки пересыпаются" else "рисуй пальцем: линия повторяется лучами",
                 style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp)
             )
             ChipRow {
-                RelaxChip("Лучи", !kaleido, accent) { kaleido = false }
-                RelaxChip("Калейдоскоп", kaleido, accent) { kaleido = true }
-                listOf(6, 8, 12, 16).forEach { n -> RelaxChip("$n", n == sym, accent) { sym = n } }
+                RelaxChip("Цветение", bloom, accent) { bloom = true; kaleido = false; next() }
+                RelaxChip("Рисовать", !bloom && !kaleido, accent) { bloom = false; kaleido = false }
+                RelaxChip("Калейдоскоп", kaleido, accent) { bloom = false; kaleido = true }
             }
-            ChipRow { PALETTES.forEachIndexed { i, p -> RelaxChip(p.first, i == palette, accent) { palette = i } } }
-            if (!kaleido) {
+            if (bloom) {
+                ChipRow {
+                    RelaxChip("новый", false, accent) { next() }
+                    RelaxChip("на обои", false, accent) { save(true) }
+                    RelaxChip("в галерею", false, accent) { save(false) }
+                }
+            } else {
+                ChipRow {
+                    listOf(6, 8, 12, 16).forEach { n -> RelaxChip("$n", n == sym, accent) { sym = n } }
+                }
+                ChipRow { PALETTES.forEachIndexed { i, p -> RelaxChip(p.first, i == palette, accent) { palette = i } } }
+            }
+            if (!kaleido && !bloom) {
                 ChipRow {
                     listOf("неон", "свет", "бусы").forEachIndexed { i, n -> RelaxChip(n, i == brush, accent) { brush = i } }
                     RelaxChip("само", auto, accent) { auto = !auto }

@@ -41,9 +41,8 @@ private class RelaxSection(val title: String, val subtitle: String, val route: S
 
 private val RELAX_SECTIONS = listOf(
     RelaxSection("Сердце-солнце", "пульс пальцем · звезда остывает", "relax_heart", Color(0xFFFF2D55)),
-    RelaxSection("Голос в мандалу", "тяни «ммм» · узор на обои", "relax_voice", neonColor(0.55f)),
     RelaxSection("Мудрость", "цитаты · факты · загадки · смешное", "relax_wisdom", NeonAmber),
-    RelaxSection("Мандала", "рисуй лучами · калейдоскоп", "relax_mandala", neonColor(0.83f))
+    RelaxSection("Мандала", "цветение · калейдоскоп · на обои", "relax_mandala", neonColor(0.83f))
 )
 
 @Composable
