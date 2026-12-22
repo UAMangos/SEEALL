@@ -43,7 +43,8 @@ private val RELAX_SECTIONS = listOf(
     RelaxSection("Сердце-солнце", "пульс пальцем · звезда остывает", "relax_heart", Color(0xFFFF2D55)),
     RelaxSection("Мудрость", "цитаты · факты · загадки · смешное", "relax_wisdom", NeonAmber),
     RelaxSection("Рисуем", "живой рисунок · эффекты на фото", "relax_mandala", neonColor(0.83f)),
-    RelaxSection("Морзянка", "текст в точки и тире · фонарик", "relax_morse", Color(0xFF7CFF6B))
+    RelaxSection("Морзянка", "текст в точки и тире · фонарик", "relax_morse", Color(0xFF7CFF6B)),
+    RelaxSection("Голос", "ноты и тональность вживую", "relax_voice", Color(0xFFB66CFF))
 )
 
 @Composable
@@ -79,6 +80,11 @@ private fun RelaxCard(section: RelaxSection, time: () -> Float, onClick: () -> U
                     val c = Offset(size.width * 0.72f, size.height * 0.4f)
                     drawCircle(accent.copy(alpha = 0.25f), size.height * (0.3f + 0.08f * beat), c)
                     drawCircle(accent, size.height * (0.16f + 0.04f * beat), c)
+                }
+                "relax_voice" -> for (i in 0..28) {
+                    val x = size.width * (0.45f + i * 0.018f)
+                    val h = size.height * (0.06f + 0.2f * kotlin.math.abs(kotlin.math.sin(time() * 2.5f + i * 0.45f) * kotlin.math.sin(i * 0.21f)))
+                    drawLine(neonColor(i / 29f), Offset(x, size.height * 0.42f - h), Offset(x, size.height * 0.42f + h), 4.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
                 }
                 else -> drawFlower(accent, time())
             }
