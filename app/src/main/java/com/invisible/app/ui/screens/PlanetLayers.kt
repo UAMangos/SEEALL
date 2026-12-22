@@ -29,7 +29,7 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 /** Объект слоя. Метка стоит в одной характерной точке, контуры не рисуются. */
-internal class GeoItem(val name: String, val lat: Double, val lon: Double, val fact: String, val zoom: Float = 2.2f) {
+internal class GeoItem(val name: String, val lat: Double, val lon: Double, val fact: String, val zoom: Float = 2.2f, val isCountry: Boolean = false) {
     val ex = (cos(lat * PI / 180) * cos(lon * PI / 180)).toFloat()
     val ey = (cos(lat * PI / 180) * sin(lon * PI / 180)).toFloat()
     val ez = sin(lat * PI / 180).toFloat()

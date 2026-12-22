@@ -1,5 +1,16 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
@@ -25,7 +36,7 @@ import androidx.compose.ui.window.Dialog
 import com.invisible.app.ui.theme.BodyStyle
 import com.invisible.app.ui.theme.NeonCyan
 
-private val SOON_LAYERS = listOf("полезные ископаемые", "страны по населению")
+private val PEOPLE_PRESETS = listOf(1_000_000L to "1 млн", 10_000_000L to "10 млн", 100_000_000L to "100 млн", 1_000_000_000L to "1 млрд")
 
 private val VIEW_TIMES = listOf(5 to "5 с", 10 to "10 с", 20 to "20 с", 0 to "не прятать")
 
@@ -40,6 +51,11 @@ internal fun PlanetSettingsDialog(
     layer: Int,
     onTapSelect: (Boolean) -> Unit,
     onLayer: (Int) -> Unit,
+    mineral: Int,
+    peopleLimit: Long,
+    peopleMore: Boolean,
+    onMineral: (Int) -> Unit,
+    onPeople: (Long, Boolean) -> Unit,
     onOrthodrome: (Boolean) -> Unit,
     onDistance: (Boolean) -> Unit,
     onCard: (Boolean) -> Unit,
@@ -72,9 +88,49 @@ internal fun PlanetSettingsDialog(
             }
             Label("слои")
             GEO_LAYERS.forEachIndexed { i, l -> SwitchRow(l.title, layer == i + 1) { onLayer(if (layer == i + 1) 0 else i + 1) } }
-            SOON_LAYERS.forEach { SwitchRow("$it · скоро", false, enabled = false) {} }
+            SwitchRow("полезные ископаемые", layer == LAYER_MINERALS) { onLayer(if (layer == LAYER_MINERALS) 0 else LAYER_MINERALS) }
+            if (layer == LAYER_MINERALS) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MINERALS.forEachIndexed { i, m -> RelaxChip(m.title, i == mineral, NeonCyan) { onMineral(i) } }
+                }
+            }
+            SwitchRow("страны по населению", layer == LAYER_PEOPLE) { onLayer(if (layer == LAYER_PEOPLE) 0 else LAYER_PEOPLE) }
+            if (layer == LAYER_PEOPLE) PeopleControls(peopleLimit, peopleMore, onPeople)
         }
     }
+}
+
+@Composable
+private fun PeopleControls(limit: Long, more: Boolean, onPeople: (Long, Boolean) -> Unit) {
+    val context = LocalContext.current
+    var text by remember(limit) { mutableStateOf(limit.toString()) }
+    var joke by remember { mutableStateOf<String?>(null) }
+    fun apply(value: Long, moreNow: Boolean) {
+        joke = if (value < SMALLEST_COUNTRY) nextPeopleJoke(context) else null
+        onPeople(value, moreNow)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        RelaxChip("больше", more, NeonCyan) { apply(text.toLongOrNull() ?: limit, true) }
+        RelaxChip("меньше", !more, NeonCyan) { apply(text.toLongOrNull() ?: limit, false) }
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        PEOPLE_PRESETS.forEach { (value, name) -> RelaxChip(name, value == limit, NeonCyan) { apply(value, more) } }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicTextField(
+            value = text,
+            onValueChange = { new -> text = new.filter { it.isDigit() }.take(10) },
+            singleLine = true,
+            textStyle = BodyStyle.copy(color = Color.White, fontSize = 16.sp),
+            cursorBrush = SolidColor(NeonCyan),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { text.toLongOrNull()?.let { apply(it, more) } }),
+            modifier = Modifier.weight(1f).border(1.dp, NeonCyan.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(12.dp)
+        )
+        RelaxChip("показать", false, NeonCyan) { text.toLongOrNull()?.let { apply(it, more) } }
+    }
+    Text("впишите число жителей", style = BodyStyle.copy(color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp))
+    joke?.let { Text(it, style = BodyStyle.copy(color = Color(0xFFFFB86B), fontSize = 15.sp, fontWeight = FontWeight.Bold)) }
 }
 
 @Composable

@@ -395,6 +395,18 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     var tapSelect by remember { mutableStateOf(labelPrefs.getBoolean("tap_on", true)) }
     var layerId by remember { mutableIntStateOf(labelPrefs.getInt("layer", 0)) }
     var picked by remember { mutableStateOf<GeoItem?>(null) }
+    var mineral by remember { mutableIntStateOf(labelPrefs.getInt("mineral", 0)) }
+    var peopleLimit by remember { mutableLongStateOf(labelPrefs.getLong("people_limit", 100_000_000L)) }
+    var peopleMore by remember { mutableStateOf(labelPrefs.getBoolean("people_more", true)) }
+    var countries by remember { mutableStateOf<List<Country>>(emptyList()) }
+    LaunchedEffect(Unit) { countries = withContext(Dispatchers.IO) { loadCountries(planetCtx.applicationContext) } }
+    val activeLayer = remember(layerId, mineral, peopleLimit, peopleMore, countries) {
+        when (layerId) {
+            LAYER_MINERALS -> MINERALS.getOrNull(mineral)
+            LAYER_PEOPLE -> peopleLayer(countries, peopleLimit, peopleMore)
+            else -> GEO_LAYERS.getOrNull(layerId - 1)
+        }
+    }
     val geoPainter = remember { GeoPainter() }
     val globeCenter = remember { FloatArray(2) }
     val tapOut = remember { DoubleArray(2) }
@@ -707,6 +719,16 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             viewSec = viewSec,
             tapSelect = tapSelect,
             layer = layerId,
+            mineral = mineral,
+            peopleLimit = peopleLimit,
+            peopleMore = peopleMore,
+            onMineral = { mineral = it; picked = null; labelPrefs.edit().putInt("mineral", it).apply() },
+            onPeople = { limit, more ->
+                peopleLimit = limit
+                peopleMore = more
+                picked = null
+                labelPrefs.edit().putLong("people_limit", limit).putBoolean("people_more", more).apply()
+            },
             onTapSelect = { tapSelect = it; labelPrefs.edit().putBoolean("tap_on", it).apply() },
             onLayer = {
                 layerId = it
@@ -820,7 +842,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         countryPick = null
         customCoords = null
         orthodromeEnabled = false
-        selected = Place(item.name, item.name, item.lat, item.lon, "", false)
+        selected = Place(item.name, item.name, item.lat, item.lon, "", item.isCountry)
         query = ""
         searchExpanded = false
         cardHidden = false
@@ -845,7 +867,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     }
 
     val tapHandler = rememberUpdatedState(newValue = { pos: Offset ->
-        val layer = GEO_LAYERS.getOrNull(layerId - 1)
+        val layer = activeLayer
         val item = layer?.let { geoPainter.itemAt(earth, globeCenter[0], globeCenter[1], u, pos, it) }
         if (item != null) {
             showItem(item)
@@ -1044,7 +1066,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     }
                     layer.draw(this, earth, cx, cy, u, f, sl, avoidBuf, an, false)
                 }
-                GEO_LAYERS.getOrNull(layerId - 1)?.let { geoPainter.draw(this, earth, cx, cy, u, it) }
+                activeLayer?.let { geoPainter.draw(this, earth, cx, cy, u, it) }
                 val country = countryPick ?: selected?.takeIf { it.isCountry }
                 if (country != null) borders?.draw(this, earth, cx, cy, u, country.lat, country.lon)
                 if (orthodromeEnabled && targetLat != null && targetLon != null) {
@@ -1399,7 +1421,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     }
                 }
 
-                val openLayer = GEO_LAYERS.getOrNull(layerId - 1)
+                val openLayer = activeLayer
                 if (fullscreen && openLayer != null && !colHidden && !searchExpanded && !searchFocused) {
                     GeoListPanel(
                         layer = openLayer,
