@@ -40,6 +40,8 @@ import com.invisible.app.ui.theme.neonColor
 private class RelaxSection(val title: String, val subtitle: String, val route: String, val accent: Color)
 
 private val RELAX_SECTIONS = listOf(
+    RelaxSection("Сердце-солнце", "пульс пальцем · звезда остывает", "relax_heart", Color(0xFFFF2D55)),
+    RelaxSection("Голос в мандалу", "тяни «ммм» · узор на обои", "relax_voice", neonColor(0.55f)),
     RelaxSection("Мудрость", "цитаты · факты · загадки · смешное", "relax_wisdom", NeonAmber),
     RelaxSection("Мандала", "рисуй лучами · калейдоскоп", "relax_mandala", neonColor(0.83f))
 )
@@ -70,7 +72,16 @@ private fun RelaxCard(section: RelaxSection, time: () -> Float, onClick: () -> U
             .clickable(onClick = onClick)
     ) {
         Canvas(Modifier.matchParentSize()) {
-            if (section.route == "relax_mandala") drawFlower(accent, time()) else drawDeck(accent, time())
+            when (section.route) {
+                "relax_wisdom" -> drawDeck(accent, time())
+                "relax_heart" -> {
+                    val beat = kotlin.math.exp(-(time() % 1f) * 5f)
+                    val c = Offset(size.width * 0.72f, size.height * 0.4f)
+                    drawCircle(accent.copy(alpha = 0.25f), size.height * (0.3f + 0.08f * beat), c)
+                    drawCircle(accent, size.height * (0.16f + 0.04f * beat), c)
+                }
+                else -> drawFlower(accent, time())
+            }
         }
         Column(
             Modifier.align(Alignment.BottomStart).padding(18.dp),

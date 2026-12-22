@@ -736,15 +736,15 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     LaunchedEffect(fullscreen, hasTarget, cardHidden) {
         while (fullscreen && hasTarget && !cardHidden) {
             delay(500)
-            if (System.currentTimeMillis() - lastActMs >= (if (orthodromeEnabled) 6_000L else 4_000L) && !searchFocused) cardHidden = true
+            if (System.currentTimeMillis() - lastActMs >= 10_000L && !searchFocused) cardHidden = true
         }
     }
-    // 5 с без касаний: Земля возвращается в исходное положение (кроме ортодромии и открытого поиска)
+    // 10 с без касаний: Земля возвращается в исходное положение (кроме ортодромии и открытого поиска)
     LaunchedEffect(fullscreen) {
         while (fullscreen) {
             delay(400)
             if (earthMoved && !orthodromeEnabled && !searchExpanded && !searchFocused &&
-                System.currentTimeMillis() - lastActMs >= 5_000L
+                System.currentTimeMillis() - lastActMs >= 10_000L
             ) {
                 earthMoved = false
                 earth.recenter()
@@ -826,7 +826,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             ))
             "$distStr · ${((az + 360.0) % 360.0).roundToInt() % 360}°"
         }
-        TargetCardInfo(sel?.let { planetTitle(it) } ?: "Координаты", targetLat, targetLon, timeStr, distFull)
+        TargetCardInfo(sel?.let { planetTitle(it) } ?: "координаты", targetLat, targetLon, timeStr, distFull)
     } else null
     val liveSuggestionsUi = SuggestionsUi(countryPick, countryLoading, searchLoading || !searchSettled, visiblePlaces, countryError)
     // Последние непустые данные: нужны, чтобы карточка и панель успели анимированно уйти при закрытии.
@@ -1018,7 +1018,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                         cornerRadius = 12.dp
                     ) {
                         Text(
-                            text = "Назад",
+                            text = "назад",
                             style = BtnTextStyle,
                             maxLines = 1,
                             softWrap = false
@@ -1096,7 +1096,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (query.isEmpty()) {
                                 Text(
-                                    text = "Город, страна или 51.50, -0.12",
+                                    text = "город, страна или 51.50, -0.12",
                                     style = UiText.copy(color = Color.White.copy(alpha = 0.42f), fontSize = 14.sp),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1241,7 +1241,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Перейти к точке: ${formatCoordsPlain(pc.first, pc.second)}",
+                                text = "перейти к точке: ${formatCoordsPlain(pc.first, pc.second)}",
                                 style = UiDigits.copy(color = NeonGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             )
                         }
@@ -1341,7 +1341,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     exit = fadeOut(tween(160))
                 ) {
                     Text(
-                        text = "Найдите город или страну — покажем расстояние и ортодромию",
+                        text = "найдите город или страну — покажем расстояние и ортодромию",
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp),
@@ -1467,7 +1467,7 @@ private fun MainInfoBlock(
             verticalPadding = 10.dp
         ) {
             Text(
-                text = "Расширенный режим",
+                text = "расширенный режим",
                 style = UiText.copy(color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold),
                 maxLines = 1,
                 softWrap = false
@@ -1498,7 +1498,7 @@ private fun FullTopBar(
             verticalPadding = 7.dp
         ) {
             Text(
-                text = "\u2190 Назад",
+                text = "\u2190 назад",
                 style = UiText.copy(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold),
                 maxLines = 1,
                 softWrap = false
@@ -1602,13 +1602,13 @@ private fun SuggestionsPanel(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = "Вся страна",
+                        text = "вся страна",
                         style = UiText.copy(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Расстояние до центра страны",
+                        text = "расстояние до центра страны",
                         style = UiText.copy(color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1630,28 +1630,28 @@ private fun SuggestionsPanel(
         when {
             countryPick != null && countryLoading -> {
                 Text(
-                    text = "Загрузка городов…",
+                    text = "загрузка городов…",
                     style = UiText.copy(color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 )
             }
             countryPick != null && countryCitiesEmpty -> {
                 Text(
-                    text = if (countryError) "Нет связи с сервером. Проверь интернет и открой страну ещё раз" else "Города не найдены",
+                    text = if (countryError) "нет связи с сервером. проверь интернет и открой страну ещё раз" else "города не найдены",
                     style = UiText.copy(color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 )
             }
             countryPick == null && searchLoading && visiblePlaces.isEmpty() -> {
                 Text(
-                    text = "Поиск…",
+                    text = "поиск…",
                     style = UiText.copy(color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 )
             }
             countryPick == null && visiblePlaces.isEmpty() -> {
                 Text(
-                    text = "Ничего не найдено",
+                    text = "ничего не найдено",
                     style = UiText.copy(color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 )
