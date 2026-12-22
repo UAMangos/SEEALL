@@ -334,7 +334,10 @@ private fun drumAmount(
 ): Float {
     if (rowStepPx <= 1f) return 0f
     val rowTop = rowIndex * rowStepPx - scrollState.value
-    val over = maxOf(-rowTop, rowTop + rowHeightPx - viewportPx)
+    val inset = rowStepPx * DRUM_INSET
+    val top = minOf(inset, scrollState.value.toFloat()) - rowTop
+    val bottom = rowTop + rowHeightPx - viewportPx + minOf(inset, (scrollState.maxValue - scrollState.value).toFloat())
+    val over = maxOf(top, bottom)
     return (over / (rowStepPx * 0.92f)).coerceIn(0f, 1f)
 }
 
@@ -354,13 +357,15 @@ private fun Modifier.drumBend(
     val rowTop = rowIndex * rowStepPx - scrollState.value
     val rowBottom = rowTop + rowHeightPx
     val zone = rowStepPx * 0.92f
-    val aboveTop = -rowTop
-    val belowBottom = rowBottom - viewportPx
+    // изгиб начинается чуть раньше края, но на концах списка крайний ряд стоит ровно
+    val inset = rowStepPx * DRUM_INSET
+    val aboveTop = minOf(inset, scrollState.value.toFloat()) - rowTop
+    val belowBottom = rowBottom - viewportPx + minOf(inset, (scrollState.maxValue - scrollState.value).toFloat())
     if (aboveTop > 0f) {
         val t = (aboveTop / zone).coerceIn(0f, 1f)
         val c = cos(t * (PI.toFloat() * 0.38f))
-        rotationX = t * 68f
-        scaleX = 0.86f + 0.14f * c
+        rotationX = t * 76f
+        scaleX = 0.76f + 0.24f * c
         alpha = (1f - t * t * 0.92f).coerceIn(0f, 1f)
         translationY = aboveTop * 0.18f * t
         cameraDistance = 12f * density
@@ -368,8 +373,8 @@ private fun Modifier.drumBend(
     } else if (belowBottom > 0f) {
         val t = (belowBottom / zone).coerceIn(0f, 1f)
         val c = cos(t * (PI.toFloat() * 0.38f))
-        rotationX = -t * 68f
-        scaleX = 0.86f + 0.14f * c
+        rotationX = -t * 76f
+        scaleX = 0.76f + 0.24f * c
         alpha = (1f - t * t * 0.92f).coerceIn(0f, 1f)
         translationY = -belowBottom * 0.18f * t
         cameraDistance = 12f * density
@@ -377,17 +382,20 @@ private fun Modifier.drumBend(
     }
 }
 
+/** Насколько раньше края начинается изгиб барабана (доля шага ряда). */
+private const val DRUM_INSET = 0.25f
+
 /** Сила трения инерции: больше значение, раньше останавливается список. */
-private const val FLING_FRICTION = 1.0f
+private const val FLING_FRICTION = 1.15f
 
 /** Доля скорости броска, с которой начинается инерция (меньше 1 - спокойнее). */
-private const val FLING_VELOCITY_SCALE = 0.8f
+private const val FLING_VELOCITY_SCALE = 0.6f
 
 /**
  * Потолок скорости инерции, px/с. Как бы резко ни смахнули, список проедет не больше примерно одного ряда:
  * путь инерции = скорость / (4.2 * FLING_FRICTION).
  */
-private const val FLING_MAX_VELOCITY = 2200f
+private const val FLING_MAX_VELOCITY = 1650f
 
 /** Плавная экспоненциальная инерция вместо стандартной: без резкого начала, чуть короче и медленнее. */
 private class SmoothFling(
