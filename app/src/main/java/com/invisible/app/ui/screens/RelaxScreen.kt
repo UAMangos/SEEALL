@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -85,9 +86,13 @@ private fun RelaxCard(section: RelaxSection, modifier: Modifier, time: () -> Flo
             when (section.route) {
                 "relax_heart" -> heartSun(path, c, r, accent, t)
                 "relax_wisdom" -> bulb(c, r, accent, t)
-                "relax_mandala" -> brush(path, c, r, t)
+                "relax_mandala" -> brushes(c, r, t)
                 "relax_morse" -> morse(c, r, accent, t)
-                else -> microphone(c, r, accent, t)
+                else -> for (i in 0..28) {
+                    val x = size.width * (0.64f + i * 0.0115f)
+                    val h = size.height * (0.06f + 0.2f * kotlin.math.abs(sin(t * 2.5f + i * 0.45f) * sin(i * 0.21f)))
+                    drawLine(neonColor(i / 29f), Offset(x, c.y - h), Offset(x, c.y + h), 3.dp.toPx(), cap = StrokeCap.Round)
+                }
             }
         }
         Column(
@@ -100,6 +105,17 @@ private fun RelaxCard(section: RelaxSection, modifier: Modifier, time: () -> Flo
     }
 }
 
+/** Сердце-солнце: пульсирующее сердце. */
+private fun DrawScope.heartSun(path: Path, c: Offset, r: Float, accent: Color, t: Float) {
+    val beat = 1f + 0.22f * kotlin.math.exp(-(t % 1f) * 5f)
+    val s = r * beat
+    path.reset()
+    path.moveTo(c.x, c.y + s)
+    path.cubicTo(c.x - s * 1.7f, c.y - s * 0.1f, c.x - s * 0.7f, c.y - s * 1.3f, c.x, c.y - s * 0.4f)
+    path.cubicTo(c.x + s * 0.7f, c.y - s * 1.3f, c.x + s * 1.7f, c.y - s * 0.1f, c.x, c.y + s)
+    drawPath(path, accent)
+}
+
 /** Лучи вокруг точки. */
 private fun DrawScope.rays(c: Offset, from: Float, to: Float, count: Int, turn: Float, color: Color) {
     for (i in 0 until count) {
@@ -107,18 +123,6 @@ private fun DrawScope.rays(c: Offset, from: Float, to: Float, count: Int, turn: 
         drawLine(color, Offset(c.x + cos(a) * from, c.y + sin(a) * from), Offset(c.x + cos(a) * to, c.y + sin(a) * to),
             2.dp.toPx(), cap = StrokeCap.Round)
     }
-}
-
-/** Сердце-солнце: бьющееся сердце в вращающихся лучах. */
-private fun DrawScope.heartSun(path: Path, c: Offset, r: Float, accent: Color, t: Float) {
-    val beat = 1f + 0.18f * kotlin.math.exp(-(t % 1f) * 5f)
-    rays(c, r * 1.1f, r * 1.45f, 12, t * 0.4f, Color(0xFFFFB627))
-    val s = r * 0.85f * beat
-    path.reset()
-    path.moveTo(c.x, c.y + s)
-    path.cubicTo(c.x - s * 1.7f, c.y - s * 0.1f, c.x - s * 0.7f, c.y - s * 1.3f, c.x, c.y - s * 0.4f)
-    path.cubicTo(c.x + s * 0.7f, c.y - s * 1.3f, c.x + s * 1.7f, c.y - s * 0.1f, c.x, c.y + s)
-    drawPath(path, accent)
 }
 
 /** Мудрость: лампочка-идея. */
@@ -132,21 +136,17 @@ private fun DrawScope.bulb(c: Offset, r: Float, accent: Color, t: Float) {
         Size(r * 0.7f, r * 0.14f), CornerRadius(r * 0.07f))
 }
 
-/** Рисуем: кисть выводит радужную волну. */
-private fun DrawScope.brush(path: Path, c: Offset, r: Float, t: Float) {
-    val phase = (t * 0.5f) % 1f
-    val start = c.x - r * 1.5f
-    path.reset()
-    var x = start
-    var y = c.y
-    for (i in 0..(phase * 30).toInt()) {
-        x = start + r * 3f * i / 30f
-        y = c.y + sin(i * 0.42f) * r * 0.55f
-        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+/** Рисуем: три кисти с разными красками. */
+private fun DrawScope.brushes(c: Offset, r: Float, t: Float) {
+    val pivot = Offset(c.x, c.y + r * 1.1f)
+    for (i in -1..1) {
+        rotate(i * 28f + sin(t * 1.5f + i) * 4f, pivot) {
+            val ferrule = Offset(c.x, c.y - r * 0.35f)
+            drawLine(Color(0xFFC98B4E), pivot, ferrule, 5.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(Color(0xFFD7DEEA), ferrule, Offset(c.x, c.y - r * 0.65f), 7.dp.toPx())
+            drawOval(neonColor((i + 1) / 3f), Offset(c.x - r * 0.18f, c.y - r * 1.3f), Size(r * 0.36f, r * 0.7f))
+        }
     }
-    drawPath(path, neonColor(t * 0.1f), style = Stroke(5.dp.toPx(), cap = StrokeCap.Round))
-    drawLine(Color(0xFFFFD9A0), Offset(x + r * 0.15f, y - r * 0.25f), Offset(x + r * 0.7f, y - r * 1.1f), 5.dp.toPx(), cap = StrokeCap.Round)
-    drawCircle(Color.White, 4.dp.toPx(), Offset(x + r * 0.08f, y - r * 0.12f))
 }
 
 /** Морзянка: точки и тире загораются по очереди. */
@@ -163,19 +163,5 @@ private fun DrawScope.morse(c: Offset, r: Float, accent: Color, t: Float) {
             x += w + r * 0.25f
             i++
         }
-    }
-}
-
-/** Вокал: микрофон и расходящиеся звуковые волны. */
-private fun DrawScope.microphone(c: Offset, r: Float, accent: Color, t: Float) {
-    val line = 3.dp.toPx()
-    drawRoundRect(accent, Offset(c.x - r * 0.35f, c.y - r), Size(r * 0.7f, r * 1.3f), CornerRadius(r * 0.35f))
-    drawArc(Color.White, 0f, 180f, false, Offset(c.x - r * 0.6f, c.y - r * 0.55f), Size(r * 1.2f, r * 1.2f), style = Stroke(line, cap = StrokeCap.Round))
-    drawLine(Color.White, Offset(c.x, c.y + r * 0.65f), Offset(c.x, c.y + r), line, cap = StrokeCap.Round)
-    for (i in 0..1) {
-        val life = (t * 0.8f + i * 0.5f) % 1f
-        val w = r * (0.8f + life * 0.8f)
-        for (start in 0..1) drawArc(accent.copy(alpha = 1f - life), -40f + start * 180f, 80f, false,
-            Offset(c.x - w, c.y - r * 0.35f - w), Size(w * 2, w * 2), style = Stroke(line, cap = StrokeCap.Round))
     }
 }

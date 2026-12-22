@@ -48,7 +48,7 @@ internal fun RiddleText(text: String, time: () -> Float) {
                 modifier = Modifier.graphicsLayer {
                     val p = (enter.value * (words.size + 4) - i).div(4f).coerceIn(0f, 1f)
                     alpha = p
-                    translationY = (1f - p) * 18.dp.toPx() + sin(time() * 2f + i * 0.6f) * 1.5.dp.toPx()
+                    translationY = (1f - p) * 18.dp.toPx()
                 }
             )
         }
@@ -79,7 +79,7 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
             0 -> {
                 for (i in 0 until 12) {
                     val x = (i % 6 + 0.5f) / 6f
-                    val y = 0.34f + (i / 6) * 0.36f + sin(t * 3f - i * 0.5f) * 0.04f
+                    val y = 0.34f + (i / 6) * 0.36f
                     put("📅", x, y, 28f)
                     put("28", x, y + 0.14f, 14f, green, r * 12f - i)
                 }
@@ -88,7 +88,7 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                 for (i in 0 until 17) {
                     val runs = i % 2 == 1
                     val x = (i % 6 + 0.6f) / 6.2f + if (runs) r * 1.2f else 0f
-                    val hop = if (runs && r > 0f && r < 1f) -abs(sin(t * 12f + i)) * 0.08f else sin(t * 2f + i) * 0.015f
+                    val hop = if (runs && r > 0f && r < 1f) -abs(sin(t * 12f + i)) * 0.08f else 0f
                     put("🐑", x, 0.3f + (i / 6) * 0.3f + hop, 26f)
                 }
                 put("9", 0.93f, 0.9f, 32f, gold, r)
@@ -102,7 +102,7 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
             3 -> {
                 for (i in 0 until 5) {
                     val x = (i + 0.5f) / 5f
-                    val y = 0.55f + sin(t * 3f + i) * 0.05f
+                    val y = 0.55f
                     val hidden = i == 4
                     if (hidden) put("❓", x, y, 34f, alpha = 1f - r)
                     put("👧", x, y, 34f, alpha = if (hidden) r else 1f)
@@ -114,7 +114,7 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                 val top = Offset(size.width * 0.5f, size.height * 0.45f)
                 drawLine(Color(0xFFFF7A45), top, Offset(size.width * 0.15f, size.height), 8.dp.toPx(), cap = StrokeCap.Round)
                 drawLine(Color(0xFFFF7A45), top, Offset(size.width * 0.85f, size.height), 8.dp.toPx(), cap = StrokeCap.Round)
-                put("🐓", 0.5f, 0.38f + sin(t * 4f) * 0.02f, 40f)
+                put("🐓", 0.5f, 0.38f, 40f)
                 val roll = sin(t * 2f)
                 put("🥚", 0.5f + roll * 0.08f, 0.62f + abs(roll) * 0.08f, 24f, alpha = 1f - r)
                 put("❓", 0.8f, 0.4f, 28f + 3f * sin(t * 5f), alpha = 1f - r)
@@ -140,10 +140,10 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                 listOf("🕯️", "🏮", "♨️").forEachIndexed { i, item ->
                     val x = 0.2f + i * 0.3f
                     drawCircle(gold.copy(alpha = 0.3f * glow), 34.dp.toPx(), Offset(size.width * x, size.height * 0.3f))
-                    put(item, x, 0.4f + sin(t * 2f + i) * 0.02f, 40f, alpha = 0.35f + 0.65f * glow)
+                    put(item, x, 0.4f, 40f, alpha = 0.35f + 0.65f * glow)
                 }
                 put("🥢", 0.5f, 0.88f, 34f)
-                put("🔥", 0.55f, 0.72f + sin(t * 10f) * 0.01f, 26f, alpha = r * 3f)
+                put("🔥", 0.55f, 0.72f, 26f, alpha = r * 3f)
             }
             7 -> {
                 val tilt = sin(t * 2f) * 0.12f * (1f - r)
@@ -158,7 +158,7 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
             }
             8 -> {
                 listOf("2", "6", "12", "20", "30", "?").forEachIndexed { i, n ->
-                    val y = 0.85f - i * 0.12f + sin(t * 3f - i * 0.7f) * 0.03f
+                    val y = 0.85f - i * 0.12f
                     if (i < 5) put(n, (i + 0.5f) / 6f, y, 28f, gold)
                     else {
                         put("?", 0.92f, y, 34f, alpha = 1f - r)
@@ -167,7 +167,7 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                 }
             }
             9 -> {
-                put("🧱", 0.2f, 0.55f + sin(t * 2f) * 0.03f, 46f)
+                put("🧱", 0.2f, 0.55f, 46f)
                 put("=", 0.42f, 0.55f, 34f, gold)
                 put("1 кг + ½ 🧱", 0.72f, 0.55f, 24f)
                 put("кирпич = 2 кг", 0.5f, 0.92f, 22f, green, r)
@@ -187,13 +187,13 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
             11 -> {
                 for (i in 0 until 20) {
                     val x = (i % 10 + 0.5f) / 10f
-                    val y = 0.3f + (i / 10) * 0.3f + sin(t * 4f - i * 0.4f) * 0.04f
+                    val y = 0.3f + (i / 10) * 0.3f
                     put("9", x, y, 26f, gold, 0.3f + 0.7f * (r * 20f - i).coerceIn(0f, 1f))
                 }
                 put("20 раз", 0.5f, 0.95f, 24f, green, r)
             }
             12 -> {
-                val lift = sin(t * 2.5f) * 0.03f
+                val lift = 0f
                 put("🍾", 0.35f, 0.7f, 60f)
                 put("🟤", 0.35f + 0.3f * r, 0.22f + lift + 0.45f * r, 24f)
                 put("вместе 11", 0.75f, 0.3f, 20f, gold)
@@ -224,7 +224,7 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                     val y = if (i < 2) 0.3f else 0.9f
                     drawLine(Color(0xFF4DD8FF).copy(alpha = 0.3f + 0.2f * sin(t * 3f + i)),
                         Offset(size.width * x, size.height * (y - 0.08f)), center, 2.dp.toPx())
-                    put("🐈", x, y + sin(t * 2.5f + i * 1.5f) * 0.03f, 34f)
+                    put("🐈", x, y, 34f)
                 }
                 put("👀", 0.5f, 0.55f, 26f, alpha = 1f - r)
                 put("4", 0.5f, 0.65f, 52f, green, r)
@@ -236,7 +236,7 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                 val corner = Offset(center.x - body.width / 2f, center.y - body.height / 2f)
                 drawRect(color.copy(alpha = 0.85f), corner, androidx.compose.ui.geometry.Size(body.width * charge, body.height))
                 drawRect(Color.White, corner, body, style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))
-                put("👀", 0.5f, 0.2f + sin(t * 2f) * 0.03f, 34f)
+                put("👀", 0.5f, 0.2f, 34f)
                 put("заряд телефона", 0.5f, 0.95f, 20f, green, r)
             }
             17 -> {
@@ -244,7 +244,7 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                     val pop = (t * 0.7f + i * 0.19f) % 1f
                     put(if (i % 2 == 0) "👤" else "👍", (i + 0.5f) / 12f, 0.75f - pop * 0.55f, 24f, alpha = (1f - pop) * (1f - r * 0.7f))
                 }
-                put("📦", 0.5f, 0.85f + sin(t * 5f) * 0.02f, 38f)
+                put("📦", 0.5f, 0.85f, 38f)
                 put("соцсети", 0.5f, 0.4f, 28f, green, r)
             }
             18 -> {
@@ -260,7 +260,7 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                 put("клавиатура", 0.5f, 0.95f, 22f, green, r)
             }
             19 -> {
-                put("☁️", 0.5f + sin(t * 0.8f) * 0.05f, 0.45f, 74f)
+                put("☁️", 0.5f, 0.45f, 74f)
                 for (i in 0 until 4) {
                     val up = (t * 0.4f + i * 0.25f) % 1f
                     put("🖼️", 0.2f + i * 0.2f, 1f - up * 0.65f, 26f, alpha = 1f - up)
@@ -276,11 +276,11 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                 }
                 val go = (t * 0.25f) % 1f
                 put("🚗", 0.1f + go * 0.8f, 0.8f - go * 0.6f + 0.14f * sin(go * 14f), 28f)
-                put("📍", 0.9f, 0.28f + sin(t * 4f) * 0.04f, 30f)
+                put("📍", 0.9f, 0.28f, 30f)
                 put("навигатор", 0.3f, 0.22f, 22f, green, r)
             }
             21 -> {
-                put("🤖", 0.25f, 0.6f + sin(t * 3f) * 0.04f, 56f)
+                put("🤖", 0.25f, 0.6f, 56f)
                 val box = androidx.compose.ui.geometry.Size(34.dp.toPx(), 34.dp.toPx())
                 val at = Offset(size.width * 0.6f, size.height * 0.35f)
                 drawRect(Color.White, at, box, style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))
@@ -304,7 +304,7 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                         style = androidx.compose.ui.graphics.drawscope.Stroke(6.dp.toPx(), cap = StrokeCap.Round))
                 }
                 drawCircle(Color(0xFF4DD8FF), 6.dp.toPx(), wifi)
-                put("🙋", 0.15f, 0.8f + sin(t * 3f) * 0.04f, 38f)
+                put("🙋", 0.15f, 0.8f, 38f)
                 put("🎂", 0.85f, 0.8f, 38f)
                 put("пароль от Wi-Fi", 0.5f, 0.92f, 20f, green, r)
             }

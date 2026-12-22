@@ -401,7 +401,6 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
                                         scaleX = 1f - abs(off) * 0.14f
                                         scaleY = scaleX
                                         // карточка мягко «парит»
-                                        translationY = sin(time.value * 1.4f) * 5.dp.toPx()
                                         cameraDistance = 14f * density
                                     }
                                     .clip(shape)

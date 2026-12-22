@@ -83,12 +83,7 @@ internal fun RiddleArt(question: String, accent: Color, revealed: Boolean, time:
             picture,
             fontSize = 60.sp,
             modifier = Modifier.graphicsLayer {
-                val t = time()
-                translationY = sin(t * 1.8f) * 6.dp.toPx()
-                rotationZ = sin(t * 1.2f) * 8f
                 rotationY = turn * 360f
-                scaleX = 1f + 0.05f * sin(t * 2.4f)
-                scaleY = scaleX
             }
         )
     }
