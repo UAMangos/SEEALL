@@ -1,5 +1,26 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -62,7 +83,23 @@ private val QUOTES = listOf(
     Wise("Терпение и труд всё перетрут.", "народная мудрость"),
     Wise("Тише едешь — дальше будешь.", "народная мудрость"),
     Wise("Лучшее — враг хорошего.", "Вольтер"),
-    Wise("Счастье — это когда тебя понимают.", "фильм «Доживём до понедельника»")
+    Wise("Счастье — это когда тебя понимают.", "фильм «Доживём до понедельника»"),
+    Wise("Быть или не быть — вот в чём вопрос.", "Уильям Шекспир"),
+    Wise("Краткость — сестра таланта.", "А. П. Чехов"),
+    Wise("В человеке всё должно быть прекрасно.", "А. П. Чехов"),
+    Wise("Познай самого себя.", "надпись в Дельфах"),
+    Wise("Мыслю, следовательно, существую.", "Рене Декарт"),
+    Wise("Знание — сила.", "Фрэнсис Бэкон"),
+    Wise("Повторенье — мать ученья.", "народная мудрость"),
+    Wise("Жизнь коротка, искусство вечно.", "Гиппократ"),
+    Wise("Зорко одно лишь сердце.", "Антуан де Сент-Экзюпери"),
+    Wise("Мы в ответе за тех, кого приручили.", "Антуан де Сент-Экзюпери"),
+    Wise("Всё, что нас не убивает, делает нас сильнее.", "Фридрих Ницше"),
+    Wise("Век живи — век учись.", "народная мудрость"),
+    Wise("Капля камень точит.", "народная мудрость"),
+    Wise("Глаза боятся, а руки делают.", "народная мудрость"),
+    Wise("Нет ничего постояннее перемен.", "приписывают Гераклиту"),
+    Wise("Счастлив тот, кто счастлив у себя дома.", "Лев Толстой")
 )
 
 private val FACTS = listOf(
@@ -77,7 +114,25 @@ private val FACTS = listOf(
     Wise("Человек: у взрослого около 206 костей, а у новорождённого примерно 300.", "Человек"),
     Wise("Животные: у осьминога три сердца.", "Животные"),
     Wise("Животные: у жирафа и у человека одинаковое число шейных позвонков — семь.", "Животные"),
-    Wise("Животные: сова не вращает глазами, зато поворачивает голову примерно на 270 градусов.", "Животные")
+    Wise("Животные: сова не вращает глазами, зато поворачивает голову примерно на 270 градусов.", "Животные"),
+    Wise("Космос: сутки на Венере длиннее её года.", "Космос"),
+    Wise("Космос: на Луне следы могут сохраняться миллионы лет, там нет ветра.", "Космос"),
+    Wise("Космос: средняя плотность Сатурна меньше плотности воды.", "Космос"),
+    Wise("Космос: на Марсе закат выглядит голубоватым.", "Космос"),
+    Wise("Космос: свет от Луны идёт до нас чуть больше секунды.", "Космос"),
+    Wise("Животные: у коал есть отпечатки пальцев, похожие на человеческие.", "Животные"),
+    Wise("Животные: каланы иногда держатся за лапы во сне, чтобы не уплыть друг от друга.", "Животные"),
+    Wise("Животные: пчёлы сообщают друг другу о цветах танцем.", "Животные"),
+    Wise("Животные: синий кит — самое крупное известное животное в истории Земли.", "Животные"),
+    Wise("Животные: кожа белого медведя чёрная.", "Животные"),
+    Wise("Растения: бамбук некоторых видов растёт почти на метр в сутки.", "Растения"),
+    Wise("Растения: банан с точки зрения ботаники — ягода.", "Растения"),
+    Wise("Растения: подсолнухи в молодости поворачиваются вслед за солнцем.", "Растения"),
+    Wise("Человек: нос способен различать огромное множество запахов.", "Человек"),
+    Wise("Человек: мозг тратит около пятой части энергии тела.", "Человек"),
+    Wise("История: Оксфордский университет старше государства ацтеков.", "История"),
+    Wise("История: Клеопатра жила ближе по времени к высадке на Луну, чем к постройке пирамиды Хеопса.", "История"),
+    Wise("Природа: молния в несколько раз горячее поверхности Солнца.", "Природа")
 )
 
 private val RIDDLES = listOf(
@@ -89,7 +144,19 @@ private val RIDDLES = listOf(
     Wise("Чем больше из неё берёшь, тем больше она становится.", "Яма"),
     Wise("Висит груша — нельзя скушать.", "Лампочка"),
     Wise("Два брюшка, четыре ушка.", "Подушка"),
-    Wise("Всегда во рту, а не проглотишь.", "Язык")
+    Wise("Всегда во рту, а не проглотишь.", "Язык"),
+    Wise("Сто одёжек и все без застёжек.", "Капуста"),
+    Wise("Красна девица сидит в темнице, а коса на улице.", "Морковь"),
+    Wise("Не ездок, а со шпорами, не сторож, а всех будит.", "Петух"),
+    Wise("Что принадлежит вам, но другие пользуются этим чаще?", "Имя"),
+    Wise("Идёт, а с места не сходит.", "Часы"),
+    Wise("Кто говорит на всех языках?", "Эхо"),
+    Wise("Летит без крыльев, плачет без глаз.", "Туча"),
+    Wise("Чем она больше сохнет, тем мокрее становится.", "Полотенце"),
+    Wise("У него есть шея, но нет головы.", "Бутылка"),
+    Wise("Сам алый, сахарный, кафтан зелёный, бархатный.", "Арбуз"),
+    Wise("Маленький, удаленький, сквозь землю прошёл, красну шапочку нашёл.", "Гриб"),
+    Wise("Что не вместится даже в самую большую кастрюлю?", "Её крышка")
 )
 
 private val FUNNY = listOf(
@@ -100,7 +167,17 @@ private val FUNNY = listOf(
     Wise("Работа не волк — в лес не убежит.", "народное"),
     Wise("Если долго мучиться, что-нибудь получится.", "народное"),
     Wise("Я не ленивый, я в режиме энергосбережения.", "интернет-шутка"),
-    Wise("Утро не бывает добрым, пока не выпит кофе.", "интернет-шутка")
+    Wise("Утро не бывает добрым, пока не выпит кофе.", "интернет-шутка"),
+    Wise("Зри в корень.", "Козьма Прутков"),
+    Wise("Если у тебя есть фонтан, заткни его.", "Козьма Прутков"),
+    Wise("Я не опоздал, это остальные пришли слишком рано.", "интернет-шутка"),
+    Wise("Диета начинается в понедельник. Какой именно — не уточняется.", "интернет-шутка"),
+    Wise("Мой будильник и я — в сложных отношениях.", "интернет-шутка"),
+    Wise("Сначала было лень, а потом втянулся и стало очень лень.", "народное"),
+    Wise("Кто рано встаёт, тот весь день спать хочет.", "народное"),
+    Wise("Холодильник — единственное место, где всегда горит свет надежды.", "интернет-шутка"),
+    Wise("Я всё помню. Просто не всё сразу.", "интернет-шутка"),
+    Wise("Порядок наведён: теперь ничего не найти.", "интернет-шутка")
 )
 
 private val TABS = listOf(
@@ -112,29 +189,69 @@ private val TABS = listOf(
 
 private fun favPrefs(context: Context) = context.getSharedPreferences("relax_wisdom", Context.MODE_PRIVATE)
 
+private class Entry(val id: String, val kind: WiseTab, val item: Wise)
+
+private fun entries(t: WiseTab) = t.items.mapIndexed { i, w -> Entry("${t.key}$i", t, w) }
+
+/** Салют из искр: progress 0..1. */
+private fun DrawScope.drawBurst(progress: Float, color: Color) {
+    if (progress <= 0f || progress >= 1f) return
+    val c = Offset(size.width / 2f, size.height / 2f)
+    for (i in 0 until 60) {
+        val a = i * 2.39996f
+        val d = size.width * (0.15f + (i % 7) * 0.09f) * progress
+        val p = c + Offset(cos(a) * d, sin(a) * d + progress * progress * size.height * 0.12f)
+        drawCircle(
+            (if (i % 3 == 0) Color.White else color).copy(alpha = 1f - progress),
+            (2f + i % 4).dp.toPx() * (1f - progress * 0.6f), p, blendMode = BlendMode.Plus
+        )
+    }
+}
+
 @Composable
 fun RelaxWisdomScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val accent = NeonAmber
+    val time = rememberRelaxTime()
     var tab by remember { mutableIntStateOf(0) }
     val favs = remember { mutableStateListOf<String>().also { it.addAll(favPrefs(context).getStringSet("fav", emptySet()) ?: emptySet()) } }
     val dayIdx = remember { Calendar.getInstance().get(Calendar.DAY_OF_YEAR) }
     val today = QUOTES[dayIdx % QUOTES.size]
+    val burst = remember { Animatable(1f) }
+    var burstColor by remember { mutableStateOf(accent) }
+    val scope = rememberCoroutineScope()
+
+    fun celebrate(color: Color) {
+        burstColor = color
+        scope.launch {
+            burst.snapTo(0f)
+            burst.animateTo(1f, tween(900, easing = LinearOutSlowInEasing))
+        }
+    }
 
     fun toggleFav(id: String) {
-        if (favs.contains(id)) favs.remove(id) else favs.add(id)
+        if (favs.contains(id)) favs.remove(id) else { favs.add(id); celebrate(Color(0xFFFF4D8D)) }
         favPrefs(context).edit().putStringSet("fav", favs.toSet()).apply()
     }
 
     RelaxFrame(title = "Мудрость", onBack = onBack, accent = accent) {
+        // живой фон: поднимающиеся неоновые огоньки
+        Canvas(Modifier.fillMaxSize()) {
+            val t = time.value
+            for (i in 0 until 46) {
+                val speed = 0.012f + (i % 5) * 0.006f
+                val y = (1f - (i * 0.137f + t * speed) % 1f) * size.height
+                val x = ((i * 0.618f) % 1f) * size.width + sin(t * 0.6f + i) * 18.dp.toPx()
+                val col = neonColor(i * 0.07f + t * 0.02f)
+                val r = (1.5f + i % 3).dp.toPx()
+                drawCircle(col.copy(alpha = 0.12f), r * 4f, Offset(x, y), blendMode = BlendMode.Plus)
+                drawCircle(col.copy(alpha = 0.55f), r, Offset(x, y), blendMode = BlendMode.Plus)
+            }
+        }
         Column(
-            Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .padding(top = 96.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            Modifier.fillMaxSize().navigationBarsPadding().padding(top = 96.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // фраза дня
             Column(
                 Modifier
                     .padding(horizontal = 18.dp)
@@ -153,78 +270,111 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
             }
 
             Row(
-                Modifier.padding(horizontal = 18.dp),
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TABS.forEachIndexed { i, t -> RelaxChip(t.title, i == tab, accent) { tab = i } }
+                RelaxChip("♥ Моё", tab == TABS.size, accent) { tab = TABS.size }
             }
 
             key(tab) {
-                val cur = TABS[tab]
-                val pager = rememberPagerState(pageCount = { cur.items.size })
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HorizontalPager(
-                        state = pager,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 24.dp),
-                        pageSpacing = 14.dp
-                    ) { page ->
-                        val item = cur.items[page]
-                        val id = "${cur.key}$page"
-                        var revealed by remember(id) { mutableStateOf(false) }
-                        val col = neonColor(page * 0.11f)
-                        val shape = RoundedCornerShape(22.dp)
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .clip(shape)
-                                .background(Brush.verticalGradient(listOf(lerp(Color(0xFF0B1120), col, 0.22f), Color(0xFF070C18))))
-                                .border(1.dp, col.copy(alpha = 0.6f), shape)
-                                .clickable { if (cur.hasAnswer) revealed = !revealed }
-                                .padding(22.dp)
-                        ) {
-                            Column(
-                                Modifier.align(Alignment.Center),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(16.dp)
-                            ) {
-                                Text(
-                                    item.body,
-                                    style = BodyStyle.copy(color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
-                                    textAlign = TextAlign.Center
-                                )
-                                if (cur.hasAnswer) {
-                                    Text(
-                                        if (revealed) "Ответ: ${item.extra}" else "Нажми, чтобы увидеть ответ",
-                                        style = BodyStyle.copy(color = if (revealed) col else Color.White.copy(alpha = 0.5f), fontSize = 16.sp),
-                                        textAlign = TextAlign.Center
-                                    )
-                                } else if (cur.key == "q" || cur.key == "s") {
-                                    Text(
-                                        "— ${item.extra}",
-                                        style = CaptionStyle.copy(color = col, fontSize = 15.sp),
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
+                val list = if (tab < TABS.size) entries(TABS[tab]) else TABS.flatMap { entries(it) }.filter { favs.contains(it.id) }
+                if (list.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text("Нажимай ♡ на карточках, они соберутся здесь", style = BodyStyle.copy(color = Color.White.copy(alpha = 0.6f), fontSize = 15.sp), textAlign = TextAlign.Center)
+                    }
+                } else {
+                    val pager = rememberPagerState(pageCount = { list.size })
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HorizontalPager(
+                            state = pager,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 30.dp),
+                            pageSpacing = 12.dp
+                        ) { page ->
+                            val e = list.getOrNull(page) ?: return@HorizontalPager
+                            var revealed by remember(e.id) { mutableStateOf(false) }
+                            val typed = remember(e.id) { Animatable(0f) }
+                            val active = pager.currentPage == page
+                            LaunchedEffect(e.id, active) {
+                                if (active) typed.animateTo(1f, tween(e.item.body.length * 22, easing = LinearEasing))
                             }
-                            val isFav = favs.contains(id)
-                            Text(
-                                if (isFav) "♥" else "♡",
-                                style = BodyStyle.copy(color = if (isFav) Color(0xFFFF4D8D) else Color.White.copy(alpha = 0.6f), fontSize = 28.sp),
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .clickable { toggleFav(id) }
-                                    .padding(8.dp)
-                            )
+                            val col = neonColor(page * 0.11f)
+                            val shape = RoundedCornerShape(24.dp)
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val off = ((pager.currentPage - page) + pager.currentPageOffsetFraction).coerceIn(-1f, 1f)
+                                        rotationY = off * 40f
+                                        scaleX = 1f - abs(off) * 0.14f
+                                        scaleY = scaleX
+                                        cameraDistance = 14f * density
+                                    }
+                                    .clip(shape)
+                                    .background(Brush.verticalGradient(listOf(lerp(Color(0xFF0B1120), col, 0.28f), Color(0xE6070C18))))
+                                    .drawBehind {
+                                        // блуждающее сияние внутри карточки
+                                        val t = time.value
+                                        val c = Offset(size.width * (0.5f + 0.4f * cos(t * 0.5f)), size.height * (0.5f + 0.4f * sin(t * 0.7f)))
+                                        drawCircle(Brush.radialGradient(listOf(col.copy(alpha = 0.3f), Color.Transparent), c, size.width * 0.7f), size.width * 0.7f, c)
+                                    }
+                                    .border(1.4.dp, col.copy(alpha = 0.75f), shape)
+                                    .clickable {
+                                        if (e.kind.hasAnswer) {
+                                            revealed = !revealed
+                                            if (revealed) celebrate(col)
+                                        }
+                                    }
+                                    .padding(22.dp)
+                            ) {
+                                Text(e.kind.title, style = CaptionStyle.copy(color = col, fontSize = 13.sp, fontWeight = FontWeight.Bold), modifier = Modifier.align(Alignment.TopStart))
+                                Column(
+                                    Modifier.align(Alignment.Center),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    val shown = (e.item.body.length * typed.value).toInt()
+                                    Text(
+                                        buildAnnotatedString {
+                                            append(e.item.body.take(shown))
+                                            withStyle(SpanStyle(color = Color.Transparent)) { append(e.item.body.drop(shown)) }
+                                        },
+                                        style = BodyStyle.copy(color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
+                                        textAlign = TextAlign.Center
+                                    )
+                                    if (e.kind.hasAnswer) {
+                                        Text(
+                                            if (revealed) "Ответ: ${e.item.extra}" else "Нажми, чтобы увидеть ответ",
+                                            style = BodyStyle.copy(color = if (revealed) col else Color.White.copy(alpha = 0.5f), fontSize = if (revealed) 24.sp else 16.sp),
+                                            textAlign = TextAlign.Center
+                                        )
+                                    } else if (e.kind.key != "f") {
+                                        Text("— ${e.item.extra}", style = CaptionStyle.copy(color = col, fontSize = 15.sp), textAlign = TextAlign.Center)
+                                    }
+                                }
+                                val isFav = favs.contains(e.id)
+                                Text(
+                                    if (isFav) "♥" else "♡",
+                                    style = BodyStyle.copy(color = if (isFav) Color(0xFFFF4D8D) else Color.White.copy(alpha = 0.6f), fontSize = 30.sp),
+                                    modifier = Modifier.align(Alignment.BottomEnd).clickable { toggleFav(e.id) }.padding(8.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            Modifier.align(Alignment.CenterHorizontally),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${(pager.currentPage + 1).coerceAtMost(list.size)} / ${list.size}", style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp))
+                            RelaxChip("✦ Случайная", false, accent) {
+                                scope.launch { pager.animateScrollToPage(list.indices.random()) }
+                            }
                         }
                     }
-                    Text(
-                        "${pager.currentPage + 1} / ${cur.items.size}",
-                        style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp),
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    )
                 }
             }
         }
+        Canvas(Modifier.fillMaxSize()) { drawBurst(burst.value, burstColor) }
     }
 }

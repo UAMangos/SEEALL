@@ -3,63 +3,110 @@ package com.invisible.app.ui.screens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.invisible.app.ui.theme.CaptionStyle
 import com.invisible.app.ui.theme.NeonMagenta
 import com.invisible.app.ui.theme.neonColor
-import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
+import kotlin.random.Random
 
-private const val LIFE_S = 18f
+private const val LIFE_S = 22f
 
-private class MStroke(val hue: Float, born: Float) {
-    var xs = FloatArray(128)
-    var ys = FloatArray(128)
+private class MStroke(val hue: Float, val brush: Int, born: Float) {
+    val path = Path()
     var n = 0
+    var lx = 0f
+    var ly = 0f
     var last = born
 
-    fun add(x: Float, y: Float, now: Float) {
-        if (n > 0) {
-            val dx = x - xs[n - 1]
-            val dy = y - ys[n - 1]
-            if (dx * dx + dy * dy < 16f) return
-        }
-        if (n >= 700) return
-        if (n == xs.size) {
-            xs = xs.copyOf(n * 2)
-            ys = ys.copyOf(n * 2)
-        }
-        xs[n] = x
-        ys[n] = y
+    fun add(x: Float, y: Float, now: Float): Boolean {
+        if (n > 0 && hypot(x - lx, y - ly) < 5f) return false
+        if (n >= 700) return false
+        if (n == 0) path.moveTo(x, y) else path.quadraticTo(lx, ly, (lx + x) / 2f, (ly + y) / 2f)
+        lx = x
+        ly = y
         n++
         last = now
+        return true
+    }
+}
+
+private class Spark(val x: Float, val y: Float, val vx: Float, val vy: Float, val born: Float, val hue: Float)
+
+private val PALETTES = listOf(
+    "радуга" to (0f to 1f),
+    "огонь" to (0.0f to 0.14f),
+    "океан" to (0.48f to 0.18f),
+    "сирень" to (0.70f to 0.22f)
+)
+
+private fun colorOf(palette: Int, v: Float): Color {
+    val (from, span) = PALETTES[palette].second
+    val p = ((v % 1f) + 1f) % 1f
+    val wave = if (span >= 1f) p else 1f - kotlin.math.abs(p * 2f - 1f)
+    return neonColor(from + wave * span)
+}
+
+/** Повторяет рисунок по лучам вокруг центра, при mirror добавляет отражение. */
+private inline fun DrawScope.rays(sym: Int, mirror: Boolean, spin: Float, block: DrawScope.() -> Unit) {
+    for (k in 0 until sym) {
+        rotate(spin + k * 360f / sym, Offset.Zero) {
+            block()
+            if (mirror) scale(1f, -1f, Offset.Zero) { block() }
+        }
+    }
+}
+
+/** Калейдоскоп: цветные стёклышки плавают в одном секторе и отражаются по кругу. */
+private fun DrawScope.kaleidoscope(t: Float, sym: Int, palette: Int, seed: Float, shard: Path) {
+    val reach = size.width * 0.52f
+    rays(sym, true, t * 7f) {
+        for (i in 0 until 14) {
+            val f = i * 0.61803f + seed
+            val d = reach * (0.08f + 0.92f * (0.5f + 0.5f * sin(t * (0.13f + (i % 5) * 0.035f) + f * 9f)))
+            val a = (0.5f + 0.5f * sin(t * 0.21f + f * 5f)) * PI.toFloat() / sym
+            val c = Offset(cos(a) * d, sin(a) * d)
+            val r = (7f + (i % 4) * 6f).dp.toPx()
+            val col = colorOf(palette, f + t * 0.03f)
+            when (i % 3) {
+                0 -> drawCircle(col.copy(alpha = 0.32f), r, c, blendMode = BlendMode.Plus)
+                1 -> rotate(t * 40f + i * 33f, c) {
+                    shard.reset()
+                    shard.moveTo(c.x, c.y - r * 1.5f)
+                    shard.lineTo(c.x + r, c.y + r)
+                    shard.lineTo(c.x - r, c.y + r * 0.6f)
+                    shard.close()
+                    drawPath(shard, col.copy(alpha = 0.36f), blendMode = BlendMode.Plus)
+                    drawPath(shard, col.copy(alpha = 0.9f), style = Stroke(1.2.dp.toPx()))
+                }
+                else -> drawCircle(col.copy(alpha = 0.85f), r, c, style = Stroke(1.6.dp.toPx()))
+            }
+        }
     }
 }
 
@@ -67,20 +114,49 @@ private class MStroke(val hue: Float, born: Float) {
 fun RelaxMandalaScreen(onBack: () -> Unit) {
     val time = rememberRelaxTime()
     val strokes = remember { ArrayList<MStroke>() }
+    val sparks = remember { ArrayList<Spark>() }
+    var kaleido by remember { mutableStateOf(false) }
     var sym by remember { mutableIntStateOf(8) }
+    var palette by remember { mutableIntStateOf(0) }
+    var brush by remember { mutableIntStateOf(0) }
     var mirror by remember { mutableStateOf(true) }
     var dissolve by remember { mutableStateOf(true) }
-    var drew by remember { mutableStateOf(false) }
-    val path = remember { Path() }
+    var spinning by remember { mutableStateOf(true) }
+    var auto by remember { mutableStateOf(false) }
+    var seed by remember { mutableFloatStateOf(0f) }
+    val spin = remember { floatArrayOf(0f) }
+    val shard = remember { Path() }
+    val beads = remember { PathEffect.dashPathEffect(floatArrayOf(1f, 22f)) }
     val accent = NeonMagenta
 
     LaunchedEffect(Unit) {
+        var prev = 0L
         while (true) {
-            if (dissolve) {
-                val now = time.value
-                strokes.removeAll { now - it.last > LIFE_S }
+            val frame = withFrameNanos { it }
+            if (prev != 0L && spinning) spin[0] = (spin[0] + (frame - prev) / 1e9f * 5f) % 360f
+            prev = frame
+            val now = time.value
+            sparks.removeAll { now - it.born > 1.2f }
+            if (dissolve) strokes.removeAll { now - it.last > LIFE_S }
+        }
+    }
+
+    // «Само»: мандала рисуется без пальца плавными фигурами
+    LaunchedEffect(auto, kaleido) {
+        while (auto && !kaleido) {
+            val st = MStroke(Random.nextFloat(), brush, time.value)
+            strokes.add(st)
+            val a = 60f + Random.nextFloat() * 260f
+            val b = 40f + Random.nextFloat() * 130f
+            val k = 2 + Random.nextInt(5)
+            for (i in 0..90) {
+                val u = i / 90f * PI.toFloat()
+                val r = a + b * sin(u * k)
+                st.add(r * cos(u * 0.8f), r * sin(u * 0.8f), time.value)
+                withFrameNanos { }
             }
-            delay(1000)
+            if (strokes.size > 14) strokes.removeAt(0)
+            kotlinx.coroutines.delay(500)
         }
     }
 
@@ -90,87 +166,109 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
                 .fillMaxSize()
                 .pointerInput(Unit) {
                     awaitEachGesture {
-                        val cx = size.width / 2f
-                        val cy = size.height / 2f
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val st = MStroke(((time.value * 0.05f) % 1f), time.value)
-                        strokes.add(st)
-                        drew = true
-                        st.add(down.position.x - cx, down.position.y - cy, time.value)
+                        if (kaleido) seed += 0.37f
+                        val st = if (kaleido) null else MStroke(Random.nextFloat(), brush, time.value).also { strokes.add(it) }
+                        fun put(p: Offset) {
+                            // точку переводим в координаты вращающегося рисунка
+                            val x = p.x - size.width / 2f
+                            val y = p.y - size.height / 2f
+                            val a = -spin[0] * PI.toFloat() / 180f
+                            val rx = x * cos(a) - y * sin(a)
+                            val ry = x * sin(a) + y * cos(a)
+                            if (st?.add(rx, ry, time.value) == true && sparks.size < 90) {
+                                val d = Random.nextFloat() * 6.283f
+                                val v = 30f + Random.nextFloat() * 130f
+                                sparks.add(Spark(rx, ry, cos(d) * v, sin(d) * v, time.value, st.hue + time.value * 0.05f))
+                            }
+                        }
+                        put(down.position)
                         while (true) {
-                            val ev = awaitPointerEvent()
-                            val ch = ev.changes.firstOrNull() ?: break
+                            val ch = awaitPointerEvent().changes.firstOrNull() ?: break
                             if (!ch.pressed) break
-                            st.add(ch.position.x - cx, ch.position.y - cy, time.value)
+                            if (kaleido) seed += (ch.position.x - ch.previousPosition.x) / 900f
+                            put(ch.position)
                             ch.consume()
                         }
                     }
                 }
         ) {
             val now = time.value
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            // тонкие направляющие лучи
-            val twoPi = (2.0 * PI).toFloat()
-            for (k in 0 until sym) {
-                val a = k * twoPi / sym
-                drawLine(
-                    Color.White.copy(alpha = 0.04f),
-                    Offset(cx, cy),
-                    Offset(cx + cos(a) * size.width, cy + sin(a) * size.width),
-                    strokeWidth = 1f
-                )
-            }
-            for (st in strokes) {
-                if (st.n < 2) continue
-                val alpha = if (dissolve) (1f - (now - st.last) / LIFE_S).coerceIn(0f, 1f) else 1f
-                if (alpha <= 0.01f) continue
-                val col = neonColor(st.hue + now * 0.02f)
-                val passes = if (mirror) 2 else 1
-                for (k in 0 until sym) {
-                    val a = k * twoPi / sym
-                    val ca = cos(a)
-                    val sa = sin(a)
-                    for (m in 0 until passes) {
-                        path.reset()
-                        for (i in 0 until st.n) {
-                            val x = st.xs[i]
-                            val y = if (m == 1) -st.ys[i] else st.ys[i]
-                            val rx = x * ca - y * sa + cx
-                            val ry = x * sa + y * ca + cy
-                            if (i == 0) path.moveTo(rx, ry) else path.lineTo(rx, ry)
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val breath = 0.5f + 0.5f * sin(now * 0.8f)
+            drawCircle(
+                Brush.radialGradient(listOf(colorOf(palette, now * 0.04f).copy(alpha = 0.12f + 0.12f * breath), Color.Transparent), center, size.width * 0.7f),
+                size.width * 0.7f, center
+            )
+            translate(center.x, center.y) {
+                if (kaleido) {
+                    kaleidoscope(now, sym, palette, seed, shard)
+                } else {
+                    // дышащие кольца-ориентиры
+                    for (i in 1..4) {
+                        drawCircle(Color.White.copy(alpha = 0.06f), size.width * 0.12f * i + 6.dp.toPx() * breath, Offset.Zero, style = Stroke(1f))
+                    }
+                    for (st in strokes) {
+                        val alpha = if (dissolve) (1f - (now - st.last) / LIFE_S).coerceIn(0f, 1f) else 1f
+                        if (alpha <= 0.01f) continue
+                        val col = colorOf(palette, st.hue + now * 0.03f)
+                        rays(sym, mirror, spin[0]) {
+                            if (st.brush == 2) {
+                                drawPath(st.path, col.copy(alpha = alpha), style = Stroke(9f, cap = StrokeCap.Round, pathEffect = beads))
+                            } else {
+                                val wide = if (st.brush == 1) 30f else 13f
+                                drawPath(st.path, col.copy(alpha = 0.14f * alpha), style = Stroke(wide, cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = BlendMode.Plus)
+                                drawPath(st.path, col.copy(alpha = 0.95f * alpha), style = Stroke(if (st.brush == 1) 1.2f else 3f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                            }
                         }
-                        drawPath(path, col.copy(alpha = 0.16f * alpha), style = Stroke(width = 11f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                        drawPath(path, col.copy(alpha = 0.95f * alpha), style = Stroke(width = 2.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    }
+                    rays(sym, false, spin[0]) {
+                        for (s in sparks) {
+                            val age = now - s.born
+                            val fade = (1f - age / 1.2f).coerceIn(0f, 1f)
+                            drawCircle(colorOf(palette, s.hue).copy(alpha = fade), 2.dp.toPx() * fade + 1f, Offset(s.x + s.vx * age, s.y + s.vy * age), blendMode = BlendMode.Plus)
+                        }
                     }
                 }
             }
         }
 
         Column(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (!drew) {
-                Text(
-                    "Рисуй пальцем: линия повторяется лучами",
-                    style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
-                )
+            Text(
+                if (kaleido) "коснись или веди пальцем: стёклышки пересыпаются" else "рисуй пальцем: линия повторяется лучами",
+                style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp)
+            )
+            ChipRow {
+                RelaxChip("Лучи", !kaleido, accent) { kaleido = false }
+                RelaxChip("Калейдоскоп", kaleido, accent) { kaleido = true }
+                listOf(6, 8, 12, 16).forEach { n -> RelaxChip("$n", n == sym, accent) { sym = n } }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(6, 8, 12).forEach { n -> RelaxChip("$n", n == sym, accent) { sym = n } }
-                RelaxChip("Зеркало", mirror, accent) { mirror = !mirror }
-                RelaxChip("Растворять", dissolve, accent) { dissolve = !dissolve }
-            }
-            RelaxChip("Очистить", false, accent) {
-                strokes.clear()
-                drew = false
+            ChipRow { PALETTES.forEachIndexed { i, p -> RelaxChip(p.first, i == palette, accent) { palette = i } } }
+            if (!kaleido) {
+                ChipRow {
+                    listOf("неон", "свет", "бусы").forEachIndexed { i, n -> RelaxChip(n, i == brush, accent) { brush = i } }
+                    RelaxChip("само", auto, accent) { auto = !auto }
+                    RelaxChip("вращение", spinning, accent) { spinning = !spinning }
+                }
+                ChipRow {
+                    RelaxChip("зеркало", mirror, accent) { mirror = !mirror }
+                    RelaxChip("растворять", dissolve, accent) { dissolve = !dissolve }
+                    RelaxChip("очистить", false, accent) { strokes.clear(); sparks.clear() }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun ChipRow(content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        content = content
+    )
 }
