@@ -14,6 +14,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
+import androidx.compose.material3.Slider
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +71,20 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
 }
 
 @Composable
+private fun Drop(title: String, options: List<String>, selected: Int, color: Color, checked: List<Boolean>? = null, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        RelaxChip(if (checked == null) "$title: ${options[selected]} ▾" else "$title ▾", open, color) { open = true }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEachIndexed { i, n ->
+                val on = checked?.get(i) ?: (i == selected)
+                DropdownMenuItem(text = { Text(if (on) "✓ $n" else n) }, onClick = { onPick(i); if (checked == null) open = false })
+            }
+        }
+    }
+}
+
+@Composable
 private fun Chips(content: @Composable RowScope.() -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), content = content)
@@ -105,9 +122,10 @@ private fun ColumnScope.Board() {
             neon(path, ink.color)
         }
     }
+    Text("Рисуйте пальцем — линии оживают.", style = BodyStyle.copy(color = Color.White), modifier = Modifier.padding(horizontal = 16.dp))
     Chips {
-        INKS.forEach { c -> RelaxChip("●●", c == color, c) { color = c } }
-        RelaxChip("оживить", alive, INKS[2]) { alive = !alive }
+        Drop("цвет", listOf("голубой", "розовый", "зелёный", "жёлтый", "белый"), INKS.indexOf(color), color) { color = INKS[it] }
+        Drop("движение", listOf("стоит", "живое"), if (alive) 1 else 0, INKS[2]) { alive = it == 1 }
         RelaxChip("отменить", false, INKS[0]) { lines.removeLastOrNull(); version++ }
         RelaxChip("очистить", false, INKS[1]) { lines.clear(); version++ }
     }
@@ -116,6 +134,12 @@ private fun ColumnScope.Board() {
 private val SKINS = listOf(Color(0xFFF2C6A0), Color(0xFFFFDCC2), Color(0xFFD99A6C), Color(0xFF9C6644))
 private val HAIRS = listOf(Color(0xFF2B1B12), Color(0xFF7A4A21), Color(0xFFE3B04B), Color(0xFFB8452A), Color(0xFFC9CCD1))
 private val PARTS = listOf("лицо", "кожа", "причёска", "цвет волос", "глаза", "брови", "нос", "рот", "уши", "очки", "усы/борода")
+private val VARIANTS = listOf(
+    "овальное,узкое,квадратное,острое", "светлая,бледная,загорелая,тёмная", "кок,длинная,ёжик,кудри,боб,лысина",
+    "тёмный,каштан,блонд,рыжий,седой", "карие,большие,прищур,голубые", "дугой,ровные,хмурые",
+    "обычный,картошка,тонкий,красный", "улыбка,грусть,ровный,хохот", "обычные,большие,маленькие",
+    "нет,круглые,квадратные", "нет,усы,борода,всё сразу"
+).map { it.split(",") }
 private val COUNTS = listOf(4, 4, 6, 5, 4, 3, 4, 4, 3, 3, 4)
 // что растягивается пальцем: глаза, нос, рот, уши, подбородок
 private val DRAG = listOf(4 to Offset(0.4f, -0.2f), 4 to Offset(-0.4f, -0.2f), 6 to Offset(0f, 0.2f), 7 to Offset(0f, 0.65f), 8 to Offset(1.1f, 0f), 8 to Offset(-1.1f, 0f), 0 to Offset(0f, 1.25f))
@@ -223,10 +247,9 @@ private fun ColumnScope.Caricature() {
         }
         RelaxChip("сброс", false, INKS[0]) { for (i in 0..10) { grow[i] = 1f; kind[i] = 0 } }
     }
-    Chips { PARTS.forEachIndexed { i, p -> RelaxChip(p, false, INKS[2]) { kind[i] = (kind[i] + 1) % COUNTS[i] } } }
+    Chips { for (i in 0..5) Drop(PARTS[i], VARIANTS[i], kind[i], INKS[2]) { kind[i] = it } }
+    Chips { for (i in 6..10) Drop(PARTS[i], VARIANTS[i], kind[i], INKS[0]) { kind[i] = it } }
 }
-
-private val STYLES = listOf("оригинал", "неон", "акварель", "карандаш", "поп-арт", "мозаика", "сепия", "ч/б", "негатив")
 
 @Composable
 private fun ColumnScope.PhotoNeon() {
@@ -236,7 +259,9 @@ private fun ColumnScope.PhotoNeon() {
     var source by remember { mutableStateOf<Bitmap?>(null) }
     var result by remember { mutableStateOf<Bitmap?>(null) }
     var style by remember { mutableIntStateOf(0) }
-    var motion by remember { mutableIntStateOf(1) }
+    var motion by remember { mutableIntStateOf(0) }
+    var character by remember { mutableIntStateOf(1) }
+    var power by remember { mutableFloatStateOf(1f) }
     val verts = remember { FloatArray(61 * 61 * 2) }
     val point = remember { FloatArray(2) }
     val fx = remember { mutableStateListOf(*Array(FACE_FX.size) { false }) }
@@ -277,6 +302,7 @@ private fun ColumnScope.PhotoNeon() {
         else Canvas(Modifier.fillMaxSize().padding(12.dp)) {
             val t = if (motion > 0 || fx[4] || fx[5]) time.value else 0f
             val found = faces
+            val shapes = found.map { it.traits(character) }
             val k = minOf(size.width / bmp.width, size.height / bmp.height)
             val w = bmp.width * k
             val h = bmp.height * k
@@ -287,7 +313,7 @@ private fun ColumnScope.PhotoNeon() {
                 val v = gy / 60f
                 point[0] = u * bmp.width
                 point[1] = v * bmp.height
-                for (f in found) f.warp(point, fx, t)
+                for (n in found.indices) found[n].warp(point, fx, t, shapes[n], power)
                 val edge = sin(u * 3.1416f) * sin(v * 3.1416f)
                 var x = center.x + (point[0] / bmp.width - 0.5f) * w * zoom
                 var y = center.y + (point[1] / bmp.height - 0.5f) * h * zoom
@@ -299,26 +325,35 @@ private fun ColumnScope.PhotoNeon() {
             }
             drawContext.canvas.nativeCanvas.drawBitmapMesh(bmp, 60, 60, verts, 0, null, 0, null)
             // точки показываются на неискажённом фото, поэтому только при выключенных эффектах
-            if (dots && motion == 0 && fx.none { it }) for (f in found) for (p in f.points)
+            if (dots && motion == 0 && character == 0 && fx.none { it }) for (f in found) for (p in f.points)
                 drawCircle(INKS[2], 2.dp.toPx(), Offset(center.x + (p.x / bmp.width - 0.5f) * w, center.y + (p.y / bmp.height - 0.5f) * h))
         }
     }
+    if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
+    if (faces.isNotEmpty() && character > 0) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("чуть-чуть", style = BodyStyle.copy(color = Color.White))
+        Slider(value = power, onValueChange = { power = it }, valueRange = 0.2f..2f, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+        Text("беспощадно", style = BodyStyle.copy(color = INKS[1]))
+    }
     Chips {
         RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-        listOf("стоп", "дышит", "волны", "танец").forEachIndexed { i, n -> RelaxChip(n, i == motion, INKS[2]) { motion = i } }
+        Drop("стиль", STYLES, style, INKS[0]) { style = it }
+        Drop("движение", listOf("стоп", "дышит", "волны", "танец"), motion, INKS[2]) { motion = it }
     }
-    if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
     if (faces.isNotEmpty()) Chips {
-        RelaxChip("точки", dots, INKS[2]) { dots = !dots; if (dots) { motion = 0; for (i in fx.indices) fx[i] = false } }
-        FACE_FX.forEachIndexed { i, n -> RelaxChip(n, fx[i], INKS[3]) { fx[i] = !fx[i] } }
+        Drop("шарж", CHARACTERS, character, INKS[1]) { character = it; dots = false }
+        Drop("эффекты", FACE_FX, 0, INKS[3], fx) { fx[it] = !fx[it]; dots = false }
+        RelaxChip("точки", dots, INKS[2]) { dots = !dots; if (dots) { motion = 0; character = 0; for (i in fx.indices) fx[i] = false } }
     }
-    Chips { STYLES.forEachIndexed { i, n -> RelaxChip(n, i == style, INKS[0]) { style = i } } }
 }
+
+private val STYLES = listOf("оригинал", "неон", "акварель", "карандаш", "поп-арт", "мозаика", "сепия", "ч/б", "негатив", "мульт")
 
 private fun filtered(src: Bitmap, style: Int): Bitmap {
     if (style == 0) return src
     if (style == 1) return edges(src)
     if (style == 2) return watercolor(src)
+    if (style == 9) return cartoon(src)
     val w = src.width
     val h = src.height
     val p = IntArray(w * h).also { src.getPixels(it, 0, w, 0, 0, w, h) }
@@ -340,6 +375,24 @@ private fun filtered(src: Bitmap, style: Int): Bitmap {
         }
     }
     return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+}
+
+/** Плоские цвета плюс тёмный контур. */
+private fun cartoon(src: Bitmap): Bitmap {
+    val w = src.width
+    val h = src.height
+    fun pixels(b: Bitmap) = IntArray(w * h).also { b.getPixels(it, 0, w, 0, 0, w, h) }
+    val soft = Bitmap.createScaledBitmap(Bitmap.createScaledBitmap(src, (w / 4).coerceAtLeast(1), (h / 4).coerceAtLeast(1), true), w, h, true)
+    val p = pixels(soft)
+    val g = pixels(src).let { o -> IntArray(w * h) { val c = o[it]; ((c shr 16 and 255) * 3 + (c shr 8 and 255) * 6 + (c and 255)) / 10 } }
+    fun flat(v: Int) = (v / 56 * 56 + 36).coerceAtMost(255)
+    for (y in 0 until h) for (x in 0 until w) {
+        val i = y * w + x
+        val line = x in 2 until w - 2 && y in 2 until h - 2 && abs(g[i + 2] - g[i - 2]) + abs(g[i + 2 * w] - g[i - 2 * w]) > 70
+        p[i] = if (line) 0xFF1A1210.toInt()
+        else android.graphics.Color.rgb(flat(p[i] shr 16 and 255), flat(p[i] shr 8 and 255), flat(p[i] and 255))
+    }
+    return Bitmap.createBitmap(p, w, h, Bitmap.Config.ARGB_8888)
 }
 
 private fun edges(src: Bitmap): Bitmap {

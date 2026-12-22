@@ -20,7 +20,7 @@ internal class FaceMap(
     val leftEye: PointF, val rightEye: PointF, val nose: PointF,
     val mouth: PointF, val mouthLeft: PointF, val mouthRight: PointF,
     val center: PointF, val width: Float,
-    val tiltX: Float, val tiltY: Float, val points: List<PointF>
+    val eyeSize: Float, val chin: Float, val tiltX: Float, val tiltY: Float, val points: List<PointF>
 )
 
 private fun mid(p: List<PointF>) = PointF(p.map { it.x }.average().toFloat(), p.map { it.y }.average().toFloat())
@@ -66,9 +66,12 @@ private fun toMap(face: Face, dx: Float, dy: Float, k: Float): FaceMap? {
     fun up(p: PointF) = PointF(p.x * c + p.y * s, p.y * c - p.x * s)
     val mouthPts = lips.map(::up)
     val box = face.boundingBox
+    fun span(p: List<PointF>) = p.map(::up).let { q -> q.maxOf { it.x } - q.minOf { it.x } }
+    val oval = pts(FaceContour.FACE).map(::up)
+    val chin = oval.maxOfOrNull { it.y } ?: (mid(mouthPts).y + box.width() / k * 0.25f)
     return FaceMap(up(l), up(r), up(mid(nose)), mid(mouthPts), mouthPts.minBy { it.x }, mouthPts.maxBy { it.x },
         up(PointF(box.exactCenterX() / k + dx, box.exactCenterY() / k + dy)), box.width() / k,
-        c, s, le + re + nose + lips + pts(FaceContour.FACE))
+        (span(le) + span(re)) / 2f, chin, c, s, le + re + nose + lips + pts(FaceContour.FACE))
 }
 
 /** До четырёх лиц, самые крупные первыми. Пустой список: не нашли. */
@@ -88,8 +91,26 @@ internal fun findFaces(bmp: Bitmap, done: (List<FaceMap>) -> Unit) {
         .addOnCompleteListener { d.close() }
 }
 
+internal val CHARACTERS = listOf("нет", "авто-шарж", "начальник", "малыш", "удивлённый", "хитрец")
+
+/** Насколько менять: нос, глаза, ширину рта, подбородок, расстояние между глазами. */
+internal fun FaceMap.traits(kind: Int): FloatArray = when (kind) {
+    // авто: усиливаем отличие от средних пропорций (значения приблизительные)
+    1 -> {
+        val eyeY = (leftEye.y + rightEye.y) / 2f
+        fun more(value: Float, usual: Float) = ((value / width / usual - 1f) * 4f).coerceIn(-0.55f, 1.3f)
+        floatArrayOf(more(nose.y - eyeY, 0.27f), more(eyeSize, 0.17f), more(mouthRight.x - mouthLeft.x, 0.38f),
+            more(chin - mouth.y, 0.25f), more(rightEye.x - leftEye.x, 0.42f))
+    }
+    2 -> floatArrayOf(0.4f, -0.5f, -0.15f, 0.9f, 0f)
+    3 -> floatArrayOf(-0.5f, 0.9f, -0.2f, -0.4f, 0.15f)
+    4 -> floatArrayOf(0f, 1.1f, -0.3f, 0.35f, 0f)
+    5 -> floatArrayOf(0.6f, -0.45f, 0.6f, 0f, -0.15f)
+    else -> FloatArray(5)
+}
+
 /** Сдвигает точку сетки p = [x, y] под включённые эффекты; t в секундах. */
-internal fun FaceMap.warp(p: FloatArray, on: List<Boolean>, t: Float) {
+internal fun FaceMap.warp(p: FloatArray, on: List<Boolean>, t: Float, shape: FloatArray, power: Float) {
     // в выпрямленные координаты и обратно после эффектов
     val px = p[0] * tiltX + p[1] * tiltY
     p[1] = p[1] * tiltX - p[0] * tiltY
@@ -103,6 +124,13 @@ internal fun FaceMap.warp(p: FloatArray, on: List<Boolean>, t: Float) {
         p[0] += (p[0] - c.x) * k
         p[1] += (p[1] - c.y) * k
     }
+    fun amount(i: Int) = (shape[i] * power).coerceIn(-0.7f, 2.2f)
+    bulge(nose, width * 0.3f, amount(0))
+    bulge(leftEye, width * 0.2f, amount(1))
+    bulge(rightEye, width * 0.2f, amount(1))
+    p[0] += (p[0] - mouth.x) * amount(2) * 0.7f * fall(mouth, width * 0.45f)
+    p[1] += (p[1] - mouth.y) * amount(3) * 0.8f * fall(PointF(mouth.x, chin), width * 0.55f)
+    for (eye in listOf(leftEye, rightEye)) p[0] += (eye.x - nose.x) * amount(4) * 0.8f * fall(eye, width * 0.3f)
     if (on[0]) bulge(nose, width * 0.3f, 1.4f)
     if (on[1]) { bulge(leftEye, width * 0.22f, 1.3f); bulge(rightEye, width * 0.22f, 1.3f) }
     if (on[2]) for (corner in listOf(mouthLeft, mouthRight)) {
