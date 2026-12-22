@@ -47,7 +47,7 @@ internal class VoiceAnalyzer {
     }
 
     /** YIN (de Cheveigné, Kawahara, 2002): нормированная разностная функция. */
-    private fun pitch(x: FloatArray): Float {
+    fun pitch(x: FloatArray): Float {
         val n = x.size - maxLag
         var running = 0f
         diff[0] = 1f
