@@ -1,5 +1,8 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -383,9 +386,8 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
     val accent = NeonAmber
     val time = rememberRelaxTime()
     var tab by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf(false) }
     val favs = remember { mutableStateListOf<String>().also { it.addAll(favPrefs(context).getStringSet("fav", emptySet()) ?: emptySet()) } }
-    val dayIdx = remember { Calendar.getInstance().get(Calendar.DAY_OF_YEAR) }
-    val today = QUOTES[dayIdx % QUOTES.size]
     val burst = remember { Animatable(1f) }
     var burstColor by remember { mutableStateOf(accent) }
     val scope = rememberCoroutineScope()
@@ -421,29 +423,15 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
             Modifier.fillMaxSize().navigationBarsPadding().padding(top = 96.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                Modifier
-                    .padding(horizontal = 18.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(accent.copy(alpha = 0.10f))
-                    .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                    .padding(14.dp)
-            ) {
-                Text("Фраза дня", style = CaptionStyle.copy(color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold))
-                Text(
-                    "«${today.body}»  — ${today.extra}",
-                    style = BodyStyle.copy(color = Color.White, fontSize = 15.sp),
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TABS.forEachIndexed { i, t -> RelaxChip(t.title, i == tab, accent) { tab = i } }
-                RelaxChip("♥ Моё", tab == TABS.size, accent) { tab = TABS.size }
+            // раздел выбирается из выпадающего списка
+            Box(Modifier.align(Alignment.CenterHorizontally)) {
+                val titles = TABS.map { it.title } + "♥ Моё"
+                RelaxChip("${titles[tab]}  ▾", true, accent) { menu = true }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    titles.forEachIndexed { i, n ->
+                        DropdownMenuItem(text = { Text(if (i == tab) "✓ $n" else n) }, onClick = { tab = i; menu = false })
+                    }
+                }
             }
 
             key(tab) {
@@ -458,7 +446,7 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
                         HorizontalPager(
                             state = pager,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 30.dp),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                             pageSpacing = 12.dp
                         ) { page ->
                             val e = list.getOrNull(page) ?: return@HorizontalPager
@@ -478,6 +466,8 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
                                         rotationY = off * 40f
                                         scaleX = 1f - abs(off) * 0.14f
                                         scaleY = scaleX
+                                        // карточка мягко «парит»
+                                        translationY = sin(time.value * 1.4f) * 5.dp.toPx()
                                         cameraDistance = 14f * density
                                     }
                                     .clip(shape)
@@ -487,8 +477,22 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
                                         val t = time.value
                                         val c = Offset(size.width * (0.5f + 0.4f * cos(t * 0.5f)), size.height * (0.5f + 0.4f * sin(t * 0.7f)))
                                         drawCircle(Brush.radialGradient(listOf(col.copy(alpha = 0.3f), Color.Transparent), c, size.width * 0.7f), size.width * 0.7f, c)
+                                        // искры поднимаются внутри карточки
+                                        for (i in 0 until 18) {
+                                            val y = (1f - (i * 0.173f + t * (0.04f + i % 4 * 0.015f)) % 1f) * size.height
+                                            val x = (i * 0.618f % 1f) * size.width + sin(t + i) * 12.dp.toPx()
+                                            drawCircle(col.copy(alpha = 0.25f + 0.25f * sin(t * 2f + i)), (1.5f + i % 3).dp.toPx(), Offset(x, y))
+                                        }
                                     }
-                                    .border(1.4.dp, col.copy(alpha = 0.75f), shape)
+                                    .drawWithContent {
+                                        drawContent()
+                                        // переливающаяся неоновая рамка
+                                        val t = time.value
+                                        val ring = Brush.sweepGradient(List(7) { neonColor(page * 0.11f + (it % 6) / 6f + t * 0.12f) })
+                                        val round = androidx.compose.ui.geometry.CornerRadius(24.dp.toPx())
+                                        drawRoundRect(ring, cornerRadius = round, style = androidx.compose.ui.graphics.drawscope.Stroke(9.dp.toPx()), alpha = 0.25f + 0.15f * sin(t * 2f))
+                                        drawRoundRect(ring, cornerRadius = round, style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))
+                                    }
                                     .clickable {
                                         if (e.kind.hasAnswer) {
                                             revealed = !revealed
@@ -509,7 +513,7 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
                                             append(e.item.body.take(shown))
                                             withStyle(SpanStyle(color = Color.Transparent)) { append(e.item.body.drop(shown)) }
                                         },
-                                        style = BodyStyle.copy(color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
+                                        style = BodyStyle.copy(color = Color.White, fontSize = 26.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold),
                                         textAlign = TextAlign.Center
                                     )
                                     if (e.kind.hasAnswer) {
