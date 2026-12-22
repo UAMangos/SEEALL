@@ -46,7 +46,7 @@ private val WIFE = listOf("Ты ключи ищешь или смысл жизн
 private val BOSS = listOf("Ты где? Совещание без тебя уже скучает.", "Захвати отчёт. И совесть.", "Опоздаешь, будешь работать в субботу.", "Мы тут семья. Поэтому без премии.")
 
 /** Короткий синтезированный звук: частота скользит от from к to. */
-private fun beep(from: Float, to: Float, ms: Int, noise: Float = 0f) {
+internal fun beep(from: Float, to: Float, ms: Int, noise: Float = 0f) {
     if (!AudioEngine.enabled) return
     runCatching {
         val rate = 22050

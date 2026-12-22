@@ -178,14 +178,11 @@ private fun ColumnScope.PhotoNeon() {
     var source by remember { mutableStateOf<Bitmap?>(null) }
     var result by remember { mutableStateOf<Bitmap?>(null) }
     var style by remember { mutableIntStateOf(0) }
-    var motion by remember { mutableIntStateOf(0) }
-    var character by remember { mutableIntStateOf(1) }
+    var mood by remember { mutableIntStateOf(1) }
     var power by remember { mutableFloatStateOf(1f) }
     val verts = remember { FloatArray(61 * 61 * 2) }
     val point = remember { FloatArray(2) }
-    val fx = remember { mutableStateListOf(*Array(FACE_FX.size) { false }) }
     var faces by remember { mutableStateOf<List<FaceMap>>(emptyList()) }
-    var dots by remember { mutableStateOf(false) }
     var faceNote by remember { mutableStateOf("") }
     LaunchedEffect(source) {
         val src = source ?: return@LaunchedEffect
@@ -194,7 +191,7 @@ private fun ColumnScope.PhotoNeon() {
         findFaces(src) {
             if (source === src) {
                 faces = it.toList()
-                faceNote = if (it.isEmpty()) "Лицо не найдено: нужно фото анфас при хорошем свете" else "Найдено лиц: ${it.size}" + if (it.any { f -> f.points.isEmpty() }) " (часть примерно)" else ""
+                faceNote = if (it.isEmpty()) "Лицо не найдено: нужно фото анфас при хорошем свете" else "Найдено лиц: ${it.size}"
             }
         }
     }
@@ -212,64 +209,63 @@ private fun ColumnScope.PhotoNeon() {
             }
         }
     }
+    LaunchedEffect(mood, faces.size) {
+        while (mood > 0 && faces.isNotEmpty()) {
+            when (mood) {
+                1 -> { beep(520f, 300f, 450); delay(550); beep(480f, 250f, 600) }
+                2 -> beep(110f, 70f, 500, 0.35f)
+                3 -> { beep(660f, 880f, 160); delay(220); beep(880f, 1320f, 300) }
+                else -> beep(300f, 1400f, 300)
+            }
+            delay(2600)
+        }
+    }
     LaunchedEffect(source, style) {
         val src = source ?: return@LaunchedEffect
-        result = withContext(Dispatchers.Default) { filtered(context, src, style) }
+        result = withContext(Dispatchers.Default) { filtered(context, src, STYLE_IDS[style]) }
     }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
         val bmp = result
         if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
         else Canvas(Modifier.fillMaxSize().padding(12.dp)) {
-            val t = if (motion > 0 || fx[4] || fx[5]) time.value else 0f
+            val t = if (mood > 0) time.value else 0f
             val found = faces
-            val shapes = found.map { it.traits(character) }
             val k = minOf(size.width / bmp.width, size.height / bmp.height)
             val w = bmp.width * k
             val h = bmp.height * k
-            val zoom = if (motion == 1) 1f + 0.025f * sin(t * 1.6f) else 1f
             var i = 0
             for (gy in 0..60) for (gx in 0..60) {
                 val u = gx / 60f
                 val v = gy / 60f
                 point[0] = u * bmp.width
                 point[1] = v * bmp.height
-                for (n in found.indices) found[n].warp(point, fx, t, shapes[n], power)
-                val edge = sin(u * 3.1416f) * sin(v * 3.1416f)
-                var x = center.x + (point[0] / bmp.width - 0.5f) * w * zoom
-                var y = center.y + (point[1] / bmp.height - 0.5f) * h * zoom
-                if (motion == 1) x += sin(t * 1.1f + v * 3f) * w * 0.012f * edge
-                if (motion == 2) { x += sin(t * 3f + v * 14f) * w * 0.02f * edge; y += sin(t * 2.4f + u * 12f) * h * 0.015f * edge }
-                if (motion == 3) { x += sin(t * 9f + v * 5f) * w * 0.035f * edge; y -= abs(sin(t * 4f)) * h * 0.04f * edge }
+                for (f in found) f.warp(point, mood, t, power)
+                val x = center.x + (point[0] / bmp.width - 0.5f) * w
+                val y = center.y + (point[1] / bmp.height - 0.5f) * h
                 verts[i++] = x
                 verts[i++] = y
             }
             drawContext.canvas.nativeCanvas.drawBitmapMesh(bmp, 60, 60, verts, 0, null, 0, null)
-            // точки показываются на неискажённом фото, поэтому только при выключенных эффектах
-            if (dots && motion == 0 && character == 0 && fx.none { it }) for (f in found) for (p in f.points)
-                drawCircle(INKS[2], 2.dp.toPx(), Offset(center.x + (p.x / bmp.width - 0.5f) * w, center.y + (p.y / bmp.height - 0.5f) * h))
+            if (mood > 0) for (f in found) drawMood(f, mood, t, Offset(center.x - w / 2f, center.y - h / 2f), k)
         }
         }
         SidePanel {
             RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
             Drop("стиль", STYLES, style, INKS[0]) { style = it }
-            Drop("движение", listOf("стоп", "дышит", "волны", "танец"), motion, INKS[2]) { motion = it }
-        if (faces.isNotEmpty()) {
-            Drop("характер", CHARACTERS, character, INKS[1]) { character = it; dots = false }
-            Drop("эффекты", FACE_FX, 0, INKS[3], fx) { fx[it] = !fx[it]; dots = false }
-            RelaxChip("точки", dots, INKS[2]) { dots = !dots; if (dots) { motion = 0; character = 0; for (i in fx.indices) fx[i] = false } }
-        }
+            Drop("эмоция", EMOTIONS, mood, INKS[1]) { mood = it }
         }
     }
     if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
-    if (faces.isNotEmpty() && character > 0) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (faces.isNotEmpty() && mood > 0) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("чуть-чуть", style = BodyStyle.copy(color = Color.White))
         Slider(value = power, onValueChange = { power = it }, valueRange = 0.2f..2f, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
         Text("беспощадно", style = BodyStyle.copy(color = INKS[1]))
     }
 }
 
-private val STYLES = listOf("оригинал", "неон", "акварель", "карандаш", "поп-арт", "мозаика", "сепия", "ч/б", "негатив", "мульт", "масло", "комикс", "эскиз", "рельеф")
+private val STYLES = listOf("оригинал", "мульт", "масло", "карандаш", "неон")
+private val STYLE_IDS = listOf(0, 9, 10, 3, 1)
 
 private fun filtered(context: Context, src: Bitmap, style: Int): Bitmap {
     // готовые шейдеры библиотеки GPUImage
