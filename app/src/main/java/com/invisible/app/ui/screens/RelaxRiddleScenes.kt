@@ -29,7 +29,8 @@ import kotlin.math.sin
 
 private val SCENES = listOf("Сколько месяцев", "У фермера", "Сколько раз можно вычесть", "У отца Мэри",
     "Петух снёс", "Горело семь", "В тёмной комнате", "Что тяжелее",
-    "Продолжите ряд", "Кирпич весит", "Улитка днём", "Сколько раз цифра", "Бутылка с пробкой", "Три кошки", "Половина от половины", "В комнате четыре")
+    "Продолжите ряд", "Кирпич весит", "Улитка днём", "Сколько раз цифра", "Бутылка с пробкой", "Три кошки", "Половина от половины", "В комнате четыре",
+    "Что тает", "Где друзей тысяча", "Клавиш много", "Какое облако", "Кто знает все дороги", "Робот просит", "Что остаётся в сети", "Что гости спрашивают")
 private val WORD_COLORS = arrayOf(Color(0xFFFFFFFF), Color(0xFFBDF4FF), Color(0xFFFFD9F0), Color(0xFFFFF0B8))
 
 /** Текст загадки: слова всплывают по очереди и мягко покачиваются. */
@@ -227,6 +228,85 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                 }
                 put("👀", 0.5f, 0.55f, 26f, alpha = 1f - r)
                 put("4", 0.5f, 0.65f, 52f, green, r)
+            }
+            16 -> {
+                val charge = 1f - (t * 0.15f) % 1f
+                val color = if (charge > 0.5f) green else if (charge > 0.2f) gold else Color(0xFFFF4060)
+                val body = androidx.compose.ui.geometry.Size(130.dp.toPx(), 56.dp.toPx())
+                val corner = Offset(center.x - body.width / 2f, center.y - body.height / 2f)
+                drawRect(color.copy(alpha = 0.85f), corner, androidx.compose.ui.geometry.Size(body.width * charge, body.height))
+                drawRect(Color.White, corner, body, style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))
+                put("👀", 0.5f, 0.2f + sin(t * 2f) * 0.03f, 34f)
+                put("заряд телефона", 0.5f, 0.95f, 20f, green, r)
+            }
+            17 -> {
+                for (i in 0 until 12) {
+                    val pop = (t * 0.7f + i * 0.19f) % 1f
+                    put(if (i % 2 == 0) "👤" else "👍", (i + 0.5f) / 12f, 0.75f - pop * 0.55f, 24f, alpha = (1f - pop) * (1f - r * 0.7f))
+                }
+                put("📦", 0.5f, 0.85f + sin(t * 5f) * 0.02f, 38f)
+                put("соцсети", 0.5f, 0.4f, 28f, green, r)
+            }
+            18 -> {
+                val active = (t * 6f).toInt() % 18
+                for (i in 0 until 18) {
+                    val x = size.width * (0.14f + (i % 6) * 0.128f)
+                    val press = if (i == active) 4.dp.toPx() else 0f
+                    val y = size.height * (0.12f + (i / 6) * 0.22f) + press
+                    drawRoundRect(if (i == active) gold else Color.White.copy(alpha = 0.25f), Offset(x, y),
+                        androidx.compose.ui.geometry.Size(30.dp.toPx(), 26.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()))
+                }
+                put("🔒", 0.5f, 0.97f, 28f, alpha = 1f - r)
+                put("клавиатура", 0.5f, 0.95f, 22f, green, r)
+            }
+            19 -> {
+                put("☁️", 0.5f + sin(t * 0.8f) * 0.05f, 0.45f, 74f)
+                for (i in 0 until 4) {
+                    val up = (t * 0.4f + i * 0.25f) % 1f
+                    put("🖼️", 0.2f + i * 0.2f, 1f - up * 0.65f, 26f, alpha = 1f - up)
+                }
+                put("облачное хранилище", 0.5f, 0.97f, 20f, green, r)
+            }
+            20 -> {
+                var from = Offset(size.width * 0.1f, size.height * 0.8f)
+                for (i in 1..40) {
+                    val to = Offset(size.width * (0.1f + i * 0.02f), size.height * (0.8f - i * 0.015f + 0.14f * sin(i * 0.35f)))
+                    drawLine(if (i / 40f < r) green else Color.White.copy(alpha = 0.3f), from, to, 5.dp.toPx(), cap = StrokeCap.Round)
+                    from = to
+                }
+                val go = (t * 0.25f) % 1f
+                put("🚗", 0.1f + go * 0.8f, 0.8f - go * 0.6f + 0.14f * sin(go * 14f), 28f)
+                put("📍", 0.9f, 0.28f + sin(t * 4f) * 0.04f, 30f)
+                put("навигатор", 0.3f, 0.22f, 22f, green, r)
+            }
+            21 -> {
+                put("🤖", 0.25f, 0.6f + sin(t * 3f) * 0.04f, 56f)
+                val box = androidx.compose.ui.geometry.Size(34.dp.toPx(), 34.dp.toPx())
+                val at = Offset(size.width * 0.6f, size.height * 0.35f)
+                drawRect(Color.White, at, box, style = androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))
+                put("✅", 0.6f + box.width / size.width / 2f, 0.35f + box.height / size.height * 0.85f, 30f, alpha = (t % 3f) - 1f)
+                put("я не робот?", 0.68f, 0.75f, 18f)
+                put("капча", 0.68f, 0.95f, 24f, green, r)
+            }
+            22 -> {
+                for (i in 0 until 8) {
+                    val age = (t * 0.6f + i * 0.125f) % 1f
+                    put("👣", 0.08f + i * 0.12f, 0.55f + (if (i % 2 == 0) -0.1f else 0.1f), 30f, alpha = maxOf(r, 1f - age))
+                }
+                put("цифровой след", 0.5f, 0.95f, 22f, green, r)
+            }
+            23 -> {
+                val wifi = Offset(size.width * 0.5f, size.height * 0.55f)
+                for (i in 1..3) {
+                    val radius = (i * 18).dp.toPx()
+                    drawArc(Color(0xFF4DD8FF).copy(alpha = 0.35f + 0.65f * maxOf(0f, sin(t * 4f - i))), 225f, 90f, false,
+                        Offset(wifi.x - radius, wifi.y - radius), androidx.compose.ui.geometry.Size(radius * 2, radius * 2),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(6.dp.toPx(), cap = StrokeCap.Round))
+                }
+                drawCircle(Color(0xFF4DD8FF), 6.dp.toPx(), wifi)
+                put("🙋", 0.15f, 0.8f + sin(t * 3f) * 0.04f, 38f)
+                put("🎂", 0.85f, 0.8f, 38f)
+                put("пароль от Wi-Fi", 0.5f, 0.92f, 20f, green, r)
             }
         }
     }
