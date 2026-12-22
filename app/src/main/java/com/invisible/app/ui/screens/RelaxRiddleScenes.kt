@@ -28,7 +28,8 @@ import com.invisible.app.ui.theme.BodyStyle
 import kotlin.math.sin
 
 private val SCENES = listOf("Сколько месяцев", "У фермера", "Сколько раз можно вычесть", "У отца Мэри",
-    "Петух снёс", "Горело семь", "В тёмной комнате", "Что тяжелее")
+    "Петух снёс", "Горело семь", "В тёмной комнате", "Что тяжелее",
+    "Продолжите ряд", "Кирпич весит", "Улитка днём", "Сколько раз цифра", "Бутылка с пробкой", "Три кошки", "Половина от половины", "В комнате четыре")
 private val WORD_COLORS = arrayOf(Color(0xFFFFFFFF), Color(0xFFBDF4FF), Color(0xFFFFD9F0), Color(0xFFFFF0B8))
 
 /** Текст загадки: слова всплывают по очереди и мягко покачиваются. */
@@ -153,6 +154,79 @@ internal fun RiddleScene(question: String, revealed: Boolean, time: () -> Float)
                 put("☁️", 0.2f, 0.62f + tilt, 40f)
                 put("🔩", 0.8f, 0.62f - tilt, 40f)
                 put("1 кг = 1 кг", 0.5f, 0.2f, 22f, green, r)
+            }
+            8 -> {
+                listOf("2", "6", "12", "20", "30", "?").forEachIndexed { i, n ->
+                    val y = 0.85f - i * 0.12f + sin(t * 3f - i * 0.7f) * 0.03f
+                    if (i < 5) put(n, (i + 0.5f) / 6f, y, 28f, gold)
+                    else {
+                        put("?", 0.92f, y, 34f, alpha = 1f - r)
+                        put("42", 0.91f, y, 34f, green, r)
+                    }
+                }
+            }
+            9 -> {
+                put("🧱", 0.2f, 0.55f + sin(t * 2f) * 0.03f, 46f)
+                put("=", 0.42f, 0.55f, 34f, gold)
+                put("1 кг + ½ 🧱", 0.72f, 0.55f, 24f)
+                put("кирпич = 2 кг", 0.5f, 0.92f, 22f, green, r)
+            }
+            10 -> {
+                drawLine(Color(0xFFB98A5A), Offset(size.width * 0.5f, 0f), Offset(size.width * 0.5f, size.height), 10.dp.toPx(), cap = StrokeCap.Round)
+                // сутки: три метра вверх, два вниз
+                val phase = (t * 0.8f) % 8f
+                val day = phase.toInt()
+                val part = phase - day
+                val climb = day + if (part < 0.6f) part * 5f else 3f - (part - 0.6f) * 5f
+                val height = climb + (10f - climb) * r
+                put("🐌", 0.56f, 0.97f - height / 10f * 0.85f, 30f)
+                put(if (part < 0.6f) "☀️" else "🌙", 0.18f, 0.4f, 34f, alpha = 1f - r)
+                put("8-й день", 0.8f, 0.3f, 24f, green, r)
+            }
+            11 -> {
+                for (i in 0 until 20) {
+                    val x = (i % 10 + 0.5f) / 10f
+                    val y = 0.3f + (i / 10) * 0.3f + sin(t * 4f - i * 0.4f) * 0.04f
+                    put("9", x, y, 26f, gold, 0.3f + 0.7f * (r * 20f - i).coerceIn(0f, 1f))
+                }
+                put("20 раз", 0.5f, 0.95f, 24f, green, r)
+            }
+            12 -> {
+                val lift = sin(t * 2.5f) * 0.03f
+                put("🍾", 0.35f, 0.7f, 60f)
+                put("🟤", 0.35f + 0.3f * r, 0.22f + lift + 0.45f * r, 24f)
+                put("вместе 11", 0.75f, 0.3f, 20f, gold)
+                put("пробка ½", 0.7f, 0.92f, 20f, green, r)
+            }
+            13 -> {
+                for (i in 0 until 3) {
+                    val run = (t * 0.35f + i * 0.33f) % 1f
+                    val y = 0.3f + i * 0.3f
+                    put("🐁", 1.05f - run * 1.1f, y, 24f)
+                    put("🐈", 1.25f - run * 1.1f, y, 30f)
+                }
+                put("3 кошки", 0.5f, 0.55f, 36f, green, r)
+            }
+            14 -> {
+                val whole = androidx.compose.ui.geometry.Size(100.dp.toPx(), 100.dp.toPx())
+                val corner = Offset(center.x - whole.width / 2f, center.y - whole.height / 2f)
+                val turn = t * 25f
+                drawArc(Color.White.copy(alpha = 0.15f), turn, 360f, true, corner, whole)
+                drawArc(Color(0xFF4DD8FF).copy(alpha = 0.6f), turn, 180f, true, corner, whole)
+                drawArc(gold, turn, 90f, true, corner, whole)
+                put("четверть = 5", 0.17f, 0.2f, 18f, gold)
+                put("целое = 20", 0.82f, 0.92f, 20f, green, r)
+            }
+            15 -> {
+                for (i in 0 until 4) {
+                    val x = if (i % 2 == 0) 0.2f else 0.8f
+                    val y = if (i < 2) 0.3f else 0.9f
+                    drawLine(Color(0xFF4DD8FF).copy(alpha = 0.3f + 0.2f * sin(t * 3f + i)),
+                        Offset(size.width * x, size.height * (y - 0.08f)), center, 2.dp.toPx())
+                    put("🐈", x, y + sin(t * 2.5f + i * 1.5f) * 0.03f, 34f)
+                }
+                put("👀", 0.5f, 0.55f, 26f, alpha = 1f - r)
+                put("4", 0.5f, 0.65f, 52f, green, r)
             }
         }
     }
