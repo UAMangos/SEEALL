@@ -74,6 +74,14 @@ private fun toMap(face: Face, dx: Float, dy: Float, k: Float): FaceMap? {
         (span(le) + span(re)) / 2f, chin, c, s, le + re + nose + lips + pts(FaceContour.FACE))
 }
 
+/** Контуры не получились: черты ставим по пропорциям рамки лица. */
+private fun approx(box: Rect): FaceMap {
+    val w = box.width().toFloat()
+    fun at(x: Float, y: Float) = PointF(box.left + x * w, box.top + y * box.height())
+    return FaceMap(at(0.31f, 0.4f), at(0.69f, 0.4f), at(0.5f, 0.62f), at(0.5f, 0.77f), at(0.33f, 0.77f), at(0.67f, 0.77f),
+        at(0.5f, 0.5f), w, w * 0.17f, box.bottom.toFloat(), 1f, 0f, emptyList())
+}
+
 /** До четырёх лиц, самые крупные первыми. Пустой список: не нашли. */
 internal fun findFaces(bmp: Bitmap, done: (List<FaceMap>) -> Unit) {
     val d = detector(false)
@@ -83,7 +91,7 @@ internal fun findFaces(bmp: Bitmap, done: (List<FaceMap>) -> Unit) {
             val found = ArrayList<FaceMap>()
             fun next(i: Int) {
                 if (i == boxes.size) done(found)
-                else refine(bmp, boxes[i]) { map -> if (map != null) found.add(map); next(i + 1) }
+                else refine(bmp, boxes[i]) { map -> found.add(map ?: approx(boxes[i])); next(i + 1) }
             }
             next(0)
         }
