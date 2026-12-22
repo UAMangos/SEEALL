@@ -17,7 +17,6 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 
 internal val ALIVE = listOf("выкл", "живой портрет", "3D-поворот", "улыбка", "кинокамера", "всё вместе")
-internal val TRANSITIONS = listOf("разные", "луч", "волна", "плазма", "мозаика")
 
 /** Веса движения: дыхание и моргание, поворот, улыбка, камера. */
 private val WEIGHTS = arrayOf(
@@ -148,7 +147,7 @@ half4 main(float2 xy) {
 """
 
 @Composable
-internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength: Float, transition: Int, busy: Boolean, modifier: Modifier) {
+internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength: Float, busy: Boolean, modifier: Modifier) {
     val time = rememberRelaxTime()
     val shader = remember { RuntimeShader(PHOTO_AGSL) }
     val paint = remember { Paint().apply { this.shader = shader } }
@@ -205,7 +204,7 @@ internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength:
         shader.setFloatUniform("rect", left, top, w, h)
         shader.setFloatUniform("t", t)
         shader.setFloatUniform("pr", progress.value)
-        shader.setFloatUniform("kind", (if (transition == 0) turn % 4 else transition - 1).toFloat())
+        shader.setFloatUniform("kind", (turn % 4).toFloat())
         shader.setFloatUniform("dark", if (sameSize) 0f else 1f)
         shader.setFloatUniform("busy", if (busy) 1f else 0f)
         shader.setFloatUniform("move", m[0] * strength, m[1] * strength, m[2] * strength, m[3] * minOf(strength, 1.3f))

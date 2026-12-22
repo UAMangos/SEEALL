@@ -54,31 +54,44 @@ import androidx.compose.ui.graphics.BlendMode
 import kotlin.math.sin
 import kotlin.random.Random
 
-private class Ink(val color: Color, val width: Float) { val pts = ArrayList<Offset>() }
+private class Ink(val color: Color, val width: Float, val effect: Int) { val pts = ArrayList<Offset>() }
 
 private val MODES = listOf("Живой", "Фото")
-private val MOTIONS = listOf("поток", "молния", "спираль", "огонь", "комета", "сияние", "звёздная пыль", "радуга", "пульс", "стоит")
+private val MOTIONS = listOf("поток", "молния", "спираль", "огонь", "комета", "сияние", "звёздная пыль", "радуга", "пульс", "стоп", "выкл")
 private val WIDTHS = listOf(1.2f, 2.5f, 5f, 9f)
 private val WIDTH_NAMES = listOf("тонкая", "средняя", "толстая", "жирная")
-private val INKS = listOf(Color(0xFF00F3FF), Color(0xFFFF4FD8), Color(0xFF7CFF6B), Color(0xFFFFD54A), Color.White)
+private val INKS = listOf(Color(0xFF00F3FF), Color(0xFFFF4FD8), Color(0xFF7CFF6B), Color(0xFFFFD54A), Color.White,
+    Color(0xFFFF8A2D), Color(0xFFFF3B5C), Color(0xFFB66CFF), Color(0xFF3D7BFF))
+private val INK_NAMES = listOf("голубой", "розовый", "зелёный", "жёлтый", "белый", "оранжевый", "красный", "фиолетовый", "синий")
 private fun DrawScope.neon(path: Path, color: Color, core: Float, glow: Float = 1f) {
     fun line(w: Float, c: Color) = drawPath(path, c, style = Stroke(w.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = BlendMode.Plus)
-    line(core * 5.5f, color.copy(alpha = 0.10f * glow))
-    line(core * 2.6f, color.copy(alpha = 0.28f * glow))
+    line(core * 7f, color.copy(alpha = 0.06f * glow))
+    line(core * 4.2f, color.copy(alpha = 0.12f * glow))
+    line(core * 2.3f, color.copy(alpha = 0.28f * glow))
     line(core, color.copy(alpha = minOf(1f, glow)))
-    line(core * 0.35f, Color.White.copy(alpha = 0.55f))
+    line(core * 0.35f, Color.White.copy(alpha = 0.6f * minOf(1f, glow)))
 }
 
-/** Один штрих с выбранным эффектом; n — номер штриха, t — время в секундах. */
-private fun DrawScope.stroke(ink: Ink, n: Int, effect: Int, t: Float, path: Path) {
+/** Псевдослучайное число 0..1 без создания объектов. */
+private fun noise(i: Int): Float {
+    var x = i * 374761393 + 668265263
+    x = (x xor (x ushr 13)) * 1274126177
+    return ((x xor (x ushr 16)) and 0xFFFF) / 65535f
+}
+
+/** Один штрих со своим эффектом; n — номер штриха, t — время в секундах. */
+private fun DrawScope.stroke(ink: Ink, n: Int, t: Float, path: Path) {
     val pts = ink.pts
     val last = pts.size - 1
     val d = 1.dp.toPx()
     val w = ink.width
-    val color = if (effect == 7) neonColor(n * 0.17f + t * 0.25f) else ink.color
-    /** Ломаная по точкам, сдвинутым поперёк линии на shift(i) пикселей. */
+    val effect = ink.effect
+    val color = ink.color
+    /** Плавная кривая по точкам, сдвинутым поперёк линии на shift(i) пикселей. */
     fun build(shift: (Int) -> Float) {
         path.reset()
+        var px = 0f
+        var py = 0f
         for (i in 0..last) {
             val a = pts[maxOf(0, i - 1)]
             val b = pts[minOf(last, i + 1)]
@@ -86,104 +99,157 @@ private fun DrawScope.stroke(ink: Ink, n: Int, effect: Int, t: Float, path: Path
             val s = shift(i)
             val x = pts[i].x - (b.y - a.y) / len * s
             val y = pts[i].y + (b.x - a.x) / len * s
-            if (i == 0) { path.moveTo(x, y); path.lineTo(x + 0.1f, y) } else path.lineTo(x, y)
+            if (i == 0) path.moveTo(x, y) else path.quadraticTo(px, py, (px + x) / 2f, (py + y) / 2f)
+            px = x
+            py = y
         }
+        path.lineTo(px + 0.1f, py)
+    }
+    /** Точка на линии в дробной позиции: движение без рывков. */
+    fun along(pos: Float): Offset {
+        val p = pos.coerceIn(0f, last.toFloat())
+        val i = p.toInt()
+        val a = pts[i]
+        return a + (pts[minOf(last, i + 1)] - a) * (p - i)
     }
     fun spot(at: Offset, r: Float, c: Color, a: Float) {
-        drawCircle(c.copy(alpha = a * 0.25f), r * 3f, at, blendMode = BlendMode.Plus)
+        drawCircle(c.copy(alpha = a * 0.12f), r * 4.5f, at, blendMode = BlendMode.Plus)
+        drawCircle(c.copy(alpha = a * 0.3f), r * 2.2f, at, blendMode = BlendMode.Plus)
         drawCircle(c.copy(alpha = a), r, at, blendMode = BlendMode.Plus)
     }
     when (effect) {
         0 -> {
-            build { sin(it * 0.25f - t * 4f + n) * 3f * d }
+            build { sin(it * 0.22f - t * 3f + n) * 4f * d }
             neon(path, color, w, 0.75f)
-            // бегущие по нити сгустки света
+            build { sin(it * 0.13f - t * 2f + n + 2f) * 9f * d }
+            neon(path, color, w * 0.3f, 0.45f)
             for (k in 0 until 3) {
-                val head = ((t * 45f + (last + 1) * k / 3f) % (last + 1)).toInt()
-                for (j in 0 until minOf(14, head + 1)) spot(pts[head - j], (w * 1.3f) * d * (1f - j / 15f), Color.White, 0.8f * (1f - j / 14f))
+                val head = (t * 40f + (last + 1) * k / 3f) % (last + 1)
+                for (j in 0 until 18) if (head - j >= 0f) spot(along(head - j), w * 1.3f * d * (1f - j / 19f), Color.White, 0.6f * (1f - j / 18f))
             }
         }
         1 -> {
-            val frame = (t * 18f).toInt()
-            fun jolt(i: Int, seed: Int) = (Random(i * 31 + frame * 7919 + seed).nextFloat() - 0.5f) * 16f * d
+            val time = t * 11f
+            val frame = time.toInt()
+            val f = (time - frame).let { it * it * (3f - 2f * it) }
+            // разряд плавно перетекает из одной формы в другую
+            fun jolt(i: Int, seed: Int): Float {
+                val a = noise(i * 31 + frame * 7919 + seed)
+                val b = noise(i * 31 + (frame + 1) * 7919 + seed)
+                return (a + (b - a) * f - 0.5f) * 18f * d
+            }
+            val flash = 0.75f + 0.25f * sin(t * 23f + n) * sin(t * 7f)
             build { jolt(it, n) }
-            neon(path, color, w, 0.6f + 0.4f * Random(frame + n).nextFloat())
-            build { jolt(it, n + 99) * 1.8f }
-            drawPath(path, Color.White.copy(alpha = 0.5f), style = Stroke(maxOf(1f, w * 0.3f * d)), blendMode = BlendMode.Plus)
+            neon(path, color, w, flash)
+            for (k in 1..2) {
+                build { jolt(it, n + 99 * k) * (1.4f + 0.5f * k) }
+                drawPath(path, lerp(color, Color.White, 0.6f).copy(alpha = 0.45f / k), style = Stroke(maxOf(1f, w * 0.3f * d)), blendMode = BlendMode.Plus)
+            }
+            spot(pts[0], (w + 2f) * d, Color.White, 0.6f * flash)
+            spot(pts[last], (w + 2f) * d, Color.White, 0.6f * flash)
         }
         2 -> {
-            val amp = (8f + w * 1.5f) * d
-            for (side in 0..1) {
-                build { sin(it * 0.35f - t * 5f + side * 3.1416f) * amp }
-                neon(path, if (side == 0) color else neonColor(t * 0.1f + n * 0.2f), w * 0.7f)
-            }
-            for (i in 0..last step 6) {
+            val amp = (9f + w * 1.5f) * d * (1f + 0.2f * sin(t * 1.7f))
+            val second = neonColor(t * 0.08f + n * 0.2f)
+            for (i in 0..last step 4) {
                 val a = pts[maxOf(0, i - 1)]
                 val b = pts[minOf(last, i + 1)]
                 val len = (b - a).getDistance().coerceAtLeast(1f)
-                val off = Offset(-(b.y - a.y) / len, (b.x - a.x) / len) * (sin(i * 0.35f - t * 5f) * amp)
-                drawLine(Color.White.copy(alpha = 0.3f), pts[i] + off, pts[i] - off, d, blendMode = BlendMode.Plus)
+                val phase = i * 0.3f - t * 3.5f
+                val off = Offset(-(b.y - a.y) / len, (b.x - a.x) / len) * (sin(phase) * amp)
+                val depth = 0.5f + 0.5f * cos(phase)
+                drawLine(Color.White.copy(alpha = 0.12f + 0.2f * depth), pts[i] + off, pts[i] - off, d, blendMode = BlendMode.Plus)
+                spot(pts[i] + off, (1f + w * 0.5f * depth) * d, color, 0.4f + 0.6f * depth)
+                spot(pts[i] - off, (1f + w * 0.5f * (1f - depth)) * d, second, 1f - 0.6f * depth)
+            }
+            for (side in 0..1) {
+                build { sin(it * 0.3f - t * 3.5f + side * 3.1416f) * amp }
+                neon(path, if (side == 0) color else second, w * 0.55f, 0.8f)
             }
         }
         3 -> {
-            build { 0f }
-            neon(path, Color(0xFFFF6A1F), w)
-            for (i in 0..last step 2) for (j in 0 until 3) {
-                val life = (t * 1.3f + i * 0.173f + j / 3f) % 1f
-                val at = pts[i] + Offset(sin(t * 7f + i + j * 2) * 7f * d * life, -life * (30f + w * 6f) * d)
-                drawCircle(lerp(Color(0xFFFFE680), Color(0xFFFF1E3C), life).copy(alpha = 0.45f * (1f - life)),
-                    (w * 1.8f + 3f) * d * (1f - life), at, blendMode = BlendMode.Plus)
+            val hot = lerp(color, Color(0xFFFF6A1F), 0.7f)
+            build { sin(it * 0.5f - t * 8f) * 1.5f * d }
+            neon(path, hot, w, 0.8f + 0.2f * sin(t * 9f + n))
+            for (i in 0..last step 2) for (j in 0 until 4) {
+                val life = (t * (0.8f + 0.5f * noise(i + j * 57)) + noise(i * 13 + j)) % 1f
+                val sway = sin(t * 3f + i * 0.4f + j * 2f) * 10f * d * life
+                val at = pts[i] + Offset(sway, -life * life * 30f * d - life * (20f + w * 6f) * d)
+                val c = if (life < 0.4f) lerp(Color(0xFFFFF3B0), Color(0xFFFF9A1F), life / 0.4f) else lerp(Color(0xFFFF9A1F), Color(0xFFE01E3C), (life - 0.4f) / 0.6f)
+                drawCircle(c.copy(alpha = 0.4f * sin(3.1416f * (0.1f + 0.9f * life))), (w * 1.9f + 3f) * d * (1f - 0.8f * life), at, blendMode = BlendMode.Plus)
             }
         }
         4 -> {
             build { 0f }
-            neon(path, color, w * 0.5f, 0.35f)
-            val head = ((t * 60f + n * 17) % (last + 30)).toInt()
-            for (j in 0 until 30) {
-                val i = head - j
-                if (i < 0 || i > last) continue
-                spot(pts[i], (w * 1.6f + 2f) * d * (1f - j / 31f), if (j < 3) Color.White else color, 1f - j / 30f)
+            neon(path, color, w * 0.5f, 0.3f)
+            val head = (t * 55f + n * 17) % (last + 40)
+            for (j in 0 until 40) {
+                val pos = head - j
+                if (pos < 0f || pos > last) continue
+                val k = 1f - j / 40f
+                spot(along(pos), (w * 1.6f + 2f) * d * k, lerp(color, Color.White, k * k), k)
+                if (j % 4 == 1) {
+                    val off = Offset(sin(j * 2.4f + t * 6f), cos(j * 1.7f + t * 5f)) * (j * 0.5f * d)
+                    spot(along(pos) + off, 1.3f * d * k, Color.White, k)
+                }
             }
         }
         5 -> {
-            build { sin(it * 0.1f + t * 1.5f) * 4f * d }
-            neon(path, color, w)
-            for (i in 0..last step 2) {
-                val wave = 0.5f + 0.5f * sin(i * 0.12f - t * 2f + n)
-                val top = pts[i] + Offset(sin(t + i * 0.08f) * 14f * d, -(35f + 90f * wave) * d)
-                val hue = neonColor(i * 0.006f + t * 0.08f + n * 0.3f)
-                drawLine(Brush.linearGradient(listOf(hue.copy(alpha = 0.35f), Color.Transparent), pts[i], top),
-                    pts[i], top, (5f + w) * d, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
+            build { sin(it * 0.1f + t * 1.2f) * 4f * d }
+            neon(path, color, w, 0.8f)
+            for (layer in 0..1) for (i in layer..last step 2) {
+                val wave = 0.5f + 0.5f * sin(i * (0.12f - layer * 0.04f) - t * (1.6f - layer * 0.5f) + n)
+                val top = pts[i] + Offset(sin(t * 0.8f + i * 0.08f + layer) * 18f * d, -(30f + (80f + layer * 40f) * wave) * d)
+                val hue = lerp(color, neonColor(i * 0.006f + t * 0.06f + n * 0.3f + layer * 0.35f), 0.7f)
+                drawLine(Brush.linearGradient(listOf(hue.copy(alpha = 0.26f), Color.Transparent), pts[i], top),
+                    pts[i], top, (6f + w - layer * 2f) * d, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
             }
         }
         6 -> {
             build { 0f }
-            neon(path, color, w * 0.6f, 0.5f)
+            neon(path, color, w * 0.6f, 0.45f)
             for (i in 0..last step 2) {
-                val life = (t * 0.55f + i * 0.219f) % 1f
-                val angle = i * 2.4f + t * 0.8f
-                val at = pts[i] + Offset(cos(angle), sin(angle)) * (life * (20f + w * 5f) * d)
-                val r = (1f - life) * (2f + w * 0.6f) * d
+                val life = (t * (0.3f + 0.25f * noise(i)) + noise(i * 7 + n)) % 1f
+                val angle = noise(i * 3) * 6.28f + t * 0.6f
+                val at = pts[i] + Offset(cos(angle), sin(angle)) * (life * (24f + w * 5f) * d)
+                val glow = sin(3.1416f * life)
+                val r = glow * (1.5f + w * 0.5f) * d
                 val c = if (i % 6 == 0) Color.White else color
-                spot(at, r * 0.6f, c, 1f - life)
-                drawLine(c.copy(alpha = 1f - life), at - Offset(r * 3f, 0f), at + Offset(r * 3f, 0f), d, blendMode = BlendMode.Plus)
-                drawLine(c.copy(alpha = 1f - life), at - Offset(0f, r * 3f), at + Offset(0f, r * 3f), d, blendMode = BlendMode.Plus)
+                spot(at, r * 0.6f, c, glow)
+                val arm = r * (2f + 2f * abs(sin(t * 4f + i)))
+                drawLine(c.copy(alpha = glow), at - Offset(arm, 0f), at + Offset(arm, 0f), d, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
+                drawLine(c.copy(alpha = glow), at - Offset(0f, arm), at + Offset(0f, arm), d, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
             }
         }
-        8 -> {
-            val beat = abs(sin(t * 3f + n)).let { it * it * it }
-            build { 0f }
-            neon(path, color, w * (1f + 0.7f * beat), 0.6f + 0.4f * beat)
-            val ring = (t * 0.9f + n * 0.3f) % 1f
-            drawPath(path, color.copy(alpha = 0.25f * (1f - ring)), style = Stroke((w * 3f + ring * 50f) * d, cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = BlendMode.Plus)
-        }
         7 -> {
-            build { sin(it * 0.2f - t * 5f) * 6f * d }
-            neon(path, color, w)
-            build { sin(it * 0.2f - t * 5f + 2f) * 12f * d }
-            neon(path, neonColor(n * 0.17f + t * 0.25f + 0.4f), w * 0.5f)
+            // переливающийся градиент скользит вдоль рисунка
+            val move = (t * 90f) % (320f * d)
+            val brush = Brush.linearGradient(
+                List(7) { neonColor(it / 6f + n * 0.17f) },
+                Offset(move, move), Offset(move + 160f * d, move + 160f * d), androidx.compose.ui.graphics.TileMode.Repeated
+            )
+            fun band(width: Float, a: Float) = drawPath(path, brush, a, Stroke(width * d, cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = BlendMode.Plus)
+            build { sin(it * 0.18f - t * 3.5f) * 6f * d }
+            band(w * 5f, 0.14f)
+            band(w * 2.4f, 0.3f)
+            band(w, 1f)
+            build { sin(it * 0.18f - t * 3.5f + 2f) * 13f * d }
+            band(w * 0.5f, 0.8f)
         }
-        else -> { build { 0f }; neon(path, color, w) }
+        8 -> {
+            val beat = (0.5f + 0.5f * sin(t * 3f + n)).let { it * it * it }
+            build { 0f }
+            for (k in 0..2) {
+                val ring = (t * 0.55f + k / 3f + n * 0.13f) % 1f
+                drawPath(path, color.copy(alpha = 0.16f * (1f - ring)), style = Stroke((w * 2f + ring * 55f) * d, cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = BlendMode.Plus)
+            }
+            neon(path, color, w * (1f + 0.7f * beat), 0.6f + 0.4f * beat)
+        }
+        9 -> { build { 0f }; neon(path, color, w) }
+        else -> {
+            build { 0f }
+            drawPath(path, color, style = Stroke((w * d).coerceAtLeast(d), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
     }
 }
 
@@ -246,7 +312,7 @@ private fun ColumnScope.Board() {
         Canvas(Modifier.fillMaxSize().pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown()
-                val ink = Ink(color, WIDTHS[width]).also { it.pts.add(down.position); lines.add(it) }
+                val ink = Ink(color, WIDTHS[width], effect).also { it.pts.add(down.position); lines.add(it) }
                 version++
                 drag(down.id) {
                     // равный шаг между точками, чтобы эффекты не дрожали
@@ -256,18 +322,20 @@ private fun ColumnScope.Board() {
             }
         }) {
             version
-            val t = if (effect == 9) 0f else time.value
-            lines.forEachIndexed { n, ink -> stroke(ink, n, effect, t, path) }
+            val t = time.value
+            lines.forEachIndexed { n, ink -> stroke(ink, n, t, path) }
         }
         SidePanel {
-            Drop("цвет", listOf("голубой", "розовый", "зелёный", "жёлтый", "белый"), INKS.indexOf(color), color) { color = INKS[it] }
+            Drop("цвет", INK_NAMES, INKS.indexOf(color), color) { color = INKS[it] }
             Drop("толщина", WIDTH_NAMES, width, INKS[3]) { width = it }
             Drop("эффект", MOTIONS, effect, INKS[2]) { effect = it }
             RelaxChip("отменить", false, INKS[0]) { lines.removeLastOrNull(); version++ }
-            RelaxChip("очистить", false, INKS[1]) { lines.clear(); version++ }
         }
     }
-    Text("Рисуйте пальцем. Настройки под кнопкой ⚙.", style = BodyStyle.copy(color = Color.White), modifier = Modifier.padding(16.dp))
+    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Рисуйте пальцем. Настройки под кнопкой ⚙.", style = BodyStyle.copy(color = Color.White), modifier = Modifier.weight(1f).padding(end = 12.dp))
+        RelaxChip("очистить", false, INKS[1]) { lines.clear(); version++ }
+    }
 }
 
 @Composable
@@ -278,7 +346,6 @@ private fun ColumnScope.PhotoNeon() {
     var result by remember { mutableStateOf<Bitmap?>(null) }
     var style by remember { mutableIntStateOf(0) }
     var alive by remember { mutableIntStateOf(5) }
-    var transition by remember { mutableIntStateOf(0) }
     var power by remember { mutableFloatStateOf(1f) }
     var busy by remember { mutableStateOf(false) }
     var faces by remember { mutableStateOf<List<FaceMap>>(emptyList()) }
@@ -317,11 +384,10 @@ private fun ColumnScope.PhotoNeon() {
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         val bmp = result
         if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
-        else PhotoStage(bmp, faces, alive, power, transition, busy, Modifier.fillMaxSize().padding(12.dp))
+        else PhotoStage(bmp, faces, alive, power, busy, Modifier.fillMaxSize().padding(12.dp))
         SidePanel {
             RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
             Drop("стиль", STYLES, style, INKS[0]) { style = it }
-            Drop("переход", TRANSITIONS, transition, INKS[3]) { transition = it }
             Drop("оживить", ALIVE, alive, INKS[2]) { alive = it }
         }
     }
