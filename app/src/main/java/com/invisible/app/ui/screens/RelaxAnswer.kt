@@ -40,7 +40,6 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 private const val SPARKS = 36
-private const val CODE = "qwerty"
 private val SPARK_COLORS = arrayOf(Color(0xFFFF4D8D), Color(0xFFFFC34D), Color(0xFF4DFFB0), Color(0xFF4DD8FF), Color(0xFFB28DFF))
 private val ANSWER_BRUSH = Brush.linearGradient(SPARK_COLORS.toList())
 private val DIR_X = FloatArray(SPARKS) { cos(it * 6.2831855f / SPARKS) }
@@ -78,33 +77,4 @@ fun RelaxAnswer(answer: String, revealed: Boolean) {
                 }
             }
     )
-}
-
-/** Ввод кода для закрытого раздела. */
-@Composable
-fun RelaxCodeDialog(accent: Color, onDismiss: () -> Unit, onSuccess: () -> Unit) {
-    var code by remember { mutableStateOf("") }
-    var wrong by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(20.dp)
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            Modifier.background(Color(0xFF0B1120), shape).border(1.dp, accent, shape).padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(if (wrong) "Неверный код" else "Введите код", color = if (wrong) Color(0xFFFF6B6B) else Color.White, fontSize = 16.sp)
-            BasicTextField(
-                value = code,
-                onValueChange = { code = it; wrong = false },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { if (code == CODE) onSuccess() else { wrong = true; code = "" } }),
-                textStyle = TextStyle(color = Color.White, fontSize = 22.sp, textAlign = TextAlign.Center),
-                cursorBrush = SolidColor(accent),
-                modifier = Modifier.background(Color.White.copy(alpha = 0.08f), shape).padding(12.dp)
-            )
-            Text("Нажмите «Готово» на клавиатуре", color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
-        }
-    }
 }
