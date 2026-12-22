@@ -1,5 +1,12 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenu
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
@@ -256,7 +263,7 @@ private fun DrawScope.stroke(ink: Ink, n: Int, t: Float, path: Path) {
 @Composable
 fun RelaxMandalaScreen(onBack: () -> Unit) {
     var mode by remember { mutableIntStateOf(0) }
-    RelaxFrame(title = "Рисуем", onBack = onBack, accent = INKS[1]) {
+    RelaxFrame(title = "", onBack = onBack, accent = INKS[1]) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 80.dp)) {
             Chips { MODES.forEachIndexed { i, n -> RelaxChip(n, i == mode, INKS[0]) { mode = i } } }
             key(mode) {
@@ -267,13 +274,36 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun Drop(title: String, options: List<String>, selected: Int, color: Color, checked: List<Boolean>? = null, onPick: (Int) -> Unit) {
+private fun Drop(
+    title: String, options: List<String>, selected: Int, color: Color,
+    checked: List<Boolean>? = null, swatches: List<Color>? = null, onPick: (Int) -> Unit
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         RelaxChip(if (checked == null) "$title: ${options[selected]} ▾" else "$title ▾", open, color) { open = true }
-        if (open) RelaxPickerDialog(title, options, color, { checked?.get(it) ?: (it == selected) }, null, { open = false }) {
-            onPick(it)
-            if (checked == null) open = false
+        // компактное меню в две колонки рядом с кнопкой
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.background(Color(0xFF0B1120))) {
+            options.indices.chunked(2).forEach { pair ->
+                Row(Modifier.padding(horizontal = 4.dp)) {
+                    pair.forEach { i ->
+                        val on = checked?.get(i) ?: (i == selected)
+                        Row(
+                            Modifier.width(116.dp).padding(2.dp).clip(RoundedCornerShape(8.dp))
+                                .background(if (on) color.copy(alpha = 0.22f) else Color.Transparent)
+                                .clickable {
+                                    onPick(i)
+                                    if (checked == null) open = false
+                                }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (swatches != null) Box(Modifier.size(12.dp).clip(CircleShape).background(swatches[i]))
+                            Text(options[i], color = if (on) color else Color.White, fontSize = 13.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -326,7 +356,7 @@ private fun ColumnScope.Board() {
             lines.forEachIndexed { n, ink -> stroke(ink, n, t, path) }
         }
         SidePanel {
-            Drop("цвет", INK_NAMES, INKS.indexOf(color), color) { color = INKS[it] }
+            Drop("цвет", INK_NAMES, INKS.indexOf(color), color, swatches = INKS.toList()) { color = INKS[it] }
             Drop("толщина", WIDTH_NAMES, width, INKS[3]) { width = it }
             Drop("эффект", MOTIONS, effect, INKS[2]) { effect = it }
             RelaxChip("отменить", false, INKS[0]) { lines.removeLastOrNull(); version++ }
@@ -396,6 +426,11 @@ private fun ColumnScope.PhotoNeon() {
         Text("мягко", style = BodyStyle.copy(color = Color.White))
         Slider(value = power, onValueChange = { power = it }, valueRange = 0.3f..1.8f, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
         Text("сильно", style = BodyStyle.copy(color = INKS[1]))
+    }
+    if (result != null && (style != 0 || alive != 0)) {
+        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+            RelaxChip("отменить все эффекты", false, INKS[1]) { style = 0; alive = 0; power = 1f }
+        }
     }
 }
 
