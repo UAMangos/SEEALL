@@ -1,17 +1,15 @@
 package com.invisible.app.ui.screens
 
-import android.app.WallpaperManager
-import android.widget.Toast
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntSize
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -20,294 +18,51 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.invisible.app.ui.theme.CaptionStyle
-import com.invisible.app.ui.theme.NeonMagenta
-import com.invisible.app.ui.theme.neonColor
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.hypot
+import com.invisible.app.ui.theme.BodyStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.random.Random
 
-private const val LIFE_S = 22f
+private class Ink(val color: Color) { val pts = ArrayList<Offset>() }
 
-private class MStroke(val hue: Float, val brush: Int, born: Float) {
-    val path = Path()
-    var n = 0
-    var lx = 0f
-    var ly = 0f
-    var last = born
+private val MODES = listOf("Зеркало", "Шарж", "Живой", "Каракуля", "Фото")
+private val INKS = listOf(Color(0xFF00F3FF), Color(0xFFFF4FD8), Color(0xFF7CFF6B), Color(0xFFFFD54A), Color.White)
+private val TASKS = listOf("начальника", "тёщу в хорошем настроении", "кота, который всё понял", "свою зарплату",
+    "понедельник", "инопланетянина на даче", "рыбу с амбициями", "соседа с перфоратором", "мечту об отпуске", "бывшую ипотеку")
 
-    fun add(x: Float, y: Float, now: Float): Boolean {
-        if (n > 0 && hypot(x - lx, y - ly) < 5f) return false
-        if (n >= 700) return false
-        if (n == 0) path.moveTo(x, y) else path.quadraticTo(lx, ly, (lx + x) / 2f, (ly + y) / 2f)
-        lx = x
-        ly = y
-        n++
-        last = now
-        return true
-    }
-}
-
-private class Spark(val x: Float, val y: Float, val vx: Float, val vy: Float, val born: Float, val hue: Float)
-
-private val PALETTES = listOf(
-    "радуга" to (0f to 1f),
-    "огонь" to (0.0f to 0.14f),
-    "океан" to (0.48f to 0.18f),
-    "сирень" to (0.70f to 0.22f)
-)
-
-private fun colorOf(palette: Int, v: Float): Color {
-    val (from, span) = PALETTES[palette].second
-    val p = ((v % 1f) + 1f) % 1f
-    val wave = if (span >= 1f) p else 1f - kotlin.math.abs(p * 2f - 1f)
-    return neonColor(from + wave * span)
-}
-
-/** Повторяет рисунок по лучам вокруг центра, при mirror добавляет отражение. */
-private inline fun DrawScope.rays(sym: Int, mirror: Boolean, spin: Float, block: DrawScope.() -> Unit) {
-    for (k in 0 until sym) {
-        rotate(spin + k * 360f / sym, Offset.Zero) {
-            block()
-            if (mirror) scale(1f, -1f, Offset.Zero) { block() }
-        }
-    }
-}
-
-/** Калейдоскоп: цветные стёклышки плавают в одном секторе и отражаются по кругу. */
-private fun DrawScope.kaleidoscope(t: Float, sym: Int, palette: Int, seed: Float, shard: Path) {
-    val reach = size.width * 0.52f
-    rays(sym, true, t * 7f) {
-        for (i in 0 until 14) {
-            val f = i * 0.61803f + seed
-            val d = reach * (0.08f + 0.92f * (0.5f + 0.5f * sin(t * (0.13f + (i % 5) * 0.035f) + f * 9f)))
-            val a = (0.5f + 0.5f * sin(t * 0.21f + f * 5f)) * PI.toFloat() / sym
-            val c = Offset(cos(a) * d, sin(a) * d)
-            val r = (7f + (i % 4) * 6f).dp.toPx()
-            val col = colorOf(palette, f + t * 0.03f)
-            when (i % 3) {
-                0 -> drawCircle(col.copy(alpha = 0.32f), r, c, blendMode = BlendMode.Plus)
-                1 -> rotate(t * 40f + i * 33f, c) {
-                    shard.reset()
-                    shard.moveTo(c.x, c.y - r * 1.5f)
-                    shard.lineTo(c.x + r, c.y + r)
-                    shard.lineTo(c.x - r, c.y + r * 0.6f)
-                    shard.close()
-                    drawPath(shard, col.copy(alpha = 0.36f), blendMode = BlendMode.Plus)
-                    drawPath(shard, col.copy(alpha = 0.9f), style = Stroke(1.2.dp.toPx()))
-                }
-                else -> drawCircle(col.copy(alpha = 0.85f), r, c, style = Stroke(1.6.dp.toPx()))
-            }
-        }
-    }
+private fun DrawScope.neon(path: Path, color: Color) {
+    fun line(w: Float, a: Float) = drawPath(path, color.copy(alpha = a), style = Stroke(w.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    line(14f, 0.12f); line(7f, 0.3f); line(2.5f, 1f)
 }
 
 @Composable
 fun RelaxMandalaScreen(onBack: () -> Unit) {
-    val time = rememberRelaxTime()
-    val strokes = remember { ArrayList<MStroke>() }
-    val sparks = remember { ArrayList<Spark>() }
-    var kaleido by remember { mutableStateOf(false) }
-    var bloom by remember { mutableStateOf(true) }
-    var flower by remember { mutableStateOf(newBloom()) }
-    var bornAt by remember { mutableFloatStateOf(0f) }
-    var viewPx by remember { mutableStateOf(IntSize.Zero) }
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    fun next() {
-        flower = newBloom()
-        bornAt = time.value
-    }
-    fun save(wallpaper: Boolean) {
-        if (viewPx.width == 0) return
-        val picture = renderBloom(flower, viewPx, density)
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                if (wallpaper) runCatching { WallpaperManager.getInstance(context).setBitmap(picture) }.isSuccess
-                else saveToGallery(context, picture)
-            }
-            Toast.makeText(context, if (ok) "готово" else "не получилось", Toast.LENGTH_SHORT).show()
-        }
-    }
-    var sym by remember { mutableIntStateOf(8) }
-    var palette by remember { mutableIntStateOf(0) }
-    var brush by remember { mutableIntStateOf(0) }
-    var mirror by remember { mutableStateOf(true) }
-    var dissolve by remember { mutableStateOf(true) }
-    var spinning by remember { mutableStateOf(true) }
-    var auto by remember { mutableStateOf(false) }
-    var seed by remember { mutableFloatStateOf(0f) }
-    val spin = remember { floatArrayOf(0f) }
-    val shard = remember { Path() }
-    val beads = remember { PathEffect.dashPathEffect(floatArrayOf(1f, 22f)) }
-    val accent = NeonMagenta
-
-    LaunchedEffect(Unit) {
-        var prev = 0L
-        while (true) {
-            val frame = withFrameNanos { it }
-            if (prev != 0L && spinning) spin[0] = (spin[0] + (frame - prev) / 1e9f * 5f) % 360f
-            prev = frame
-            val now = time.value
-            sparks.removeAll { now - it.born > 1.2f }
-            if (dissolve) strokes.removeAll { now - it.last > LIFE_S }
-        }
-    }
-
-    // «Само»: мандала рисуется без пальца плавными фигурами
-    LaunchedEffect(auto, kaleido, bloom) {
-        while (auto && !kaleido && !bloom) {
-            val st = MStroke(Random.nextFloat(), brush, time.value)
-            strokes.add(st)
-            val a = 60f + Random.nextFloat() * 260f
-            val b = 40f + Random.nextFloat() * 130f
-            val k = 2 + Random.nextInt(5)
-            for (i in 0..90) {
-                val u = i / 90f * PI.toFloat()
-                val r = a + b * sin(u * k)
-                st.add(r * cos(u * 0.8f), r * sin(u * 0.8f), time.value)
-                withFrameNanos { }
-            }
-            if (strokes.size > 14) strokes.removeAt(0)
-            kotlinx.coroutines.delay(500)
-        }
-    }
-
-    RelaxFrame(title = "Мандала", onBack = onBack, accent = accent) {
-        Canvas(
-            Modifier
-                .fillMaxSize()
-                .onSizeChanged { viewPx = it }
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        if (bloom) {
-                            down.consume()
-                            next()
-                            return@awaitEachGesture
-                        }
-                        if (kaleido) seed += 0.37f
-                        val st = if (kaleido) null else MStroke(Random.nextFloat(), brush, time.value).also { strokes.add(it) }
-                        fun put(p: Offset) {
-                            // точку переводим в координаты вращающегося рисунка
-                            val x = p.x - size.width / 2f
-                            val y = p.y - size.height / 2f
-                            val a = -spin[0] * PI.toFloat() / 180f
-                            val rx = x * cos(a) - y * sin(a)
-                            val ry = x * sin(a) + y * cos(a)
-                            if (st?.add(rx, ry, time.value) == true && sparks.size < 90) {
-                                val d = Random.nextFloat() * 6.283f
-                                val v = 30f + Random.nextFloat() * 130f
-                                sparks.add(Spark(rx, ry, cos(d) * v, sin(d) * v, time.value, st.hue + time.value * 0.05f))
-                            }
-                        }
-                        put(down.position)
-                        while (true) {
-                            val ch = awaitPointerEvent().changes.firstOrNull() ?: break
-                            if (!ch.pressed) break
-                            if (kaleido) seed += (ch.position.x - ch.previousPosition.x) / 900f
-                            put(ch.position)
-                            ch.consume()
-                        }
-                    }
-                }
-        ) {
-            val now = time.value
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val breath = 0.5f + 0.5f * sin(now * 0.8f)
-            drawCircle(
-                Brush.radialGradient(listOf(colorOf(palette, now * 0.04f).copy(alpha = 0.12f + 0.12f * breath), Color.Transparent), center, size.width * 0.7f),
-                size.width * 0.7f, center
-            )
-            translate(center.x, center.y) {
-                if (bloom) {
-                    drawBloom(flower, now, now - bornAt)
-                } else if (kaleido) {
-                    kaleidoscope(now, sym, palette, seed, shard)
-                } else {
-                    // дышащие кольца-ориентиры
-                    for (i in 1..4) {
-                        drawCircle(Color.White.copy(alpha = 0.06f), size.width * 0.12f * i + 6.dp.toPx() * breath, Offset.Zero, style = Stroke(1f))
-                    }
-                    for (st in strokes) {
-                        val alpha = if (dissolve) (1f - (now - st.last) / LIFE_S).coerceIn(0f, 1f) else 1f
-                        if (alpha <= 0.01f) continue
-                        val col = colorOf(palette, st.hue + now * 0.03f)
-                        rays(sym, mirror, spin[0]) {
-                            if (st.brush == 2) {
-                                drawPath(st.path, col.copy(alpha = alpha), style = Stroke(9f, cap = StrokeCap.Round, pathEffect = beads))
-                            } else {
-                                val wide = if (st.brush == 1) 30f else 13f
-                                drawPath(st.path, col.copy(alpha = 0.14f * alpha), style = Stroke(wide, cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = BlendMode.Plus)
-                                drawPath(st.path, col.copy(alpha = 0.95f * alpha), style = Stroke(if (st.brush == 1) 1.2f else 3f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                            }
-                        }
-                    }
-                    rays(sym, false, spin[0]) {
-                        for (s in sparks) {
-                            val age = now - s.born
-                            val fade = (1f - age / 1.2f).coerceIn(0f, 1f)
-                            drawCircle(colorOf(palette, s.hue).copy(alpha = fade), 2.dp.toPx() * fade + 1f, Offset(s.x + s.vx * age, s.y + s.vy * age), blendMode = BlendMode.Plus)
-                        }
-                    }
-                }
-            }
-        }
-
-        Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                if (bloom) "коснись, и расцветёт новый узор" else if (kaleido) "коснись или веди пальцем: стёклышки пересыпаются" else "рисуй пальцем: линия повторяется лучами",
-                style = CaptionStyle.copy(color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp)
-            )
-            ChipRow {
-                RelaxChip("Цветение", bloom, accent) { bloom = true; kaleido = false; next() }
-                RelaxChip("Рисовать", !bloom && !kaleido, accent) { bloom = false; kaleido = false }
-                RelaxChip("Калейдоскоп", kaleido, accent) { bloom = false; kaleido = true }
-            }
-            if (bloom) {
-                ChipRow {
-                    RelaxChip("новый", false, accent) { next() }
-                    RelaxChip("на обои", false, accent) { save(true) }
-                    RelaxChip("в галерею", false, accent) { save(false) }
-                }
-            } else {
-                ChipRow {
-                    listOf(6, 8, 12, 16).forEach { n -> RelaxChip("$n", n == sym, accent) { sym = n } }
-                }
-                ChipRow { PALETTES.forEachIndexed { i, p -> RelaxChip(p.first, i == palette, accent) { palette = i } } }
-            }
-            if (!kaleido && !bloom) {
-                ChipRow {
-                    listOf("неон", "свет", "бусы").forEachIndexed { i, n -> RelaxChip(n, i == brush, accent) { brush = i } }
-                    RelaxChip("само", auto, accent) { auto = !auto }
-                    RelaxChip("вращение", spinning, accent) { spinning = !spinning }
-                }
-                ChipRow {
-                    RelaxChip("зеркало", mirror, accent) { mirror = !mirror }
-                    RelaxChip("растворять", dissolve, accent) { dissolve = !dissolve }
-                    RelaxChip("очистить", false, accent) { strokes.clear(); sparks.clear() }
+    var mode by remember { mutableIntStateOf(0) }
+    RelaxFrame(title = "Рисуем", onBack = onBack, accent = INKS[1]) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 80.dp)) {
+            Chips { MODES.forEachIndexed { i, n -> RelaxChip(n, i == mode, INKS[0]) { mode = i } } }
+            key(mode) {
+                when (mode) {
+                    1 -> Caricature()
+                    4 -> PhotoNeon()
+                    else -> Board(mode)
                 }
             }
         }
@@ -315,10 +70,198 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun ChipRow(content: @Composable RowScope.() -> Unit) {
-    Row(
-        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        content = content
-    )
+private fun Chips(content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), content = content)
+}
+
+/** mode 0 = зеркало, 2 = живой рисунок, 3 = дорисуй каракулю. */
+@Composable
+private fun ColumnScope.Board(mode: Int) {
+    val time = rememberRelaxTime()
+    val lines = remember { ArrayList<Ink>() }
+    var version by remember { mutableIntStateOf(0) }
+    var color by remember { mutableStateOf(INKS[0]) }
+    var alive by remember { mutableStateOf(mode == 2) }
+    var round by remember { mutableIntStateOf(0) }
+    var left by remember { mutableIntStateOf(60) }
+    val task = remember(round) { TASKS.random() }
+    val doodle = remember(round) { List(5) { Offset(0.25f + Random.nextFloat() * 0.5f, 0.25f + Random.nextFloat() * 0.5f) } }
+    val path = remember { Path() }
+    if (mode == 3) {
+        LaunchedEffect(round) { left = 60; while (left > 0) { delay(1000); left-- } }
+        Text(if (left > 0) "Сделай из этого: $task · $left с" else "Время! Это точно $task?",
+            style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
+    }
+    Canvas(Modifier.weight(1f).fillMaxWidth().pointerInput(round) {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            if (mode == 3 && left == 0) return@awaitEachGesture
+            val ink = Ink(color).also { it.pts.add(down.position); lines.add(it) }
+            version++
+            drag(down.id) { ink.pts.add(it.position); it.consume(); version++ }
+        }
+    }) {
+        version
+        val t = if (alive) time.value else 0f
+        if (mode == 0) drawLine(Color.White.copy(alpha = 0.25f), Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 1.dp.toPx())
+        if (mode == 3) {
+            path.reset()
+            doodle.forEachIndexed { i, p ->
+                val x = p.x * size.width
+                val y = p.y * size.height
+                if (i == 0) path.moveTo(x, y) else path.quadraticTo(size.width - y * 0.4f, x, x, y)
+            }
+            neon(path, Color.White)
+        }
+        lines.forEachIndexed { n, ink ->
+            for (side in 0..(if (mode == 0) 1 else 0)) {
+                path.reset()
+                ink.pts.forEachIndexed { i, p ->
+                    var x = if (side == 1) size.width - p.x else p.x
+                    var y = p.y
+                    if (alive) {
+                        x += sin(t * 2f + y * 0.015f + n) * 7.dp.toPx()
+                        y += sin(t * 3f + p.x * 0.012f + n) * 5.dp.toPx()
+                    }
+                    if (i == 0) { path.moveTo(x, y); path.lineTo(x + 0.1f, y) } else path.lineTo(x, y)
+                }
+                neon(path, ink.color)
+            }
+        }
+    }
+    Chips {
+        INKS.forEach { c -> RelaxChip("●●", c == color, c) { color = c } }
+        RelaxChip("оживить", alive, INKS[2]) { alive = !alive }
+        RelaxChip("отменить", false, INKS[0]) { lines.removeLastOrNull(); version++ }
+        RelaxChip("очистить", false, INKS[1]) { lines.clear(); version++ }
+        if (mode == 3) RelaxChip("ещё", false, INKS[3]) { lines.clear(); round++ }
+    }
+}
+
+// части: 0 голова, 1 причёска, 2 глаза, 3 нос, 4 рот, 5 уши
+private val SPOTS = listOf(Offset(0f, 0.8f), Offset(0f, -1f), Offset(-0.4f, -0.25f), Offset(0f, 0.1f), Offset(0f, 0.55f), Offset(1f, 0f))
+
+@Composable
+private fun ColumnScope.Caricature() {
+    val scale = remember { mutableStateListOf(1f, 1f, 1f, 1f, 1f, 1f) }
+    val kind = remember { mutableStateListOf(0, 0, 0, 0, 0, 0) }
+    val path = remember { Path() }
+    Text("Тяни часть лица вправо или вверх — растёт. Коснись — сменится.",
+        style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
+    Canvas(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            val r = size.width * 0.28f
+            val c = Offset(size.width / 2f, size.height / 2f)
+            val part = SPOTS.indices.minBy { (c + SPOTS[it] * r - down.position).getDistance() }
+            var moved = 0f
+            drag(down.id) {
+                val d = it.positionChange()
+                moved += abs(d.x) + abs(d.y)
+                scale[part] = (scale[part] + (d.x - d.y) / r).coerceIn(0.4f, 3f)
+                it.consume()
+            }
+            if (moved < 12f) kind[part] = (kind[part] + 1) % 3
+        }
+    }) {
+        val r = size.width * 0.28f
+        val c = center
+        fun oval(x: Float, y: Float, w: Float, h: Float, color: Color) {
+            path.reset()
+            path.addOval(androidx.compose.ui.geometry.Rect(Offset(c.x + x * r - w * r, c.y + y * r - h * r), Size(2 * w * r, 2 * h * r)))
+            neon(path, color)
+        }
+        val head = scale[0]
+        oval(0f, 0f, listOf(1f, 0.8f, 1.15f)[kind[0]] * head.coerceAtMost(1.4f), 1.15f, INKS[4])
+        for (s in listOf(-1f, 1f)) {
+            val e = scale[5]
+            oval(s * 1.15f, 0f, 0.18f * e, listOf(0.25f, 0.4f, 0.14f)[kind[5]] * e, INKS[4])
+            val eye = scale[2]
+            oval(s * 0.4f, -0.25f, 0.18f * eye, listOf(0.12f, 0.2f, 0.04f)[kind[2]] * eye, INKS[0])
+            oval(s * 0.4f, -0.25f, 0.04f * eye, 0.04f * eye, INKS[0])
+        }
+        val n = scale[3]
+        oval(0f, 0.1f * n, listOf(0.14f, 0.24f, 0.08f)[kind[3]] * n, listOf(0.25f, 0.18f, 0.34f)[kind[3]] * n, INKS[3])
+        val m = scale[4]
+        path.reset()
+        path.moveTo(c.x - 0.4f * r * m, c.y + 0.6f * r)
+        path.quadraticTo(c.x, c.y + r * (0.6f + listOf(0.35f, -0.25f, 0f)[kind[4]] * m), c.x + 0.4f * r * m, c.y + 0.6f * r)
+        neon(path, INKS[1])
+        val h = scale[1]
+        path.reset()
+        val teeth = listOf(7, 13, 3)[kind[1]]
+        path.moveTo(c.x - r, c.y - 0.6f * r)
+        for (i in 0 until teeth) {
+            path.lineTo(c.x - r + 2 * r * (i + 0.5f) / teeth, c.y - r * (1.1f + 0.4f * h))
+            path.lineTo(c.x - r + 2 * r * (i + 1f) / teeth, c.y - r * if (i == teeth - 1) 0.6f else 1f)
+        }
+        neon(path, INKS[2])
+    }
+    Chips {
+        RelaxChip("Случайная физиономия", false, INKS[1]) {
+            for (i in 0..5) { scale[i] = 0.5f + Random.nextFloat() * 1.6f; kind[i] = Random.nextInt(3) }
+        }
+        RelaxChip("сброс", false, INKS[0]) { for (i in 0..5) { scale[i] = 1f; kind[i] = 0 } }
+    }
+}
+
+@Composable
+private fun ColumnScope.PhotoNeon() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var source by remember { mutableStateOf<Bitmap?>(null) }
+    var result by remember { mutableStateOf<ImageBitmap?>(null) }
+    var water by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            source = withContext(Dispatchers.IO) {
+                runCatching {
+                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
+                        d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val k = minOf(1f, 720f / maxOf(info.size.width, info.size.height))
+                        d.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1))
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+    LaunchedEffect(source, water) {
+        val src = source ?: return@LaunchedEffect
+        result = withContext(Dispatchers.Default) { if (water) watercolor(src) else edges(src) }.asImageBitmap()
+    }
+    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        result?.let { Image(it, null, Modifier.fillMaxSize()) }
+            ?: Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
+    }
+    Chips {
+        RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+        RelaxChip("неон", !water, INKS[0]) { water = false }
+        RelaxChip("акварель", water, INKS[2]) { water = true }
+    }
+}
+
+private fun edges(src: Bitmap): Bitmap {
+    val w = src.width
+    val h = src.height
+    val p = IntArray(w * h).also { src.getPixels(it, 0, w, 0, 0, w, h) }
+    val g = IntArray(w * h) { val c = p[it]; ((c shr 16 and 255) * 3 + (c shr 8 and 255) * 6 + (c and 255)) / 10 }
+    val out = IntArray(w * h) { 0xFF05070D.toInt() }
+    for (y in 1 until h - 1) for (x in 1 until w - 1) {
+        val i = y * w + x
+        val k = ((abs(g[i + 1] - g[i - 1]) + abs(g[i + w] - g[i - w]) - 14) * 4).coerceIn(0, 255)
+        val mix = x * 255 / w
+        out[i] = android.graphics.Color.rgb(maxOf(5, k * mix / 255), maxOf(7, k * (255 - mix) / 255), maxOf(13, k))
+    }
+    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+}
+
+private fun watercolor(src: Bitmap): Bitmap {
+    val small = Bitmap.createScaledBitmap(src, (src.width / 5).coerceAtLeast(1), (src.height / 5).coerceAtLeast(1), true)
+    val w = small.width
+    val h = small.height
+    val p = IntArray(w * h).also { small.getPixels(it, 0, w, 0, 0, w, h) }
+    fun step(v: Int) = (v / 48 * 48 + 40).coerceAtMost(255)
+    for (i in p.indices) p[i] = android.graphics.Color.rgb(step(p[i] shr 16 and 255), step(p[i] shr 8 and 255), step(p[i] and 255))
+    return Bitmap.createScaledBitmap(Bitmap.createBitmap(p, w, h, Bitmap.Config.ARGB_8888), src.width, src.height, true)
 }
