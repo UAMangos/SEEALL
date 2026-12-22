@@ -210,6 +210,12 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                         NeonTile("Планета", "атлас · города мира", ATLAS_KIND, phaseState, 0.50f, side, { drumAmount(4, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("atlas") }
                         NeonTile("Relax", "отдых · факты · загадки", RELAX_KIND, phaseState, 0.10f, side, { drumAmount(4, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("relax") }
                     }
+                    Row(
+                        modifier = Modifier.drumBend(5, scrollState, rowStepPx, rowHeightPx, viewportPx),
+                        horizontalArrangement = Arrangement.spacedBy(gap)
+                    ) {
+                        NeonTile("Игры", "найди вещи на время", GAMES_KIND, phaseState, 0.60f, side, { drumAmount(5, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("games") }
+                    }
                 }
             }
 
@@ -422,6 +428,9 @@ private const val ATLAS_KIND = 8
 /** Индекс значка плитки Relax (лотос) в drawTileIcon. */
 private const val RELAX_KIND = 9
 
+/** Индекс значка плитки «Игры» (джойстик) в drawTileIcon. */
+private const val GAMES_KIND = 10
+
 @Composable
 private fun NeonTile(
     title: String,
@@ -495,6 +504,7 @@ private fun NeonTile(
                             IRADIO_KIND -> 5
                             ATLAS_KIND -> 2
                             RELAX_KIND -> 5
+                            GAMES_KIND -> 1
                             else -> kind
                         }
                     )
@@ -985,6 +995,11 @@ private fun DrawScope.drawTileIcon(kind: Int, color: Color, c: Offset, s: Float,
                 sw * 0.8f,
                 cap = cap
             )
+        }
+        GAMES_KIND -> { // Игры: джойстик
+            drawCircle(color, s * 0.2f, Offset(c.x, c.y - s * 0.4f), style = Stroke(sw))
+            drawLine(color, Offset(c.x, c.y - s * 0.2f), Offset(c.x, c.y + s * 0.3f), sw, cap = cap)
+            drawLine(color, Offset(c.x - s * 0.6f, c.y + s * 0.45f), Offset(c.x + s * 0.6f, c.y + s * 0.45f), sw * 1.6f, cap = cap)
         }
         else -> { // вышка
             val top = Offset(c.x, c.y - s * 0.55f)

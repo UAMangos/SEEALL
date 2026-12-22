@@ -21,6 +21,7 @@ import com.invisible.app.ui.screens.IRadioScreen
 import com.invisible.app.ui.screens.MailScreen
 import com.invisible.app.ui.screens.PlanetAtlasScreen
 import com.invisible.app.ui.screens.RelaxHeartScreen
+import com.invisible.app.ui.screens.GamesScreen
 import com.invisible.app.ui.screens.RelaxMandalaScreen
 import com.invisible.app.ui.screens.RelaxScreen
 import com.invisible.app.ui.screens.RelaxWisdomScreen
@@ -71,6 +72,7 @@ fun AppNavGraph() {
         composable("relax") { RelaxScreen(onBack = { navController.popBackStack() }, onOpen = { navController.navigate(it) }) }
         composable("relax_wisdom") { RelaxWisdomScreen(onBack = { navController.popBackStack() }) }
         composable("relax_heart") { RelaxHeartScreen(onBack = { navController.popBackStack() }) }
+        composable("games") { GamesScreen(onBack = { navController.popBackStack() }) }
         composable("relax_mandala") { RelaxMandalaScreen(onBack = { navController.popBackStack() }) }
         composable("iradio") { IRadioScreen(onBackPress = { navController.popBackStack() }, lifecycleOwner = LocalLifecycleOwner.current) }
         composable("settings") { SettingsScreen(onBack = { navController.popBackStack() }) }
