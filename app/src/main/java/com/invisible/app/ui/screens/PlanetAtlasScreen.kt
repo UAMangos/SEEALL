@@ -59,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -390,7 +391,11 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
     // подписи стран и городов: вкл/выкл, выбор запоминается
     val planetCtx = androidx.compose.ui.platform.LocalContext.current
     val labelPrefs = remember { planetCtx.getSharedPreferences("planet_ui", android.content.Context.MODE_PRIVATE) }
-    var allCountries by remember { mutableStateOf(labelPrefs.getBoolean("labels_on", true)) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var orthoPref by remember { mutableStateOf(labelPrefs.getBoolean("ortho_on", false)) }
+    var distPref by remember { mutableStateOf(labelPrefs.getBoolean("dist_on", true)) }
+    var cardEnabled by remember { mutableStateOf(labelPrefs.getBoolean("card_on", true)) }
+    var viewSec by remember { mutableIntStateOf(labelPrefs.getInt("view_sec", 10)) }
     var zoomHandsMs by remember { mutableLongStateOf(0L) }
     var colHidden by remember { mutableStateOf(false) }
     var globeMoving by remember { mutableStateOf(false) }
@@ -683,6 +688,24 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
 
     BackHandler(enabled = fullscreen) { goBack() }
 
+    // Тумблер «ортодромия»: применяется к текущей и каждой новой выбранной точке.
+    LaunchedEffect(fullscreen, targetLat, targetLon, orthoPref) {
+        if (fullscreen && targetLat != null && targetLon != null && orthoPref != orthodromeEnabled) toggleOrthodrome()
+    }
+    if (settingsOpen) {
+        PlanetSettingsDialog(
+            orthodrome = orthoPref,
+            distance = distPref,
+            card = cardEnabled,
+            viewSec = viewSec,
+            onOrthodrome = { orthoPref = it; labelPrefs.edit().putBoolean("ortho_on", it).apply() },
+            onDistance = { distPref = it; labelPrefs.edit().putBoolean("dist_on", it).apply() },
+            onCard = { cardEnabled = it; cardHidden = false; labelPrefs.edit().putBoolean("card_on", it).apply() },
+            onViewSec = { viewSec = it; labelPrefs.edit().putInt("view_sec", it).apply() },
+            onClose = { settingsOpen = false; lastActMs = System.currentTimeMillis() }
+        )
+    }
+
     // Серая подсказка в строке: дописывает слово («Бров» → «ары · Украина») и показывает тип или страну.
     val inlineGhost: Pair<String, String?>? = remember(query, suggestions, partialCoord, countryPick) {
         if (partialCoord) {
@@ -733,18 +756,18 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
         cardHidden = false
         lastActMs = System.currentTimeMillis()
     }
-    LaunchedEffect(fullscreen, hasTarget, cardHidden) {
+    LaunchedEffect(fullscreen, hasTarget, cardHidden, viewSec) {
         while (fullscreen && hasTarget && !cardHidden) {
             delay(500)
-            if (System.currentTimeMillis() - lastActMs >= 10_000L && !searchFocused) cardHidden = true
+            if (System.currentTimeMillis() - lastActMs >= viewSec * 1000L && viewSec > 0 && !searchFocused) cardHidden = true
         }
     }
-    // 10 с без касаний: Земля возвращается в исходное положение (кроме ортодромии и открытого поиска)
-    LaunchedEffect(fullscreen) {
-        while (fullscreen) {
+    // время из настроек без касаний: Земля возвращается в исходное положение (кроме ортодромии и открытого поиска)
+    LaunchedEffect(fullscreen, viewSec) {
+        while (fullscreen && viewSec > 0) {
             delay(400)
             if (earthMoved && !orthodromeEnabled && !searchExpanded && !searchFocused &&
-                System.currentTimeMillis() - lastActMs >= 10_000L
+                System.currentTimeMillis() - lastActMs >= viewSec * 1000L
             ) {
                 earthMoved = false
                 earth.recenter()
@@ -860,7 +883,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
             }
     ) {
         val rootH = constraints.maxHeight.toFloat()
-        val fsHasCard = hasTarget && fsCardTopPx > 0f
+        val fsHasCard = cardEnabled && hasTarget && fsCardTopPx > 0f
         // Плавная геометрия развёрнутого глобуса: при появлении/исчезновении карточки и подсказок
         // верхняя и нижняя границы едут анимированно; значения читаются прямо в draw-фазе Canvas.
         val fsTopAnim = animateFloatAsState(
@@ -975,7 +998,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     val sl = selected?.let { p ->
                         PlanetSelLabel(if (p.isCountry || p.countryName.isNullOrBlank()) p.ru else "${p.ru} (${p.countryName})", p.lat, p.lon)
                     }
-                    layer.draw(this, earth, cx, cy, u, f, sl, avoidBuf, an, allCountries)
+                    layer.draw(this, earth, cx, cy, u, f, sl, avoidBuf, an, false)
                 }
                 val country = countryPick ?: selected?.takeIf { it.isCountry }
                 if (country != null) borders?.draw(this, earth, cx, cy, u, country.lat, country.lon)
@@ -1199,11 +1222,10 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                         horizontalArrangement = Arrangement.End
                     ) {
                         Neon3DButton(
-                            color = if (allCountries) NeonGreen else Cyan,
+                            color = Cyan,
                             onClick = {
                                 AudioEngine.click()
-                                allCountries = !allCountries
-                                labelPrefs.edit().putBoolean("labels_on", allCountries).apply()
+                                settingsOpen = true
                             },
                             depth = 4.dp,
                             cornerRadius = 12.dp,
@@ -1211,7 +1233,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                             verticalPadding = 7.dp
                         ) {
                             Text(
-                                text = if (allCountries) "подписи: вкл" else "подписи: выкл",
+                                text = "настройки",
                                 style = UiText.copy(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold),
                                 maxLines = 1,
                                 softWrap = false
@@ -1273,7 +1295,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
 
                     Spacer(Modifier.weight(1f))
                     AnimatedVisibility(
-                        visible = hasTarget && !cardHidden && !colHidden,
+                        visible = cardEnabled && hasTarget && !cardHidden && !colHidden,
                         enter = fadeIn(tween(200)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 3 },
                         exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 4 },
                         modifier = Modifier.onGloballyPositioned {
@@ -1285,6 +1307,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                             TargetCard(
                                 info = info,
                                 orthodromeEnabled = orthodromeEnabled,
+                                showDistance = distPref,
                                 onClose = { clearSelection() },
                                 onHide = { AudioEngine.click(); cardHidden = true },
                                 onToggleOrthodrome = { toggleOrthodrome() }
@@ -1293,7 +1316,7 @@ fun PlanetAtlasScreen(onBack: () -> Unit) {
                     }
                     // «Язычок» со скрытой плашки: тап возвращает её на место.
                     AnimatedVisibility(
-                        visible = hasTarget && cardHidden && !colHidden,
+                        visible = cardEnabled && hasTarget && cardHidden && !colHidden,
                         enter = fadeIn(tween(200)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it },
                         exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it },
                         modifier = Modifier
@@ -1702,6 +1725,7 @@ private fun SuggestionsPanel(
 private fun TargetCard(
     info: TargetCardInfo,
     orthodromeEnabled: Boolean,
+    showDistance: Boolean,
     onClose: () -> Unit,
     onHide: () -> Unit,
     onToggleOrthodrome: () -> Unit,
@@ -1775,7 +1799,7 @@ private fun TargetCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // расстояние появляется только после «Провести ортодромию»
-            if (orthodromeEnabled) {
+            if (showDistance) {
                 MetricTile(
                     label = "расстояние",
                     value = info.distStr,
