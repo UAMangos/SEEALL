@@ -3,6 +3,10 @@ package com.invisible.app.ui.screens
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import android.graphics.Bitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.shape.RoundedCornerShape
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Canvas
@@ -135,9 +139,10 @@ private fun ColumnScope.PhotoNeon() {
             Drop("шарф", SCARF_NAMES, scarf, INKS[2]) { scarf = it }
         }
     }
+    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; glasses = 0; hat = 0; scarf = 0 }
     val shot = result
     val original = source
-    if (full && shot != null && original != null) FullPhoto(original, { full = false }, panel) { modifier ->
+    if (full && shot != null && original != null) FullPhoto(original, { full = false }, resetAll, panel) { modifier ->
         PhotoStage(shot, faces, alive, power, busy, wear, modifier)
     }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -164,31 +169,40 @@ private fun ColumnScope.PhotoNeon() {
         RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
         if (result != null) RelaxChip("⛶ весь экран", false, INKS[0]) { full = true }
         val ready = result
-        if (ready != null) RelaxChip("сохранить", false, INKS[2]) {
-            if (!busy) scope.launch {
-                val ok = withContext(Dispatchers.IO) { savePhoto(context, ready, wear) }
-                Toast.makeText(context, if (ok) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
+        if (ready != null) Box {
+            var choose by remember { mutableStateOf(false) }
+            RelaxChip(if (making) "GIF…" else "сохранить ▾", choose || making, INKS[2]) { if (!busy && !making) choose = true }
+            DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
+                DropdownMenuItem(text = { Text("Фото (JPG)") }, onClick = {
+                    choose = false
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { savePhoto(context, ready, wear) }
+                        Toast.makeText(context, if (ok) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
+                    }
+                })
+                DropdownMenuItem(
+                    text = { Text(if (alive > 0) "GIF (анимация)" else "GIF — сначала включите «оживить»") },
+                    enabled = alive > 0,
+                    onClick = {
+                        choose = false
+                        making = true
+                        scope.launch {
+                            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, faces, alive, power, wear) }
+                            making = false
+                            Toast.makeText(context, if (ok) "GIF сохранён в Галерею, альбом SEEALL" else "Не удалось создать GIF", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                )
             }
         }
-        val face = result
-        if (face != null && alive > 0) RelaxChip(if (making) "GIF…" else "GIF", making, INKS[3]) {
-            if (!busy && !making) {
-                making = true
-                scope.launch {
-                    val ok = withContext(Dispatchers.Default) { saveGif(context, face, faces, alive, power, wear) }
-                    making = false
-                    Toast.makeText(context, if (ok) "GIF сохранён в Галерею, альбом SEEALL" else "Не удалось создать GIF", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        RelaxChip("сбросить", false, INKS[1]) { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; glasses = 0; hat = 0; scarf = 0 }
+        RelaxChip("сбросить", false, INKS[1], resetAll)
     }
 }
 
 /** Фото на весь экран: щипок — масштаб, касание — скрыть кнопки, долгое нажатие — оригинал. */
 @Composable
 private fun FullPhoto(
-    original: Bitmap, onClose: () -> Unit, panel: @Composable BoxScope.() -> Unit,
+    original: Bitmap, onClose: () -> Unit, onReset: () -> Unit, panel: @Composable BoxScope.() -> Unit,
     photo: @Composable (Modifier) -> Unit
 ) = Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
     var scale by remember { mutableFloatStateOf(1f) }
@@ -226,6 +240,11 @@ private fun FullPhoto(
         if (controls) Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Box(Modifier.align(Alignment.TopStart).padding(8.dp)) { RelaxChip("← Назад", false, INKS[1], onClose) }
             panel()
+            Text(
+                "выкл. эффекты", color = Color.White,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).clip(RoundedCornerShape(50))
+                    .background(Color(0xFFE91E8C)).clickable(onClick = onReset).padding(horizontal = 16.dp, vertical = 10.dp)
+            )
         }
     }
 }

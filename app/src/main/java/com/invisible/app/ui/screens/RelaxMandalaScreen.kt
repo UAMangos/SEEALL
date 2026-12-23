@@ -191,7 +191,11 @@ internal fun BoxScope.SidePanel(content: @Composable ColumnScope.() -> Unit) {
     var open by remember { mutableStateOf(false) }
     Column(Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        RelaxChip(if (open) "✕" else "⚙", open, INKS[0]) { open = !open }
+        // сплошной цветной кружок виден и на белом фото
+        Box(
+            Modifier.size(46.dp).clip(CircleShape).background(Color(0xFFE91E8C)).clickable { open = !open },
+            contentAlignment = Alignment.Center
+        ) { Text(if (open) "✕" else "⚙", color = Color.White, fontSize = 24.sp) }
         if (open) Column(
             Modifier.background(Color(0xE60A1122), RoundedCornerShape(16.dp)).heightIn(max = 380.dp)
                 .verticalScroll(rememberScrollState()).padding(8.dp),
