@@ -2,6 +2,11 @@ package com.invisible.app.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.HardwareRenderer
+import android.graphics.PixelFormat
+import android.graphics.RenderNode
+import android.hardware.HardwareBuffer
+import android.media.ImageReader
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PointF
@@ -217,6 +222,24 @@ internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength:
         toShader.setLocalMatrix(matrix)
         fromShader.setLocalMatrix(matrix)
         wearShader.setLocalMatrix(matrix)
+        shader.setScene(faces, alive, strength, t, left, top, w, h, k, head, eyes, mouth, lid)
+        shader.setFloatUniform("pr", progress.value)
+        shader.setFloatUniform("kind", (turn % 4).toFloat())
+        shader.setFloatUniform("dark", if (sameSize) 0f else 1f)
+        shader.setFloatUniform("busy", if (busy) 1f else 0f)
+        shader.setInputShader("fromImg", fromShader)
+        shader.setInputShader("toImg", toShader)
+        shader.setInputShader("wearImg", wearShader)
+        drawIntoCanvas { it.nativeCanvas.drawRect(left, top, left + w, top + h, paint) }
+    }
+}
+
+/** Лица и движение для кадра в момент t: общее для экрана и для GIF. */
+private fun RuntimeShader.setScene(
+    faces: List<FaceMap>, alive: Int, strength: Float, t: Float, left: Float, top: Float, w: Float, h: Float, k: Float,
+    head: FloatArray, eyes: FloatArray, mouth: FloatArray, lid: FloatArray
+) {
+    val shader = this
         val count = minOf(4, faces.size)
         for (i in 0 until count) {
             val f = faces[i]
@@ -237,22 +260,65 @@ internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength:
             lid[i * 4 + 3] = f.rightEyeH * k
         }
         val m = WEIGHTS[alive]
-        shader.setInputShader("fromImg", fromShader)
-        shader.setInputShader("toImg", toShader)
-        shader.setInputShader("wearImg", wearShader)
         shader.setFloatUniform("lids", if (alive == ALIVE.lastIndex) minOf(strength, 1.3f) else 0f)
         shader.setFloatUniform("rect", left, top, w, h)
         shader.setFloatUniform("t", t)
-        shader.setFloatUniform("pr", progress.value)
-        shader.setFloatUniform("kind", (turn % 4).toFloat())
-        shader.setFloatUniform("dark", if (sameSize) 0f else 1f)
-        shader.setFloatUniform("busy", if (busy) 1f else 0f)
         shader.setFloatUniform("move", m[0] * strength, m[1] * strength, m[2] * strength, m[3] * minOf(strength, 1.3f))
         shader.setFloatUniform("count", count.toFloat())
         shader.setFloatUniform("head", head)
         shader.setFloatUniform("eyes", eyes)
         shader.setFloatUniform("mouth", mouth)
         shader.setFloatUniform("lid", lid)
-        drawIntoCanvas { it.nativeCanvas.drawRect(left, top, left + w, top + h, paint) }
+}
+
+/** Рисует кадры эффекта вне экрана на GPU и отдаёт их по одному. */
+internal fun renderFrames(
+    photo: Bitmap, faces: List<FaceMap>, alive: Int, strength: Float, wear: Bitmap?,
+    maxSide: Int, count: Int, fps: Float, frame: (Int, Bitmap) -> Unit
+) {
+    val k = minOf(1f, maxSide.toFloat() / maxOf(photo.width, photo.height))
+    val w = (photo.width * k).toInt().coerceAtLeast(1)
+    val h = (photo.height * k).toInt().coerceAtLeast(1)
+    val matrix = Matrix().apply { setScale(w / photo.width.toFloat(), h / photo.height.toFloat()) }
+    fun input(b: Bitmap, mode: Shader.TileMode) = BitmapShader(b, mode, mode).apply {
+        filterMode = BitmapShader.FILTER_MODE_LINEAR
+        setLocalMatrix(matrix)
+    }
+    val shader = RuntimeShader(PHOTO_AGSL)
+    val image = input(photo, Shader.TileMode.CLAMP)
+    shader.setInputShader("fromImg", image)
+    shader.setInputShader("toImg", image)
+    shader.setInputShader("wearImg", input(wear ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888), Shader.TileMode.DECAL))
+    shader.setFloatUniform("pr", 1f)
+    shader.setFloatUniform("kind", 0f)
+    shader.setFloatUniform("dark", 0f)
+    shader.setFloatUniform("busy", 0f)
+    val head = FloatArray(16)
+    val eyes = FloatArray(16)
+    val mouth = FloatArray(16)
+    val lid = FloatArray(16)
+    val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 1,
+        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT)
+    val node = RenderNode("gif").apply { setPosition(0, 0, w, h) }
+    val renderer = HardwareRenderer()
+    try {
+        renderer.setSurface(reader.surface)
+        renderer.setContentRoot(node)
+        val paint = Paint()
+        for (i in 0 until count) {
+            shader.setScene(faces, alive, strength, i / fps, 0f, 0f, w.toFloat(), h.toFloat(), w / photo.width.toFloat(), head, eyes, mouth, lid)
+            paint.shader = shader
+            node.beginRecording().drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+            node.endRecording()
+            renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+            reader.acquireNextImage().use { img ->
+                val buffer = img.hardwareBuffer!!
+                frame(i, Bitmap.wrapHardwareBuffer(buffer, null)!!.copy(Bitmap.Config.ARGB_8888, false))
+                buffer.close()
+            }
+        }
+    } finally {
+        renderer.destroy()
+        reader.close()
     }
 }

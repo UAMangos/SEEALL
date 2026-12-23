@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.net.Uri
+import java.io.OutputStream
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.foundation.Image
@@ -70,6 +71,7 @@ private fun ColumnScope.PhotoNeon() {
     var alive by remember { mutableIntStateOf(5) }
     var power by remember { mutableFloatStateOf(1f) }
     var busy by remember { mutableStateOf(false) }
+    var making by remember { mutableStateOf(false) }
     var faces by remember { mutableStateOf<List<FaceMap>>(emptyList()) }
     var faceNote by remember { mutableStateOf("") }
     var glasses by remember { mutableIntStateOf(0) }
@@ -168,6 +170,17 @@ private fun ColumnScope.PhotoNeon() {
                 Toast.makeText(context, if (ok) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
             }
         }
+        val face = result
+        if (face != null && alive > 0) RelaxChip(if (making) "GIF…" else "GIF", making, INKS[3]) {
+            if (!busy && !making) {
+                making = true
+                scope.launch {
+                    val ok = withContext(Dispatchers.Default) { saveGif(context, face, faces, alive, power, wear) }
+                    making = false
+                    Toast.makeText(context, if (ok) "GIF сохранён в Галерею, альбом SEEALL" else "Не удалось создать GIF", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         RelaxChip("сбросить", false, INKS[1]) { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; glasses = 0; hat = 0; scarf = 0 }
     }
 }
@@ -217,22 +230,39 @@ private fun FullPhoto(
     }
 }
 
+/** 3,6 с при 12,5 к/с; начало плавно смешано с продолжением, чтобы петля не дёргалась. */
+private fun saveGif(context: Context, photo: Bitmap, faces: List<FaceMap>, alive: Int, power: Float, wear: Bitmap?): Boolean =
+    runCatching {
+        val loop = 45
+        val fade = 8
+        val frames = ArrayList<Bitmap>()
+        renderFrames(photo, faces, alive, power, wear, 480, loop + fade, 12.5f) { i, frame ->
+            if (i < loop) frames.add(frame.copy(Bitmap.Config.ARGB_8888, true))
+            else Canvas(frames[i - loop]).drawBitmap(frame, 0f, 0f, Paint().apply { alpha = 255 - 255 * (i - loop) / fade })
+        }
+        saveMedia(context, "gif", "image/gif") { writeGif(it, frames, 8) }
+    }.getOrDefault(false)
+
 /** Пишет фото вместе с примеркой в Pictures/SEEALL; на Android 10+ разрешения не нужны. */
 private fun savePhoto(context: Context, photo: Bitmap, wear: Bitmap?): Boolean {
+    val out = photo.copy(Bitmap.Config.ARGB_8888, true)
+    if (wear != null) Canvas(out).drawBitmap(wear, null, Rect(0, 0, out.width, out.height), Paint(Paint.FILTER_BITMAP_FLAG))
+    return saveMedia(context, "jpg", "image/jpeg") { check(out.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+}
+
+private fun saveMedia(context: Context, ext: String, mime: String, write: (OutputStream) -> Unit): Boolean {
     val resolver = context.contentResolver
     var uri: Uri? = null
     return runCatching {
-        val out = photo.copy(Bitmap.Config.ARGB_8888, true)
-        if (wear != null) Canvas(out).drawBitmap(wear, null, Rect(0, 0, out.width, out.height), Paint(Paint.FILTER_BITMAP_FLAG))
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "SEEALL_${System.currentTimeMillis()}.jpg")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.DISPLAY_NAME, "SEEALL_${System.currentTimeMillis()}.$ext")
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SEEALL")
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val target = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
         uri = target
-        resolver.openOutputStream(target)!!.use { check(out.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+        resolver.openOutputStream(target)!!.buffered().use(write)
         resolver.update(target, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
     }.onFailure { uri?.let { resolver.delete(it, null, null) } }.isSuccess
 }
