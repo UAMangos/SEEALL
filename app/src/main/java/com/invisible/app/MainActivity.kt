@@ -215,6 +215,7 @@ class MainActivity : ComponentActivity() {
                     color = BgVoid
                 ) {
                     com.invisible.app.ui.components.ProvideFrameClock { AppRoot() }
+                    CrashReportDialog()
                 }
             }
         }

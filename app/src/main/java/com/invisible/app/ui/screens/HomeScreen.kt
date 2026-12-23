@@ -439,6 +439,10 @@ private const val RELAX_KIND = 9
 /** Индекс значка плитки «Игры» (джойстик) в drawTileIcon. */
 private const val GAMES_KIND = 10
 
+/** Время последнего принятого нажатия на любую плитку. */
+private var lastTileTap = 0L
+private const val TILE_LOCK_MS = 700L
+
 @Composable
 private fun NeonTile(
     title: String,
@@ -503,7 +507,10 @@ private fun NeonTile(
                 interactionSource = interaction,
                 indication = null
             ) {
-                if (!pressed) {
+                // один замок на все плитки: серия быстрых нажатий даёт один звук и один переход
+                val now = android.os.SystemClock.uptimeMillis()
+                if (!pressed && now - lastTileTap > TILE_LOCK_MS) {
+                    lastTileTap = now
                     pressed = true
                     // у Compass свой аккорд (3), у IRadio — тёплый Fmaj7 (5); AudioEngine.tile сам ограничивает диапазон
                     AudioEngine.tile(
@@ -519,7 +526,7 @@ private fun NeonTile(
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     scope.launch { ripple.animateTo(1f, tween(520)) }
                     scope.launch {
-                        delay(420)
+                        delay(260)
                         onClick()
                         // если экран не сменился (переход ещё шёл или его отменили жестом «Назад»),
                         // плитка должна снова нажиматься

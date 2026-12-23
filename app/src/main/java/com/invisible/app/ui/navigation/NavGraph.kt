@@ -6,7 +6,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -60,6 +68,11 @@ fun AppNavGraph() {
         if (navController.previousBackStackEntry != null) navController.popBackStack()
     }
 
+    // пока идёт переход между экранами, касания не доходят ни до старого, ни до нового экрана
+    val entry by navController.currentBackStackEntryAsState()
+    val state = entry?.lifecycle?.currentStateAsState()?.value
+
+    Box(Modifier.fillMaxSize()) {
     NavHost(
         navController = navController,
         startDestination = "home",
@@ -101,5 +114,13 @@ fun AppNavGraph() {
                 onSent = back
             )
         }
+    }
+    if (state != null && state != Lifecycle.State.RESUMED) {
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        })
+    }
     }
 }
