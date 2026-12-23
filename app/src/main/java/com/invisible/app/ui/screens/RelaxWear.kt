@@ -57,8 +57,7 @@ private fun Canvas.glasses(f: FaceMap, kind: Int) {
     val cy = (f.leftEye.y + f.rightEye.y) / 2f
     val half = (f.rightEye.x - f.leftEye.x) / 2f
     val w = f.width
-    val rx = minOf(half * 0.82f, w * 0.19f)
-    val ry = rx * if (kind == 2) 0.95f else 0.72f
+    val base = minOf(half * 0.82f, w * 0.19f)
     val thick = w * if (kind == 3) 0.028f else 0.017f
     val rim = when (kind) {
         1 -> Color.rgb(226, 188, 96)
@@ -68,6 +67,9 @@ private fun Canvas.glasses(f: FaceMap, kind: Int) {
     val frame = stroke(rim, thick).apply { setShadowLayer(thick, 0f, thick, 0x80000000.toInt()) }
     for (side in intArrayOf(-1, 1)) {
         val x = cx + side * half
+        // дальняя от камеры линза уже ближней
+        val rx = base * (1f + side * f.yaw * 0.25f).coerceIn(0.75f, 1.2f)
+        val ry = base * if (kind == 2) 0.95f else 0.72f
         val lens = Path()
         when (kind) {
             // авиаторы: капля, расширенная книзу и к виску
@@ -98,8 +100,12 @@ private fun Canvas.glasses(f: FaceMap, kind: Int) {
         drawLine(x - rx * 0.55f, cy - ry * 0.05f, x - rx * 0.1f, cy - ry * 0.6f, stroke(Color.argb(170, 255, 255, 255), thick * 0.9f))
         drawArc(RectF(x - rx * 0.9f, cy - ry * 0.95f, x + rx * 0.9f, cy + ry), 215f, 80f, false, stroke(0x88FFFFFF.toInt(), thick * 0.3f))
         // дужка к уху
-        drawLine(x + side * rx, cy - ry * if (kind == 3) 1.1f else 0.45f, cx + side * w * 0.52f, cy + w * 0.02f, frame)
+        val ear = if (side < 0) f.sideLeft else f.sideRight
+        // при сильном повороте дальняя дужка скрыта головой
+        if (side * f.yaw > -0.35f) drawLine(x + side * rx, cy - ry * if (kind == 3) 1.1f else 0.45f, ear.x, ear.y, frame)
     }
+    val rx = base
+    val ry = base * if (kind == 2) 0.95f else 0.72f
     val bridge = Path().apply {
         moveTo(cx - half + rx * 0.9f, cy - ry * 0.45f)
         quadTo(cx, cy - ry * 0.9f, cx + half - rx * 0.9f, cy - ry * 0.45f)

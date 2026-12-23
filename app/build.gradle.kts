@@ -1,10 +1,32 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.net.URI
+import java.security.MessageDigest
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+// модель лица скачивается при сборке и проверяется по SHA-256 (как в mediapipe-samples)
+val faceModel = file("src/main/assets/face_landmarker.task")
+val downloadFaceModel = tasks.register("downloadFaceModel") {
+    outputs.file(faceModel)
+    onlyIf { !faceModel.exists() }
+    doLast {
+        faceModel.parentFile.mkdirs()
+        val tmp = File(faceModel.path + ".tmp")
+        URI("https://huggingface.co/litert-community/MediaPipe-FaceLandmarker/resolve/cfb66f449dc5cb9f8dada3d52174d4cdae1c9ef1/face_landmarker.task")
+            .toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        val hash = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+        if (hash != "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff") {
+            tmp.delete()
+            throw GradleException("face_landmarker.task: checksum mismatch")
+        }
+        tmp.renameTo(faceModel)
+    }
+}
+tasks.named("preBuild") { dependsOn(downloadFaceModel) }
 
 android {
     namespace = "com.invisible.app"
@@ -76,6 +98,8 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.play.services.location)
     implementation("com.google.mlkit:face-detection:16.1.7")
+    // 478 точек лица (Apache 2.0), версия как в официальном примере Google
+    implementation("com.google.mediapipe:tasks-vision:1.4.0")
     // распознавание речи без интернета (версии из официального vosk-android-demo)
     implementation("net.java.dev.jna:jna:5.18.1@aar")
     implementation("com.alphacephei:vosk-android:0.3.75@aar")

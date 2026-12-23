@@ -41,6 +41,7 @@ uniform float count;
 uniform float4 head[4];
 uniform float4 eyes[4];
 uniform float4 mouth[4];
+uniform float4 lid[4];
 
 float hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
 float noise(float2 p) {
@@ -51,6 +52,17 @@ float noise(float2 p) {
                mix(hash(i + float2(0.0, 1.0)), hash(i + float2(1.0, 1.0)), f.x), f.y);
 }
 float soft(float d) { float k = max(0.0, 1.0 - d); return k * k; }
+// веко опускается по форме глаза: кожа над ним растягивается вниз, остальное на месте
+float closeLid(float2 d, float2 size, float b) {
+    float x = d.x / max(size.x * 0.62, 1.0);
+    if (b <= 0.0 || abs(x) >= 1.0) return d.y;
+    float k = 1.0 - x * x;
+    float a = size.y * 0.62 * k;
+    float top = -a - size.x * 0.3 * k;
+    float edge = -a + 2.0 * a * b;
+    if (d.y <= top || d.y >= edge) return d.y;
+    return top + (d.y - top) * (-a - top) / max(edge - top, 0.001);
+}
 
 half4 main(float2 xy) {
     float2 uv = (xy - rect.xy) / rect.zw;
@@ -62,13 +74,12 @@ half4 main(float2 xy) {
 
     float ph = mod(t, 4.3);
     float blink = ph < 0.28 ? sin(ph / 0.28 * 3.14159) * min(move.x, 1.0) : 0.0;
-    float gain = 2.0;
     if (lids > 0.0) {
         // только моргание: чаще и с полным закрытием глаз, иногда дважды подряд
         float a = mod(t, 3.1);
         float b = mod(t, 9.3) - 0.45;
         blink = a < 0.34 ? sin(a / 0.34 * 3.14159) : (b > 0.0 && b < 0.34 ? sin(b / 0.34 * 3.14159) : 0.0);
-        gain = 5.0 * lids;
+        blink *= min(lids, 1.0);
     }
     float smile = move.z * (0.5 - 0.5 * cos(t * 1.4)) + move.x * 0.25 * smoothstep(0.6, 1.0, sin(t * 0.5));
 
@@ -89,7 +100,8 @@ half4 main(float2 xy) {
             for (int side = 0; side < 2; side++) {
                 float2 ep = (side == 0 ? eyes[i].xy : eyes[i].zw) - h.xy;
                 float2 e = float2(ep.x * ca + ep.y * sa, ep.y * ca - ep.x * sa);
-                q.y += (q.y - e.y) * blink * gain * soft(length((q - e) / (w * float2(0.17, 0.12))));
+                float2 size = side == 0 ? lid[i].xy : lid[i].zw;
+                q.y = e.y + closeLid(q - e, size, blink);
                 float2 mp = (side == 0 ? mouth[i].xy : mouth[i].zw) - h.xy;
                 float2 m = float2(mp.x * ca + mp.y * sa, mp.y * ca - mp.x * sa);
                 float f = soft(length(q - m) / (w * 0.26)) * smile * w;
@@ -191,6 +203,7 @@ internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength:
     val head = remember { FloatArray(16) }
     val eyes = remember { FloatArray(16) }
     val mouth = remember { FloatArray(16) }
+    val lid = remember { FloatArray(16) }
 
     Canvas(modifier) {
         val t = time.value
@@ -218,6 +231,10 @@ internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength:
             put(eyes, i * 4 + 2, f.rightEye)
             put(mouth, i * 4, f.mouthLeft)
             put(mouth, i * 4 + 2, f.mouthRight)
+            lid[i * 4] = f.leftEyeW * k
+            lid[i * 4 + 1] = f.leftEyeH * k
+            lid[i * 4 + 2] = f.rightEyeW * k
+            lid[i * 4 + 3] = f.rightEyeH * k
         }
         val m = WEIGHTS[alive]
         shader.setInputShader("fromImg", fromShader)
@@ -235,6 +252,7 @@ internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength:
         shader.setFloatUniform("head", head)
         shader.setFloatUniform("eyes", eyes)
         shader.setFloatUniform("mouth", mouth)
+        shader.setFloatUniform("lid", lid)
         drawIntoCanvas { it.nativeCanvas.drawRect(left, top, left + w, top + h, paint) }
     }
 }
