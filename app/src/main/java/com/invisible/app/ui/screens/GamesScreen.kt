@@ -67,9 +67,11 @@ internal fun beep(from: Float, to: Float, ms: Int, noise: Float = 0f) {
     }
 }
 
-private const val GAME_SECONDS = 150f
+private const val GAME_SECONDS = 180f
 private const val HINT_AFTER = 15f
 private const val PENALTY = 5f
+private const val CAT_PAUSE = 20f
+private const val CAT_SPEED = 14f
 
 private val WIFE = listOf("Ты ключи ищешь или смысл жизни?", "Я же говорила: клади на место!", "Носок в холодильнике не смотрел?",
     "Мусор заодно вынеси.", "Паспорт там, где твоя совесть.", "Не шуми, ребёнка разбудишь. И кота.")
@@ -101,6 +103,13 @@ fun GamesScreen(onBack: () -> Unit) {
     val hidden = remember { mutableStateMapOf<Lost, Pair<Room, Spot>>() }
     val openDoors = remember { mutableStateListOf<Door>() }
     var room by remember { mutableStateOf(Room.KITCHEN) }
+    val lying = remember { mutableStateListOf<Tool>() }   // инструменты, ещё не подобранные
+    val bag = remember { mutableStateListOf<Tool>() }
+    var held by remember { mutableStateOf<Tool?>(null) }
+    var catPrey by remember { mutableStateOf<Lost?>(null) }
+    var catAt by remember { mutableStateOf(Offset.Zero) }
+    var catFed by remember { mutableStateOf(false) }
+    var catWait by remember { mutableFloatStateOf(CAT_PAUSE) }
     var running by remember { mutableStateOf(false) }
     var played by remember { mutableStateOf(false) }
     var left by remember { mutableFloatStateOf(GAME_SECONDS) }
@@ -161,6 +170,16 @@ fun GamesScreen(onBack: () -> Unit) {
             }
             hidden[thing] = place to spot
         }
+        // одна вещь всегда под замком и одна в темноте: без инструментов не обойтись
+        hidden.entries.firstOrNull { it.value.first == Room.HALL }?.key?.let { hidden[it] = Room.HALL to CASKET_SPOT }
+        hidden.entries.firstOrNull { it.value.first == Room.BEDROOM }?.key?.let { hidden[it] = Room.BEDROOM to UNDERBED_SPOT }
+        lying.clear()
+        lying.addAll(Tool.entries)
+        bag.clear()
+        held = null
+        catPrey = null
+        catFed = false
+        catWait = 12f
         left = GAME_SECONDS
         idle = 0f
         misses = 0
@@ -182,6 +201,55 @@ fun GamesScreen(onBack: () -> Unit) {
         }
     }
 
+    /** Видна ли вещь: спрятанная внутри — только когда открыто, лежащая снаружи — пока её не закрыли дверцей. */
+    fun visible(spot: Spot): Boolean =
+        if (spot.door != null) spot.door in openDoors
+        else openDoors.none { it.room == room && it.contains(Offset(spot.x, spot.y)) }
+
+    /** Кот дошёл: вещь переезжает в другую комнату. */
+    fun steal(thing: Lost) {
+        val place = Room.entries.filter { it != room }.random()
+        val spot = when (place) {
+            Room.KITCHEN -> SPOTS.getValue(thing).random()
+            Room.HALL -> HALL_SPOTS.getValue(thing)
+            Room.BEDROOM -> BEDROOM_SPOTS.getValue(thing)
+        }
+        hidden[thing] = place to spot
+        speak("Кот унёс вещь: " + place.title, 1.6f)
+    }
+
+    fun moveCat(dt: Float) {
+        if (catFed) return
+        val prey = catPrey
+        if (prey == null) {
+            catWait -= dt
+            if (catWait > 0f) return
+            // кот охотится только за тем, что лежит на виду в этой комнате
+            val next = hidden.entries.filter { it.value.first == room && it.value.second.door == null && visible(it.value.second) }
+                .randomOrNull()
+            if (next != null) {
+                catPrey = next.key
+                catAt = Offset(-10f, next.value.second.y)
+                beep(600f, 900f, 450)
+            } else {
+                catWait = 4f
+            }
+            return
+        }
+        val target = hidden[prey]
+        if (target == null || target.first != room) {
+            catPrey = null
+            catWait = CAT_PAUSE
+            return
+        }
+        catAt = Offset(catAt.x + CAT_SPEED * dt, target.second.y)
+        if (catAt.x >= target.second.x - 6f) {
+            steal(prey)
+            catPrey = null
+            catWait = CAT_PAUSE
+        }
+    }
+
     LaunchedEffect(running) {
         if (!running) return@LaunchedEffect
         var last = withFrameNanos { it }
@@ -194,6 +262,7 @@ fun GamesScreen(onBack: () -> Unit) {
             left -= dt
             idle += dt
             event -= dt
+            moveCat(dt)
             if (flashLife > 0f) flashLife -= dt * 1.6f
             if (event <= 0f) {
                 event = 14f
@@ -213,11 +282,6 @@ fun GamesScreen(onBack: () -> Unit) {
     }
 
     val seconds by remember { derivedStateOf { left.toInt() } }
-
-    /** Видна ли вещь: спрятанная внутри — только когда открыто, лежащая снаружи — пока её не закрыли дверцей. */
-    fun visible(spot: Spot): Boolean =
-        if (spot.door != null) spot.door in openDoors
-        else openDoors.none { it.room == room && it.contains(Offset(spot.x, spot.y)) }
 
     RelaxFrame(title = "Утро понедельника", onBack = onBack, accent = Color(0xFFFFD54A)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 72.dp)) {
@@ -243,7 +307,11 @@ fun GamesScreen(onBack: () -> Unit) {
             }
             Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Room.entries.forEach { r ->
-                    RelaxChip(r.title, r == room, Color(0xFF00F3FF)) { room = r }
+                    RelaxChip(r.title, r == room, Color(0xFF00F3FF)) {
+                        room = r
+                        catPrey = null
+                        catWait = maxOf(catWait, 6f)
+                    }
                 }
             }
             Text(
@@ -265,6 +333,32 @@ fun GamesScreen(onBack: () -> Unit) {
                                 // область касания не меньше 22 dp, даже если вещь мелкая
                                 val grab = maxOf(5.5f, 22.dp.toPx() / scale)
                                 fun distance(x: Float, y: Float) = hypot(p.x - x, p.y - y)
+                                if (catPrey != null && distance(catAt.x, catAt.y) < 11f) {
+                                    if (held == Tool.SAUSAGE) {
+                                        bag.remove(Tool.SAUSAGE)
+                                        held = null
+                                        catFed = true
+                                        speak("Кот занят колбасой. Теперь он ваш друг.", 1.6f)
+                                    } else {
+                                        beep(1200f, 300f, 300)
+                                        say = "Кот обиделся и ушёл. Временно."
+                                    }
+                                    catPrey = null
+                                    catWait = CAT_PAUSE
+                                    return@detectTapGestures
+                                }
+                                val tool = lying.firstOrNull {
+                                    val place = TOOL_SPOTS.getValue(it)
+                                    place.first == room && visible(place.second) && distance(place.second.x, place.second.y) < grab
+                                }
+                                if (tool != null) {
+                                    lying.remove(tool)
+                                    bag.add(tool)
+                                    misses = 0
+                                    say = "Взяли: " + tool.title + ". Нажмите на него внизу, а потом на место."
+                                    sounds.found()
+                                    return@detectTapGestures
+                                }
                                 val hit = hidden.entries
                                     .filter { it.value.first == room && visible(it.value.second) }
                                     .minByOrNull { distance(it.value.second.x, it.value.second.y) }
@@ -286,7 +380,15 @@ fun GamesScreen(onBack: () -> Unit) {
                                     }
                                 } else if (door != null) {
                                     // действие в сцене: не промах
-                                    if (door !in openDoors) {
+                                    val needs = door.needs
+                                    if (door !in openDoors && needs != null && held != needs) {
+                                        say = if (needs == Tool.KEY) "Шкатулка заперта. Нужен ключик." else "Под кроватью темно. Нужен фонарик."
+                                        sounds.miss()
+                                    } else if (door !in openDoors) {
+                                        if (needs != null) {
+                                            bag.remove(needs)
+                                            held = null
+                                        }
                                         openDoors.add(door)
                                         say = door.action
                                         sounds.miss()
@@ -325,14 +427,33 @@ fun GamesScreen(onBack: () -> Unit) {
                                         }
                                     }
                                 }
+                                fun DrawScope.tools(inside: Boolean) {
+                                    lying.forEach { tool ->
+                                        val (place, spot) = TOOL_SPOTS.getValue(tool)
+                                        if (place == shownRoom && (spot.door != null) == inside && visible(spot)) {
+                                            withTransform({
+                                                translate(spot.x, spot.y)
+                                                rotate(spot.angle, Offset.Zero)
+                                            }) { toolThing(tool, spot.color) }
+                                        }
+                                    }
+                                }
                                 inScene {
                                     things(false)
                                     decoysIn(shownRoom).forEach { decoy(it.first, it.second) }
+                                    tools(false)
                                 }
                                 drawImage(front)
                                 inScene {
                                     openDoors.forEach { if (it.room == shownRoom) opened(it) }
                                     things(true)
+                                    tools(true)
+                                    if (catFed && shownRoom == Room.KITCHEN) {
+                                        cat(Offset(82f, 112f), 0f, true)
+                                        withTransform({ translate(92f, 116f) }) { toolThing(Tool.SAUSAGE, Color(0xFFB4503F)) }
+                                    }
+                                    // left меняется каждый кадр и двигает лапы
+                                    if (catPrey != null) cat(catAt, left, false)
                                     // подсказка: после паузы без находок блестит вещь или место, где она спрятана
                                     if (running && idle > HINT_AFTER) {
                                         hidden.values.firstOrNull { it.first == shownRoom }?.second?.let {
@@ -349,6 +470,16 @@ fun GamesScreen(onBack: () -> Unit) {
                         }
                 )
                 if (!running) RelaxButton(if (played) "Ещё раз" else "Начать", Color(0xFFFFD54A)) { start() }
+            }
+            Row(
+                Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Сумка:", style = BodyStyle.copy(color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp))
+                bag.forEach { tool ->
+                    RelaxChip(tool.title, held == tool, Color(0xFFFFD54A)) { held = if (held == tool) null else tool }
+                }
             }
         }
     }

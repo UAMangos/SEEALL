@@ -13,14 +13,16 @@ internal enum class Room(val title: String) { KITCHEN("кухня"), HALL("пр�
 /** Место в сцене, с которым можно что-то сделать. Координаты в условных единицах комнаты. */
 internal enum class Door(
     val room: Room, val x: Float, val y: Float, val w: Float, val h: Float,
-    val action: String, val once: Boolean = false
+    val action: String, val once: Boolean = false, val needs: Tool? = null
 ) {
     FRIDGE(Room.KITCHEN, 3f, 22f, 26f, 70f, "Открыли холодильник."),
     WARDROBE(Room.HALL, 64f, 20f, 32f, 72f, "Открыли шкаф."),
     DRAWER(Room.HALL, 29f, 66f, 30f, 17f, "Выдвинули ящик."),
     CURTAIN(Room.BEDROOM, 64f, 8f, 30f, 44f, "Отдёрнули штору."),
     PILLOW(Room.BEDROOM, 7f, 57f, 24f, 16f, "Подняли подушку."),
-    PIGGY(Room.BEDROOM, 76f, 58f, 18f, 15f, "Разбили копилку!", once = true);
+    PIGGY(Room.BEDROOM, 76f, 58f, 18f, 15f, "Разбили копилку!", once = true),
+    CASKET(Room.HALL, 7f, 73f, 18f, 15f, "Ключик подошёл: шкатулка открыта.", once = true, needs = Tool.KEY),
+    UNDERBED(Room.BEDROOM, 14f, 100f, 52f, 11f, "Посветили под кровать.", once = true, needs = Tool.FLASHLIGHT);
 
     fun contains(p: Offset) = p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h
 }
@@ -47,7 +49,7 @@ internal val BEDROOM_SPOTS: Map<Lost, Spot> = mapOf(
 /** Обманки по комнатам: false — чужой носок, true — старый ключ. */
 internal fun decoysIn(room: Room): List<Pair<Offset, Boolean>> = when (room) {
     Room.KITCHEN -> listOf(Offset(43f, 66f) to false, Offset(68f, 76f) to true)
-    Room.HALL -> listOf(Offset(55f, 99f) to false, Offset(12f, 80f) to true)
+    Room.HALL -> listOf(Offset(55f, 99f) to false, Offset(10f, 93f) to true)
     Room.BEDROOM -> listOf(Offset(62f, 114f) to false, Offset(50f, 28f) to true)
 }
 
@@ -121,6 +123,12 @@ private fun DrawScope.hallFront() {
         box(Color(c), x, y, 9.5f, 5f, 2.5f)
         box(Color(c), x, y - 3f, 4.5f, 5f, 1.5f)
     }
+    // запертая шкатулка на подставке
+    box(Color(0xFF5C3B25), 9f, 86f, 14f, 12f, 1f)
+    box(Color(0xFF7A3F52), 8f, 75f, 16f, 11f, 2f)
+    line(Color(0xFFD9B45C), 8f, 79f, 24f, 79f, 0.8f)
+    box(Color(0xFFD9B45C), 14.5f, 78f, 3f, 4f, 0.6f)
+    dot(Color(0xFF3A2430), 16f, 80f, 0.6f)
     // подставка с зонтами
     line(Color(0xFF2F3E55), 89f, 82f, 90f, 100f, 2f)
     line(Color(0xFFB64A50), 95f, 85f, 92f, 100f, 2f)
@@ -166,6 +174,8 @@ private fun DrawScope.bedroomBack() {
 }
 
 private fun DrawScope.bedroomFront() {
+    // темнота под кроватью
+    box(Color(0xEE120C14), 16f, 101f, 53f, 9f, 1f)
     // штора
     box(Color(0xFFB5566A), 63f, 7f, 32f, 46f, 3f)
     for (i in 0..5) line(Color(0x55401020), 67f + i * 5f, 10f, 66f + i * 5f, 50f, 1.2f)
@@ -232,6 +242,16 @@ internal fun DrawScope.opened(door: Door) {
         Door.PILLOW -> {
             box(Color(0xFFD8D2E0), x + 1f, y + 5f, w - 2f, h - 5f, 3f)
             box(Color(0xFFF4F1F8), x + 2f, y - 8f, 20f, 10f, 5f)
+        }
+        Door.CASKET -> {
+            box(Color(0xFF7A3F52), x + 1f, y - 6f, w - 2f, 7f, 2f)
+            box(Color(0xFF3A1E28), x + 1f, y + 2f, w - 2f, h - 3f, 1.5f)
+            line(Color(0xFFD9B45C), x + 1f, y + 2f, x + w - 1f, y + 2f, 0.8f)
+        }
+        Door.UNDERBED -> {
+            box(Color(0xFF6B4E3A), x + 2f, y + 1f, w - 1f, h - 2f, 1f)
+            drawOval(Color(0x66FFF4C2), Offset(x + 8f, y), Size(34f, h))
+            for (i in 0..5) dot(Color(0x88C9C0B0), x + 6f + i * 8f, y + 8f - (i % 3) * 2f, 0.8f)
         }
         Door.PIGGY -> {
             box(Color(0xFF8EA6C4), x, y, w, 15f)
