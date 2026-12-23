@@ -7,67 +7,43 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenu
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.lerp
-import jp.co.cyberagent.android.gpuimage.GPUImage
-import jp.co.cyberagent.android.gpuimage.filter.GPUImageKuwaharaFilter
-import jp.co.cyberagent.android.gpuimage.filter.GPUImageSmoothToonFilter
-import jp.co.cyberagent.android.gpuimage.filter.GPUImageSketchFilter
-import jp.co.cyberagent.android.gpuimage.filter.GPUImageEmbossFilter
-import android.graphics.Bitmap
-import android.graphics.ImageDecoder
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
-import androidx.compose.material3.Slider
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.invisible.app.ui.theme.BodyStyle
 import com.invisible.app.ui.theme.neonColor
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.cos
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.BlendMode
 import kotlin.math.sin
-import kotlin.random.Random
 
 private class Ink(val color: Color, val width: Float, val effect: Int) { val pts = ArrayList<Offset>() }
 
-private val MODES = listOf("Живой", "Фото")
 private val MOTIONS = listOf("поток", "молния", "спираль", "огонь", "комета", "сияние", "звёздная пыль", "радуга", "пульс", "стоп", "выкл")
 private val WIDTHS = listOf(1.2f, 2.5f, 5f, 9f)
 private val WIDTH_NAMES = listOf("тонкая", "средняя", "толстая", "жирная")
-private val INKS = listOf(Color(0xFF00F3FF), Color(0xFFFF4FD8), Color(0xFF7CFF6B), Color(0xFFFFD54A), Color.White,
+internal val INKS = listOf(Color(0xFF00F3FF), Color(0xFFFF4FD8), Color(0xFF7CFF6B), Color(0xFFFFD54A), Color.White,
     Color(0xFFFF8A2D), Color(0xFFFF3B5C), Color(0xFFB66CFF), Color(0xFF3D7BFF))
 private val INK_NAMES = listOf("голубой", "розовый", "зелёный", "жёлтый", "белый", "оранжевый", "красный", "фиолетовый", "синий")
 private fun DrawScope.neon(path: Path, color: Color, core: Float, glow: Float = 1f) {
@@ -251,19 +227,20 @@ private fun DrawScope.stroke(ink: Ink, n: Int, t: Float, path: Path) {
 
 @Composable
 fun RelaxMandalaScreen(onBack: () -> Unit) {
-    var mode by remember { mutableIntStateOf(0) }
     RelaxFrame(title = "", onBack = onBack, accent = INKS[1]) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 80.dp)) {
-            Chips { MODES.forEachIndexed { i, n -> RelaxChip(n, i == mode, INKS[0]) { mode = i } } }
-            key(mode) {
-                if (mode == 0) Board() else PhotoNeon()
-            }
+            Text(
+                "Ведите пальцем — линии оживают. Цвет, толщина и эффект — под кнопкой ⚙.",
+                style = BodyStyle.copy(color = Color.White.copy(alpha = 0.8f)),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+            Board()
         }
     }
 }
 
 @Composable
-private fun Drop(
+internal fun Drop(
     title: String, options: List<String>, selected: Int, color: Color,
     checked: List<Boolean>? = null, swatches: List<Color>? = null, onPick: (Int) -> Unit
 ) {
@@ -299,7 +276,7 @@ private fun Drop(
 
 /** Кнопка сверху сбоку, как в «Планете»: открывает колонку настроек поверх рисунка. */
 @Composable
-private fun BoxScope.SidePanel(content: @Composable ColumnScope.() -> Unit) {
+internal fun BoxScope.SidePanel(content: @Composable ColumnScope.() -> Unit) {
     var open by remember { mutableStateOf(false) }
     Column(Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -310,12 +287,6 @@ private fun BoxScope.SidePanel(content: @Composable ColumnScope.() -> Unit) {
             horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp), content = content
         )
     }
-}
-
-@Composable
-private fun Chips(content: @Composable RowScope.() -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp), content = content)
 }
 
 @Composable
@@ -352,158 +323,7 @@ private fun ColumnScope.Board() {
         }
     }
     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Рисуйте пальцем. Настройки под кнопкой ⚙.", style = BodyStyle.copy(color = Color.White), modifier = Modifier.weight(1f).padding(end = 12.dp))
+        Spacer(Modifier.weight(1f))
         RelaxChip("очистить", false, INKS[1]) { lines.clear(); version++ }
     }
-}
-
-@Composable
-private fun ColumnScope.PhotoNeon() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var source by remember { mutableStateOf<Bitmap?>(null) }
-    var result by remember { mutableStateOf<Bitmap?>(null) }
-    var style by remember { mutableIntStateOf(0) }
-    var alive by remember { mutableIntStateOf(5) }
-    var power by remember { mutableFloatStateOf(1f) }
-    var busy by remember { mutableStateOf(false) }
-    var faces by remember { mutableStateOf<List<FaceMap>>(emptyList()) }
-    var faceNote by remember { mutableStateOf("") }
-    LaunchedEffect(source) {
-        val src = source ?: return@LaunchedEffect
-        faces = emptyList()
-        faceNote = "Ищу лицо…"
-        findFaces(src) {
-            if (source === src) {
-                faces = it.toList()
-                faceNote = if (it.isEmpty()) "Лицо не найдено: нужно фото анфас при хорошем свете" else "Найдено лиц: ${it.size}"
-            }
-        }
-    }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch {
-            source = withContext(Dispatchers.IO) {
-                runCatching {
-                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
-                        d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                        val k = minOf(1f, 1280f / maxOf(info.size.width, info.size.height))
-                        d.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1))
-                    }
-                        .let { b -> if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false) }
-                }.getOrNull()
-            }
-        }
-    }
-    LaunchedEffect(source, style) {
-        val src = source ?: return@LaunchedEffect
-        busy = true
-        result = withContext(Dispatchers.Default) { filtered(context, src, STYLE_IDS[style]) }
-        busy = false
-    }
-    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-        val bmp = result
-        if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
-        else PhotoStage(bmp, faces, alive, power, busy, Modifier.fillMaxSize().padding(12.dp))
-        SidePanel {
-            RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-            Drop("стиль", STYLES, style, INKS[0]) { style = it }
-            Drop("оживить", ALIVE, alive, INKS[2]) { alive = it }
-        }
-    }
-    if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
-    if (result != null && alive > 0) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("мягко", style = BodyStyle.copy(color = Color.White))
-        Slider(value = power, onValueChange = { power = it }, valueRange = 0.3f..1.8f, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
-        Text("сильно", style = BodyStyle.copy(color = INKS[1]))
-    }
-    if (result != null && (style != 0 || alive != 0)) {
-        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-            RelaxChip("отменить все эффекты", false, INKS[1]) { style = 0; alive = 0; power = 1f }
-        }
-    }
-}
-
-private val STYLES = listOf("оригинал", "мульт", "масло", "карандаш", "неон")
-private val STYLE_IDS = listOf(0, 9, 10, 3, 1)
-
-private fun filtered(context: Context, src: Bitmap, style: Int): Bitmap {
-    // готовые шейдеры библиотеки GPUImage
-    if (style >= 10) return runCatching {
-        GPUImage(context).apply {
-            setFilter(when (style) {
-                10 -> GPUImageKuwaharaFilter(5)
-                11 -> GPUImageSmoothToonFilter()
-                12 -> GPUImageSketchFilter()
-                else -> GPUImageEmbossFilter()
-            })
-        }.getBitmapWithFilterApplied(src)
-    }.getOrDefault(src)
-    if (style == 0) return src
-    if (style == 1) return edges(src)
-    if (style == 2) return watercolor(src)
-    if (style == 9) return cartoon(src)
-    val w = src.width
-    val h = src.height
-    val p = IntArray(w * h).also { src.getPixels(it, 0, w, 0, 0, w, h) }
-    val g = IntArray(w * h) { val c = p[it]; ((c shr 16 and 255) * 3 + (c shr 8 and 255) * 6 + (c and 255)) / 10 }
-    val pop = intArrayOf(0xFF24115A.toInt(), 0xFFE0218A.toInt(), 0xFFFF9F1C.toInt(), 0xFFFFF275.toInt())
-    val out = IntArray(w * h) { i ->
-        val v = g[i]
-        when (style) {
-            3 -> {
-                val e = if (i % w < w - 1 && i < w * (h - 1)) abs(v - g[i + 1]) + abs(v - g[i + w]) else 0
-                val k = (255 - e * 7 - (255 - v) / 5).coerceIn(30, 255)
-                android.graphics.Color.rgb(k, k, k)
-            }
-            4 -> pop[v / 64]
-            5 -> p[(i / w / 12 * 12) * w + i % w / 12 * 12]
-            6 -> android.graphics.Color.rgb(minOf(255, v + 40), minOf(255, v + 15), maxOf(0, v - 25))
-            7 -> android.graphics.Color.rgb(v, v, v)
-            else -> p[i] xor 0x00FFFFFF
-        }
-    }
-    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
-}
-
-/** Плоские цвета плюс тёмный контур. */
-private fun cartoon(src: Bitmap): Bitmap {
-    val w = src.width
-    val h = src.height
-    fun pixels(b: Bitmap) = IntArray(w * h).also { b.getPixels(it, 0, w, 0, 0, w, h) }
-    val soft = Bitmap.createScaledBitmap(Bitmap.createScaledBitmap(src, (w / 4).coerceAtLeast(1), (h / 4).coerceAtLeast(1), true), w, h, true)
-    val p = pixels(soft)
-    val g = pixels(src).let { o -> IntArray(w * h) { val c = o[it]; ((c shr 16 and 255) * 3 + (c shr 8 and 255) * 6 + (c and 255)) / 10 } }
-    fun flat(v: Int) = (v / 56 * 56 + 36).coerceAtMost(255)
-    for (y in 0 until h) for (x in 0 until w) {
-        val i = y * w + x
-        val line = x in 2 until w - 2 && y in 2 until h - 2 && abs(g[i + 2] - g[i - 2]) + abs(g[i + 2 * w] - g[i - 2 * w]) > 70
-        p[i] = if (line) 0xFF1A1210.toInt()
-        else android.graphics.Color.rgb(flat(p[i] shr 16 and 255), flat(p[i] shr 8 and 255), flat(p[i] and 255))
-    }
-    return Bitmap.createBitmap(p, w, h, Bitmap.Config.ARGB_8888)
-}
-
-private fun edges(src: Bitmap): Bitmap {
-    val w = src.width
-    val h = src.height
-    val p = IntArray(w * h).also { src.getPixels(it, 0, w, 0, 0, w, h) }
-    val g = IntArray(w * h) { val c = p[it]; ((c shr 16 and 255) * 3 + (c shr 8 and 255) * 6 + (c and 255)) / 10 }
-    val out = IntArray(w * h) { 0xFF05070D.toInt() }
-    for (y in 1 until h - 1) for (x in 1 until w - 1) {
-        val i = y * w + x
-        val k = ((abs(g[i + 1] - g[i - 1]) + abs(g[i + w] - g[i - w]) - 14) * 4).coerceIn(0, 255)
-        val mix = x * 255 / w
-        out[i] = android.graphics.Color.rgb(maxOf(5, k * mix / 255), maxOf(7, k * (255 - mix) / 255), maxOf(13, k))
-    }
-    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
-}
-
-private fun watercolor(src: Bitmap): Bitmap {
-    val small = Bitmap.createScaledBitmap(src, (src.width / 5).coerceAtLeast(1), (src.height / 5).coerceAtLeast(1), true)
-    val w = small.width
-    val h = small.height
-    val p = IntArray(w * h).also { small.getPixels(it, 0, w, 0, 0, w, h) }
-    fun step(v: Int) = (v / 48 * 48 + 40).coerceAtMost(255)
-    for (i in p.indices) p[i] = android.graphics.Color.rgb(step(p[i] shr 16 and 255), step(p[i] shr 8 and 255), step(p[i] and 255))
-    return Bitmap.createScaledBitmap(Bitmap.createBitmap(p, w, h, Bitmap.Config.ARGB_8888), src.width, src.height, true)
 }

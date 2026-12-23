@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.invisible.app.ui.screens.BluetoothScreen
 import com.invisible.app.ui.screens.CellularScreen
@@ -20,7 +21,7 @@ import com.invisible.app.ui.screens.HomeScreen
 import com.invisible.app.ui.screens.IRadioScreen
 import com.invisible.app.ui.screens.MailScreen
 import com.invisible.app.ui.screens.PlanetAtlasScreen
-import com.invisible.app.ui.screens.RelaxHeartScreen
+import com.invisible.app.ui.screens.RelaxPhotoScreen
 import com.invisible.app.ui.screens.GamesScreen
 import com.invisible.app.ui.screens.RelaxMandalaScreen
 import com.invisible.app.ui.screens.RelaxMorseScreen
@@ -48,6 +49,16 @@ private val NavScaleSpec = spring<Float>(
 @Composable
 fun AppNavGraph() {
     val navController = rememberNavController()
+    // переход только с полностью открытого экрана: два быстрых нажатия не открывают два экрана
+    val open: (String) -> Unit = { route ->
+        if (navController.currentBackStackEntry?.lifecycle?.currentState == Lifecycle.State.RESUMED) {
+            navController.navigate(route) { launchSingleTop = true }
+        }
+    }
+    // главный экран из стека не убираем: двойное «Назад» не оставляет пустой чёрный экран
+    val back: () -> Unit = {
+        if (navController.previousBackStackEntry != null) navController.popBackStack()
+    }
 
     NavHost(
         navController = navController,
@@ -58,36 +69,36 @@ fun AppNavGraph() {
         popExitTransition = { fadeOut(NavFadeSpec) + scaleOut(NavFadeSpec, targetScale = 0.88f) }
     ) {
         composable("home") {
-            HomeScreen(onNavigate = { route -> navController.navigate(route) { launchSingleTop = true } })
+            HomeScreen(onNavigate = open)
         }
-        composable("device") { DeviceScreen(onBack = { navController.popBackStack() }) }
-        composable("wifi") { WifiRadarScreen(onBack = { navController.popBackStack() }) }
-        composable("bluetooth") { BluetoothScreen(onBack = { navController.popBackStack() }) }
-        composable("gps") { GpsSonarScreen(onBack = { navController.popBackStack() }) }
-        composable("cellular") { CellularScreen(onBack = { navController.popBackStack() }) }
-        composable("weather") { WeatherScreen(onBack = { navController.popBackStack() }) }
+        composable("device") { DeviceScreen(onBack = back) }
+        composable("wifi") { WifiRadarScreen(onBack = back) }
+        composable("bluetooth") { BluetoothScreen(onBack = back) }
+        composable("gps") { GpsSonarScreen(onBack = back) }
+        composable("cellular") { CellularScreen(onBack = back) }
+        composable("weather") { WeatherScreen(onBack = back) }
         composable("compass") {
             CompassScreen(
-                onBack = { navController.popBackStack() },
-                onOpenAtlas = { navController.navigate("atlas") { launchSingleTop = true } }
+                onBack = back,
+                onOpenAtlas = { open("atlas") }
             )
         }
-        composable("atlas") { PlanetAtlasScreen(onBack = { navController.popBackStack() }) }
-        composable("relax") { RelaxScreen(onBack = { navController.popBackStack() }, onOpen = { navController.navigate(it) }) }
-        composable("relax_wisdom") { RelaxWisdomScreen(onBack = { navController.popBackStack() }) }
-        composable("relax_heart") { RelaxHeartScreen(onBack = { navController.popBackStack() }) }
-        composable("games") { GamesScreen(onBack = { navController.popBackStack() }) }
-        composable("relax_voice") { RelaxVoiceScreen(onBack = { navController.popBackStack() }) }
-        composable("relax_vocal") { RelaxVocalScreen(onBack = { navController.popBackStack() }, onOpen = { navController.navigate(it) }) }
-        composable("relax_song") { RelaxSongScreen(onBack = { navController.popBackStack() }) }
-        composable("relax_morse") { RelaxMorseScreen(onBack = { navController.popBackStack() }) }
-        composable("relax_mandala") { RelaxMandalaScreen(onBack = { navController.popBackStack() }) }
-        composable("iradio") { IRadioScreen(onBackPress = { navController.popBackStack() }, lifecycleOwner = LocalLifecycleOwner.current) }
-        composable("settings") { SettingsScreen(onBack = { navController.popBackStack() }) }
+        composable("atlas") { PlanetAtlasScreen(onBack = back) }
+        composable("relax") { RelaxScreen(onBack = back, onOpen = open) }
+        composable("relax_wisdom") { RelaxWisdomScreen(onBack = back) }
+        composable("games") { GamesScreen(onBack = back) }
+        composable("relax_voice") { RelaxVoiceScreen(onBack = back) }
+        composable("relax_vocal") { RelaxVocalScreen(onBack = back, onOpen = open) }
+        composable("relax_song") { RelaxSongScreen(onBack = back) }
+        composable("relax_morse") { RelaxMorseScreen(onBack = back) }
+        composable("relax_mandala") { RelaxMandalaScreen(onBack = back) }
+        composable("relax_photo") { RelaxPhotoScreen(onBack = back) }
+        composable("iradio") { IRadioScreen(onBackPress = back, lifecycleOwner = LocalLifecycleOwner.current) }
+        composable("settings") { SettingsScreen(onBack = back) }
         composable("mail") {
             MailScreen(
-                onBack = { navController.popBackStack() },
-                onSent = { navController.popBackStack() }
+                onBack = back,
+                onSent = back
             )
         }
     }

@@ -521,6 +521,11 @@ private fun NeonTile(
                     scope.launch {
                         delay(420)
                         onClick()
+                        // если экран не сменился (переход ещё шёл или его отменили жестом «Назад»),
+                        // плитка должна снова нажиматься
+                        delay(300)
+                        pressed = false
+                        ripple.snapTo(0f)
                     }
                 }
             }
