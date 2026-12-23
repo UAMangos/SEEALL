@@ -34,7 +34,6 @@ import com.invisible.app.ui.screens.GamesScreen
 import com.invisible.app.ui.screens.RelaxMandalaScreen
 import com.invisible.app.ui.screens.RelaxMorseScreen
 import com.invisible.app.ui.screens.RelaxScreen
-import com.invisible.app.ui.screens.RelaxSongScreen
 import com.invisible.app.ui.screens.RelaxVoiceScreen
 import com.invisible.app.ui.screens.RelaxVocalScreen
 import com.invisible.app.ui.screens.RelaxWisdomScreen
@@ -102,7 +101,6 @@ fun AppNavGraph() {
         composable("games") { GamesScreen(onBack = back) }
         composable("relax_voice") { RelaxVoiceScreen(onBack = back) }
         composable("relax_vocal") { RelaxVocalScreen(onBack = back, onOpen = open) }
-        composable("relax_song") { RelaxSongScreen(onBack = back) }
         composable("relax_morse") { RelaxMorseScreen(onBack = back) }
         composable("relax_mandala") { RelaxMandalaScreen(onBack = back) }
         composable("relax_photo") { RelaxPhotoScreen(onBack = back) }

@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -20,6 +22,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.invisible.app.ui.theme.BodyStyle
 import com.invisible.app.ui.theme.neonColor
 import kotlin.math.abs
@@ -30,7 +33,6 @@ fun RelaxVocalScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     var hint by remember { mutableStateOf(false) }
     val time = rememberRelaxTime()
     val violet = Color(0xFFB66CFF)
-    val orange = Color(0xFFFF8A2D)
     if (hint) SongDialog("Голос", violet, { hint = false }) {
         Text("Узнайте, насколько вокален ваш голос.\n\n1. Найдите тихое место.\n2. Держите телефон в 20 см от лица.\n" +
             "3. Нажмите «Проверить вокальность».\n4. Тяните «а-а-а» ровно, затем поднимитесь выше и спуститесь.",
@@ -43,7 +45,6 @@ fun RelaxVocalScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             VocalCard("Голос", "проверьте свой голос на вокальность", violet, false, { time.value }, Modifier.weight(1f)) { hint = true }
-            VocalCard("Песня", "ваши слова с живыми инструментами", orange, true, { time.value }, Modifier.weight(1f)) { onOpen("relax_song") }
         }
     }
 }
@@ -82,6 +83,27 @@ private fun VocalCard(title: String, about: String, accent: Color, notes: Boolea
         Column(Modifier.align(Alignment.BottomStart).padding(18.dp)) {
             Text(title, style = BodyStyle.copy(color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold))
             Text(about, style = BodyStyle.copy(color = Color.White.copy(alpha = 0.65f), fontSize = 14.sp))
+        }
+    }
+}
+
+/** Окно в стиле настроек «Планеты». */
+@Composable
+internal fun SongDialog(title: String, accent: Color, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(22.dp)
+    Dialog(onDismissRequest = onClose) {
+        Column(
+            Modifier.fillMaxWidth().clip(shape)
+                .background(Brush.verticalGradient(listOf(Color(0xFF101B33), Color(0xFF060A14))))
+                .border(1.2.dp, accent.copy(alpha = 0.6f), shape)
+                .verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = BodyStyle.copy(color = accent, fontSize = 20.sp), modifier = Modifier.weight(1f))
+                Text("✕", style = BodyStyle.copy(color = Color.White, fontSize = 20.sp), modifier = Modifier.clickable(onClick = onClose).padding(10.dp))
+            }
+            content()
         }
     }
 }

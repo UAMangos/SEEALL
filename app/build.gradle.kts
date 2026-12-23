@@ -100,9 +100,6 @@ dependencies {
     implementation("com.google.mlkit:face-detection:16.1.7")
     // 478 точек лица (Apache 2.0), версия как в официальном примере Google
     implementation("com.google.mediapipe:tasks-vision:1.4.0")
-    // распознавание речи без интернета (версии из официального vosk-android-demo)
-    implementation("net.java.dev.jna:jna:5.18.1@aar")
-    implementation("com.alphacephei:vosk-android:0.3.75@aar")
     implementation("jp.co.cyberagent.android:gpuimage:2.1.0")
     implementation(libs.sceneview)
     implementation(libs.retrofit)
