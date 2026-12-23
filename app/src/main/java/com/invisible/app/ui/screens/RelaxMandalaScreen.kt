@@ -101,16 +101,7 @@ private fun DrawScope.stroke(ink: Ink, n: Int, t: Float, path: Path) {
         drawCircle(c.copy(alpha = a), r, at, blendMode = BlendMode.Plus)
     }
     when (effect) {
-        0 -> {
-            build { sin(it * 0.22f - t * 3f + n) * 4f * d }
-            neon(path, color, w, 0.75f)
-            build { sin(it * 0.13f - t * 2f + n + 2f) * 9f * d }
-            neon(path, color, w * 0.3f, 0.45f)
-            for (k in 0 until 3) {
-                val head = (t * 40f + (last + 1) * k / 3f) % (last + 1)
-                for (j in 0 until 18) if (head - j >= 0f) spot(along(head - j), w * 1.3f * d * (1f - j / 19f), Color.White, 0.6f * (1f - j / 18f))
-            }
-        }
+        0 -> stream(pts, color, w, n, t)
         1 -> {
             val time = t * 11f
             val frame = time.toInt()
@@ -128,66 +119,17 @@ private fun DrawScope.stroke(ink: Ink, n: Int, t: Float, path: Path) {
                 build { jolt(it, n + 99 * k) * (1.4f + 0.5f * k) }
                 drawPath(path, lerp(color, Color.White, 0.6f).copy(alpha = 0.45f / k), style = Stroke(maxOf(1f, w * 0.3f * d)), blendMode = BlendMode.Plus)
             }
+            strikes(pts, color, w, n, t)
             spot(pts[0], (w + 2f) * d, Color.White, 0.6f * flash)
             spot(pts[last], (w + 2f) * d, Color.White, 0.6f * flash)
         }
-        2 -> {
-            val amp = (9f + w * 1.5f) * d * (1f + 0.2f * sin(t * 1.7f))
-            val second = neonColor(t * 0.08f + n * 0.2f)
-            for (i in 0..last step 4) {
-                val a = pts[maxOf(0, i - 1)]
-                val b = pts[minOf(last, i + 1)]
-                val len = (b - a).getDistance().coerceAtLeast(1f)
-                val phase = i * 0.3f - t * 3.5f
-                val off = Offset(-(b.y - a.y) / len, (b.x - a.x) / len) * (sin(phase) * amp)
-                val depth = 0.5f + 0.5f * cos(phase)
-                drawLine(Color.White.copy(alpha = 0.12f + 0.2f * depth), pts[i] + off, pts[i] - off, d, blendMode = BlendMode.Plus)
-                spot(pts[i] + off, (1f + w * 0.5f * depth) * d, color, 0.4f + 0.6f * depth)
-                spot(pts[i] - off, (1f + w * 0.5f * (1f - depth)) * d, second, 1f - 0.6f * depth)
-            }
-            for (side in 0..1) {
-                build { sin(it * 0.3f - t * 3.5f + side * 3.1416f) * amp }
-                neon(path, if (side == 0) color else second, w * 0.55f, 0.8f)
-            }
-        }
+        2 -> helix(pts, color, neonColor(n * 0.2f + 0.5f), w, t)
         3 -> fire(pts, w, n, t)
         4 -> comet(pts, color, w, n, t)
-        5 -> {
-            build { sin(it * 0.1f + t * 1.2f) * 4f * d }
-            neon(path, color, w, 0.8f)
-            for (layer in 0..1) for (i in layer..last step 2) {
-                val wave = 0.5f + 0.5f * sin(i * (0.12f - layer * 0.04f) - t * (1.6f - layer * 0.5f) + n)
-                val top = pts[i] + Offset(sin(t * 0.8f + i * 0.08f + layer) * 18f * d, -(30f + (80f + layer * 40f) * wave) * d)
-                val hue = lerp(color, neonColor(i * 0.006f + t * 0.06f + n * 0.3f + layer * 0.35f), 0.7f)
-                drawLine(Brush.linearGradient(listOf(hue.copy(alpha = 0.26f), Color.Transparent), pts[i], top),
-                    pts[i], top, (6f + w - layer * 2f) * d, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
-            }
-        }
+        5 -> aurora(pts, color, w, n, t)
         6 -> particles(pts, color, w, n, t, Matter.DUST)
-        7 -> {
-            // переливающийся градиент скользит вдоль рисунка
-            val move = (t * 90f) % (320f * d)
-            val brush = Brush.linearGradient(
-                List(7) { neonColor(it / 6f + n * 0.17f) },
-                Offset(move, move), Offset(move + 160f * d, move + 160f * d), androidx.compose.ui.graphics.TileMode.Repeated
-            )
-            fun band(width: Float, a: Float) = drawPath(path, brush, a, Stroke(width * d, cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = BlendMode.Plus)
-            build { sin(it * 0.18f - t * 3.5f) * 6f * d }
-            band(w * 5f, 0.14f)
-            band(w * 2.4f, 0.3f)
-            band(w, 1f)
-            build { sin(it * 0.18f - t * 3.5f + 2f) * 13f * d }
-            band(w * 0.5f, 0.8f)
-        }
-        8 -> {
-            val beat = (0.5f + 0.5f * sin(t * 3f + n)).let { it * it * it }
-            build { 0f }
-            for (k in 0..2) {
-                val ring = (t * 0.55f + k / 3f + n * 0.13f) % 1f
-                drawPath(path, color.copy(alpha = 0.16f * (1f - ring)), style = Stroke((w * 2f + ring * 55f) * d, cap = StrokeCap.Round, join = StrokeJoin.Round), blendMode = BlendMode.Plus)
-            }
-            neon(path, color, w * (1f + 0.7f * beat), 0.6f + 0.4f * beat)
-        }
+        7 -> rainbow(pts, w, n, t)
+        8 -> pulse(pts, color, w, n, t)
         9 -> { build { 0f }; neon(path, color, w) }
         11 -> { build { 0f }; neon(path, color, w * 0.4f, 0.35f); particles(pts, Color(0xFF39B8FF), w, n, t, Matter.WATER) }
         12 -> particles(pts, lerp(color, Color(0xFF8C93A3), 0.75f), w, n, t, Matter.SMOKE)
