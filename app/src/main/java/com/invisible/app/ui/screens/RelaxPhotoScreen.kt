@@ -28,7 +28,7 @@ fun RelaxPhotoScreen(onBack: () -> Unit) {
     RelaxFrame(title = "", onBack = onBack, accent = INKS[1]) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 80.dp)) {
             Text(
-                "Выберите фото, а затем внизу — стиль, оживление и вещи для примерки.",
+                "Выберите фото, а затем под кнопкой ⚙ — стиль, оживление и вещи для примерки.",
                 style = BodyStyle.copy(color = Color.White.copy(alpha = 0.8f)),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
@@ -52,7 +52,6 @@ private fun ColumnScope.PhotoNeon() {
     var busy by remember { mutableStateOf(false) }
     var faces by remember { mutableStateOf<List<FaceMap>>(emptyList()) }
     var faceNote by remember { mutableStateOf("") }
-    var menu by remember { mutableIntStateOf(-1) }
     var glasses by remember { mutableIntStateOf(0) }
     var hat by remember { mutableIntStateOf(0) }
     var scarf by remember { mutableIntStateOf(0) }
@@ -101,45 +100,30 @@ private fun ColumnScope.PhotoNeon() {
         val bmp = result
         if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
         else PhotoStage(bmp, faces, alive, power, busy, wear, Modifier.fillMaxSize().padding(12.dp))
+        SidePanel {
+            Drop("стиль", STYLES, style, INKS[2]) { style = it }
+            Drop("оживить", ALIVE, alive, INKS[0]) { alive = it }
+            Drop("очки", GLASSES_NAMES, glasses, INKS[3]) { glasses = it }
+            Drop("шапка", HAT_NAMES, hat, INKS[1]) { hat = it }
+            Drop("шарф", SCARF_NAMES, scarf, INKS[2]) { scarf = it }
+        }
     }
     if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
 
-    // меню эффектов внизу: ряд вариантов открывается над рядом разделов
-    val menus = listOf("стиль" to STYLES, "оживить" to ALIVE, "очки" to GLASSES_NAMES, "шапка" to HAT_NAMES, "шарф" to SCARF_NAMES)
-    val chosen = listOf(style, alive, glasses, hat, scarf)
-    if (menu >= 0) {
-        MenuRow {
-            menus[menu].second.forEachIndexed { i, name ->
-                RelaxChip(name, i == chosen[menu], INKS[2]) {
-                    when (menu) {
-                        0 -> style = i
-                        1 -> alive = i
-                        2 -> glasses = i
-                        3 -> hat = i
-                        else -> scarf = i
-                    }
-                    Unit
-                }
-            }
-        }
-    }
-    if (menu == 0 && style > 0) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (style > 0) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("сила стиля", style = BodyStyle.copy(color = Color.White))
         Slider(
             value = amount, onValueChange = { amount = it }, onValueChangeFinished = { applied = amount },
             valueRange = 0.2f..1f, modifier = Modifier.weight(1f).padding(start = 8.dp)
         )
     }
-    if (menu == 1 && alive > 0) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (alive > 0) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("мягко", style = BodyStyle.copy(color = Color.White))
         Slider(value = power, onValueChange = { power = it }, valueRange = 0.3f..1.8f, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
         Text("сильно", style = BodyStyle.copy(color = INKS[1]))
     }
     MenuRow {
         RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-        menus.forEachIndexed { i, entry ->
-            RelaxChip(entry.first, menu == i, INKS[0]) { menu = if (menu == i) -1 else i }
-        }
         RelaxChip("сбросить", false, INKS[1]) { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; glasses = 0; hat = 0; scarf = 0 }
     }
 }

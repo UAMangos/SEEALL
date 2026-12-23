@@ -40,7 +40,7 @@ import kotlin.math.sin
 
 private class Ink(val color: Color, val width: Float, val effect: Int) { val pts = ArrayList<Offset>() }
 
-private val MOTIONS = listOf("поток", "молния", "спираль", "огонь", "комета", "сияние", "звёздная пыль", "радуга", "пульс", "стоп", "выкл")
+private val MOTIONS = listOf("поток", "молния", "спираль", "огонь", "комета", "сияние", "звёздная пыль", "радуга", "пульс", "стоп", "выкл", "вода", "дым", "плазма")
 private val WIDTHS = listOf(1.2f, 2.5f, 5f, 9f)
 private val WIDTH_NAMES = listOf("тонкая", "средняя", "толстая", "жирная")
 internal val INKS = listOf(Color(0xFF00F3FF), Color(0xFFFF4FD8), Color(0xFF7CFF6B), Color(0xFFFFD54A), Color.White,
@@ -151,21 +151,7 @@ private fun DrawScope.stroke(ink: Ink, n: Int, t: Float, path: Path) {
             }
         }
         3 -> fire(pts, w, n, t)
-        4 -> {
-            build { 0f }
-            neon(path, color, w * 0.5f, 0.3f)
-            val head = (t * 55f + n * 17) % (last + 40)
-            for (j in 0 until 40) {
-                val pos = head - j
-                if (pos < 0f || pos > last) continue
-                val k = 1f - j / 40f
-                spot(along(pos), (w * 1.6f + 2f) * d * k, lerp(color, Color.White, k * k), k)
-                if (j % 4 == 1) {
-                    val off = Offset(sin(j * 2.4f + t * 6f), cos(j * 1.7f + t * 5f)) * (j * 0.5f * d)
-                    spot(along(pos) + off, 1.3f * d * k, Color.White, k)
-                }
-            }
-        }
+        4 -> comet(pts, color, w, n, t)
         5 -> {
             build { sin(it * 0.1f + t * 1.2f) * 4f * d }
             neon(path, color, w, 0.8f)
@@ -177,22 +163,7 @@ private fun DrawScope.stroke(ink: Ink, n: Int, t: Float, path: Path) {
                     pts[i], top, (6f + w - layer * 2f) * d, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
             }
         }
-        6 -> {
-            build { 0f }
-            neon(path, color, w * 0.6f, 0.45f)
-            for (i in 0..last step 2) {
-                val life = (t * (0.3f + 0.25f * noise(i)) + noise(i * 7 + n)) % 1f
-                val angle = noise(i * 3) * 6.28f + t * 0.6f
-                val at = pts[i] + Offset(cos(angle), sin(angle)) * (life * (24f + w * 5f) * d)
-                val glow = sin(3.1416f * life)
-                val r = glow * (1.5f + w * 0.5f) * d
-                val c = if (i % 6 == 0) Color.White else color
-                spot(at, r * 0.6f, c, glow)
-                val arm = r * (2f + 2f * abs(sin(t * 4f + i)))
-                drawLine(c.copy(alpha = glow), at - Offset(arm, 0f), at + Offset(arm, 0f), d, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
-                drawLine(c.copy(alpha = glow), at - Offset(0f, arm), at + Offset(0f, arm), d, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
-            }
-        }
+        6 -> particles(pts, color, w, n, t, Matter.DUST)
         7 -> {
             // переливающийся градиент скользит вдоль рисунка
             val move = (t * 90f) % (320f * d)
@@ -218,6 +189,9 @@ private fun DrawScope.stroke(ink: Ink, n: Int, t: Float, path: Path) {
             neon(path, color, w * (1f + 0.7f * beat), 0.6f + 0.4f * beat)
         }
         9 -> { build { 0f }; neon(path, color, w) }
+        11 -> { build { 0f }; neon(path, color, w * 0.4f, 0.35f); particles(pts, Color(0xFF39B8FF), w, n, t, Matter.WATER) }
+        12 -> particles(pts, lerp(color, Color(0xFF8C93A3), 0.75f), w, n, t, Matter.SMOKE)
+        13 -> particles(pts, color, w, n, t, Matter.PLASMA)
         else -> {
             build { 0f }
             drawPath(path, color, style = Stroke((w * d).coerceAtLeast(d), cap = StrokeCap.Round, join = StrokeJoin.Round))
@@ -247,27 +221,22 @@ internal fun Drop(
     var open by remember { mutableStateOf(false) }
     Box {
         RelaxChip(if (checked == null) "$title: ${options[selected]} ▾" else "$title ▾", open, color) { open = true }
-        // компактное меню в две колонки рядом с кнопкой
+        // список открывается вниз, по одному пункту в строке
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.background(Color(0xFF0B1120))) {
-            options.indices.chunked(2).forEach { pair ->
-                Row(Modifier.padding(horizontal = 4.dp)) {
-                    pair.forEach { i ->
-                        val on = checked?.get(i) ?: (i == selected)
-                        Row(
-                            Modifier.width(116.dp).padding(2.dp).clip(RoundedCornerShape(8.dp))
-                                .background(if (on) color.copy(alpha = 0.22f) else Color.Transparent)
-                                .clickable {
-                                    onPick(i)
-                                    if (checked == null) open = false
-                                }
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (swatches != null) Box(Modifier.size(12.dp).clip(CircleShape).background(swatches[i]))
-                            Text(options[i], color = if (on) color else Color.White, fontSize = 13.sp, maxLines = 1)
+            options.indices.forEach { i ->
+                val on = checked?.get(i) ?: (i == selected)
+                Row(
+                    Modifier.width(180.dp).background(if (on) color.copy(alpha = 0.22f) else Color.Transparent)
+                        .clickable {
+                            onPick(i)
+                            if (checked == null) open = false
                         }
-                    }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (swatches != null) Box(Modifier.size(12.dp).clip(CircleShape).background(swatches[i]))
+                    Text(options[i], color = if (on) color else Color.White, fontSize = 14.sp, maxLines = 1)
                 }
             }
         }
