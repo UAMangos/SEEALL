@@ -3,6 +3,18 @@ package com.invisible.app.ui.screens
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import android.graphics.ImageDecoder
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -65,7 +77,7 @@ private fun ColumnScope.PhotoNeon() {
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
-            source = withContext(Dispatchers.IO) {
+            val picked = withContext(Dispatchers.IO) {
                 runCatching {
                     ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
                         d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -75,6 +87,12 @@ private fun ColumnScope.PhotoNeon() {
                         .let { b -> if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false) }
                 }.getOrNull()
             }
+            if (picked != null) {
+                faces = emptyList()
+                styled = null
+                result = picked
+                source = picked
+            }
         }
     }
     LaunchedEffect(source, style) {
@@ -83,6 +101,7 @@ private fun ColumnScope.PhotoNeon() {
         busy = true
         styled = style to withContext(Dispatchers.Default) { stylize(context, src, style) }
         busy = false
+        if (style > 0 && styled?.second === src) faceNote = "Стиль не применился, попробуйте другое фото"
     }
     LaunchedEffect(styled, faces, applied) {
         val src = source ?: return@LaunchedEffect
@@ -96,10 +115,8 @@ private fun ColumnScope.PhotoNeon() {
         wear = if (src == null) null
         else withContext(Dispatchers.Default) { renderWear(src.width, src.height, faces, glasses, hat, scarf) }
     }
-    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-        val bmp = result
-        if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
-        else PhotoStage(bmp, faces, alive, power, busy, wear, Modifier.fillMaxSize().padding(12.dp))
+    var full by remember { mutableStateOf(false) }
+    val panel: @Composable BoxScope.() -> Unit = {
         SidePanel {
             Drop("стиль", STYLES, style, INKS[2]) { style = it }
             Drop("оживить", ALIVE, alive, INKS[0]) { alive = it }
@@ -107,6 +124,17 @@ private fun ColumnScope.PhotoNeon() {
             Drop("шапка", HAT_NAMES, hat, INKS[1]) { hat = it }
             Drop("шарф", SCARF_NAMES, scarf, INKS[2]) { scarf = it }
         }
+    }
+    val shot = result
+    val original = source
+    if (full && shot != null && original != null) FullPhoto(original, { full = false }, panel) { modifier ->
+        PhotoStage(shot, faces, alive, power, busy, wear, modifier)
+    }
+    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val bmp = result
+        if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
+        else if (!full) PhotoStage(bmp, faces, alive, power, busy, wear, Modifier.fillMaxSize().padding(12.dp).clickable { full = true })
+        panel()
     }
     if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
 
@@ -124,7 +152,53 @@ private fun ColumnScope.PhotoNeon() {
     }
     MenuRow {
         RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+        if (result != null) RelaxChip("⛶ весь экран", false, INKS[0]) { full = true }
         RelaxChip("сбросить", false, INKS[1]) { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; glasses = 0; hat = 0; scarf = 0 }
+    }
+}
+
+/** Фото на весь экран: щипок — масштаб, касание — скрыть кнопки, долгое нажатие — оригинал. */
+@Composable
+private fun FullPhoto(
+    original: Bitmap, onClose: () -> Unit, panel: @Composable BoxScope.() -> Unit,
+    photo: @Composable (Modifier) -> Unit
+) = Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var shift by remember { mutableStateOf(Offset.Zero) }
+    var controls by remember { mutableStateOf(true) }
+    var compare by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(
+            Modifier.fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        scale = (scale * zoom).coerceIn(1f, 5f)
+                        val mx = size.width * (scale - 1f) / 2f
+                        val my = size.height * (scale - 1f) / 2f
+                        val next = shift + pan
+                        shift = Offset(next.x.coerceIn(-mx, mx), next.y.coerceIn(-my, my))
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { controls = !controls },
+                        onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; shift = Offset.Zero },
+                        onLongPress = { compare = true },
+                        onPress = { tryAwaitRelease(); compare = false }
+                    )
+                }
+                .graphicsLayer { scaleX = scale; scaleY = scale; translationX = shift.x; translationY = shift.y }
+        ) {
+            photo(Modifier.fillMaxSize())
+            if (compare) Image(
+                original.asImageBitmap(), "оригинал",
+                Modifier.fillMaxSize().background(Color.Black), contentScale = ContentScale.Fit
+            )
+        }
+        if (controls) Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Box(Modifier.align(Alignment.TopStart).padding(8.dp)) { RelaxChip("← Назад", false, INKS[1], onClose) }
+            panel()
+        }
     }
 }
 
