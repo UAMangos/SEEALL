@@ -3,6 +3,14 @@ package com.invisible.app.ui.screens
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import android.graphics.Bitmap
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.net.Uri
+import android.provider.MediaStore
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -153,6 +161,13 @@ private fun ColumnScope.PhotoNeon() {
     MenuRow {
         RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
         if (result != null) RelaxChip("⛶ весь экран", false, INKS[0]) { full = true }
+        val ready = result
+        if (ready != null) RelaxChip("сохранить", false, INKS[2]) {
+            if (!busy) scope.launch {
+                val ok = withContext(Dispatchers.IO) { savePhoto(context, ready, wear) }
+                Toast.makeText(context, if (ok) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
+            }
+        }
         RelaxChip("сбросить", false, INKS[1]) { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; glasses = 0; hat = 0; scarf = 0 }
     }
 }
@@ -200,6 +215,26 @@ private fun FullPhoto(
             panel()
         }
     }
+}
+
+/** Пишет фото вместе с примеркой в Pictures/SEEALL; на Android 10+ разрешения не нужны. */
+private fun savePhoto(context: Context, photo: Bitmap, wear: Bitmap?): Boolean {
+    val resolver = context.contentResolver
+    var uri: Uri? = null
+    return runCatching {
+        val out = photo.copy(Bitmap.Config.ARGB_8888, true)
+        if (wear != null) Canvas(out).drawBitmap(wear, null, Rect(0, 0, out.width, out.height), Paint(Paint.FILTER_BITMAP_FLAG))
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "SEEALL_${System.currentTimeMillis()}.jpg")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SEEALL")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val target = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+        uri = target
+        resolver.openOutputStream(target)!!.use { check(out.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+        resolver.update(target, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+    }.onFailure { uri?.let { resolver.delete(it, null, null) } }.isSuccess
 }
 
 @Composable
