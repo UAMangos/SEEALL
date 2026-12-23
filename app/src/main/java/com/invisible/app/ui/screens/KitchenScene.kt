@@ -21,7 +21,7 @@ internal enum class Lost(val title: String) {
 }
 
 /** Тайник: где лежит вещь и каким цветом она сливается с фоном. */
-internal class Spot(val x: Float, val y: Float, val angle: Float, val color: Color)
+internal class Spot(val x: Float, val y: Float, val angle: Float, val color: Color, val door: Door? = null)
 
 /** По три тайника на вещь; в каждой игре выбирается один. */
 internal val SPOTS: Map<Lost, List<Spot>> = mapOf(
@@ -38,7 +38,8 @@ internal val SPOTS: Map<Lost, List<Spot>> = mapOf(
     Lost.SOCK to listOf(
         Spot(60f, 111f, 75f, Color(0xFFA9555A)),  // в узоре ковра
         Spot(31f, 13f, 160f, Color(0xFFD9B45C)),  // на люстре
-        Spot(93f, 43f, 0f, Color(0xFFB9A489))     // среди сковородок
+        Spot(93f, 43f, 0f, Color(0xFFB9A489)),    // среди сковородок
+        Spot(14f, 54f, 90f, Color(0xFFB7D3CF), Door.FRIDGE)
     ),
     Lost.PHONE to listOf(
         Spot(70f, 49f, 8f, Color(0xFF8E7B62)),    // торчит из хлебницы
@@ -56,9 +57,6 @@ internal val SPOTS: Map<Lost, List<Spot>> = mapOf(
         Spot(38f, 21f, 75f, Color(0xFFD1767A))    // на занавеске
     )
 )
-
-/** Обманки: чужой носок в горошек и старый ключ. */
-internal val DECOYS = listOf(Offset(43f, 66f), Offset(68f, 76f))
 
 private val sockPath = Path().apply {
     moveTo(-2.2f, -4.5f); lineTo(1.6f, -4.5f); lineTo(1.6f, 0.6f)
@@ -114,25 +112,27 @@ internal fun DrawScope.lostThing(thing: Lost, color: Color) {
     }
 }
 
-internal fun DrawScope.decoys() {
-    withTransform({ translate(DECOYS[0].x, DECOYS[0].y); rotate(-30f, Offset.Zero) }) {
-        drawPath(sockPath, Color(0xFF9C7FB8))
-        for (i in 0..2) drawCircle(Color.White, 0.55f, Offset(-0.4f, -3f + i * 2.2f))
-    }
-    withTransform({ translate(DECOYS[1].x, DECOYS[1].y); rotate(25f, Offset.Zero) }) {
-        val rust = Color(0xFF8B5E3C)
-        drawCircle(rust, 1.6f, Offset(-2.6f, 0f), style = Stroke(0.9f))
-        drawLine(rust, Offset(-1f, 0f), Offset(4f, 0f), 1f, StrokeCap.Round)
-        drawLine(rust, Offset(3.4f, 0f), Offset(3.4f, 1.6f), 0.9f)
+/** Обманка: чужой носок в горошек или старый ржавый ключ. */
+internal fun DrawScope.decoy(at: Offset, isKey: Boolean) {
+    withTransform({ translate(at.x, at.y); rotate(if (isKey) 25f else -30f, Offset.Zero) }) {
+        if (isKey) {
+            val rust = Color(0xFF8B5E3C)
+            drawCircle(rust, 1.6f, Offset(-2.6f, 0f), style = Stroke(0.9f))
+            drawLine(rust, Offset(-1f, 0f), Offset(4f, 0f), 1f, StrokeCap.Round)
+            drawLine(rust, Offset(3.4f, 0f), Offset(3.4f, 1.6f), 0.9f)
+        } else {
+            drawPath(sockPath, Color(0xFF9C7FB8))
+            for (i in 0..2) drawCircle(Color.White, 0.55f, Offset(-0.4f, -3f + i * 2.2f))
+        }
     }
 }
 
-private fun DrawScope.box(color: Color, x: Float, y: Float, w: Float, h: Float, r: Float = 0f) =
+internal fun DrawScope.box(color: Color, x: Float, y: Float, w: Float, h: Float, r: Float = 0f) =
     drawRoundRect(color, Offset(x, y), Size(w, h), CornerRadius(r))
 
-private fun DrawScope.dot(color: Color, x: Float, y: Float, r: Float) = drawCircle(color, r, Offset(x, y))
+internal fun DrawScope.dot(color: Color, x: Float, y: Float, r: Float) = drawCircle(color, r, Offset(x, y))
 
-private fun DrawScope.line(color: Color, x1: Float, y1: Float, x2: Float, y2: Float, w: Float) =
+internal fun DrawScope.line(color: Color, x1: Float, y1: Float, x2: Float, y2: Float, w: Float) =
     drawLine(color, Offset(x1, y1), Offset(x2, y2), w, StrokeCap.Round)
 
 /** Задний план: стены, мебель и отвлекающие мелочи. Рисуется один раз в картинку. */

@@ -67,7 +67,7 @@ internal fun beep(from: Float, to: Float, ms: Int, noise: Float = 0f) {
     }
 }
 
-private const val GAME_SECONDS = 90f
+private const val GAME_SECONDS = 150f
 private const val HINT_AFTER = 15f
 private const val PENALTY = 5f
 
@@ -98,11 +98,13 @@ fun GamesScreen(onBack: () -> Unit) {
     val tts = remember { TextToSpeech(context.applicationContext) {} }
     val sounds = remember { GameSounds() }
 
-    val hidden = remember { mutableStateMapOf<Lost, Spot>() }
+    val hidden = remember { mutableStateMapOf<Lost, Pair<Room, Spot>>() }
+    val openDoors = remember { mutableStateListOf<Door>() }
+    var room by remember { mutableStateOf(Room.KITCHEN) }
     var running by remember { mutableStateOf(false) }
     var played by remember { mutableStateOf(false) }
     var left by remember { mutableFloatStateOf(GAME_SECONDS) }
-    var say by remember { mutableStateOf("Кухня. Утро понедельника. Найдите всё до выхода.") }
+    var say by remember { mutableStateOf("Вещи разбросаны по трём комнатам. Найдите всё до выхода.") }
     var sayId by remember { mutableIntStateOf(0) }
     var idle by remember { mutableFloatStateOf(0f) }
     var misses by remember { mutableIntStateOf(0) }
@@ -147,7 +149,18 @@ fun GamesScreen(onBack: () -> Unit) {
 
     fun start() {
         hidden.clear()
-        Lost.entries.forEach { hidden[it] = SPOTS.getValue(it).random() }
+        openDoors.clear()
+        room = Room.KITCHEN
+        // в каждой комнате по две вещи, какие именно — решает случай
+        Lost.entries.shuffled().forEachIndexed { i, thing ->
+            val place = Room.entries[i % Room.entries.size]
+            val spot = when (place) {
+                Room.KITCHEN -> SPOTS.getValue(thing).random()
+                Room.HALL -> HALL_SPOTS.getValue(thing)
+                Room.BEDROOM -> BEDROOM_SPOTS.getValue(thing)
+            }
+            hidden[thing] = place to spot
+        }
         left = GAME_SECONDS
         idle = 0f
         misses = 0
@@ -201,6 +214,11 @@ fun GamesScreen(onBack: () -> Unit) {
 
     val seconds by remember { derivedStateOf { left.toInt() } }
 
+    /** Видна ли вещь: спрятанная внутри — только когда открыто, лежащая снаружи — пока её не закрыли дверцей. */
+    fun visible(spot: Spot): Boolean =
+        if (spot.door != null) spot.door in openDoors
+        else openDoors.none { it.room == room && it.contains(Offset(spot.x, spot.y)) }
+
     RelaxFrame(title = "Утро понедельника", onBack = onBack, accent = Color(0xFFFFD54A)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 72.dp)) {
             Lost.entries.chunked(3).forEach { row ->
@@ -223,6 +241,11 @@ fun GamesScreen(onBack: () -> Unit) {
                     }
                 }
             }
+            Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Room.entries.forEach { r ->
+                    RelaxChip(r.title, r == room, Color(0xFF00F3FF)) { room = r }
+                }
+            }
             Text(
                 "⏱ $seconds",
                 modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -243,10 +266,13 @@ fun GamesScreen(onBack: () -> Unit) {
                                 val grab = maxOf(5.5f, 22.dp.toPx() / scale)
                                 fun distance(x: Float, y: Float) = hypot(p.x - x, p.y - y)
                                 val hit = hidden.entries
-                                    .minByOrNull { distance(it.value.x, it.value.y) }
-                                    ?.takeIf { distance(it.value.x, it.value.y) < grab }
+                                    .filter { it.value.first == room && visible(it.value.second) }
+                                    .minByOrNull { distance(it.value.second.x, it.value.second.y) }
+                                    ?.takeIf { distance(it.value.second.x, it.value.second.y) < grab }
+                                val door = Door.entries.firstOrNull { it.room == room && it.contains(p) }
                                 if (hit != null) {
-                                    flash = Offset(hit.value.x, hit.value.y)
+                                    val spot = hit.value.second
+                                    flash = Offset(spot.x, spot.y)
                                     flashLife = 1f
                                     idle = 0f
                                     misses = 0
@@ -258,7 +284,16 @@ fun GamesScreen(onBack: () -> Unit) {
                                         flashLife = 0f
                                         speak("Успел! Осталось ${left.toInt()} секунд. Жена в шоке.", 1.1f)
                                     }
-                                } else if (DECOYS.any { distance(it.x, it.y) < 5.5f }) {
+                                } else if (door != null) {
+                                    // действие в сцене: не промах
+                                    if (door !in openDoors) {
+                                        openDoors.add(door)
+                                        say = door.action
+                                        sounds.miss()
+                                    } else if (!door.once) {
+                                        openDoors.remove(door)
+                                    }
+                                } else if (decoysIn(room).any { distance(it.first.x, it.first.y) < 5.5f }) {
                                     miss("Жена: Это не твоё! Смотри внимательнее.")
                                 } else {
                                     miss(null)
@@ -266,7 +301,8 @@ fun GamesScreen(onBack: () -> Unit) {
                             }
                         }
                         .drawWithCache {
-                            // кухня рисуется в две картинки один раз, а не каждый кадр
+                            // комната рисуется в две картинки один раз и заново только при смене комнаты
+                            val shownRoom = room
                             fun layer(draw: DrawScope.() -> Unit): ImageBitmap {
                                 val image = ImageBitmap(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
                                 CanvasDrawScope().draw(this, layoutDirection, androidx.compose.ui.graphics.Canvas(image), size) {
@@ -274,24 +310,32 @@ fun GamesScreen(onBack: () -> Unit) {
                                 }
                                 return image
                             }
-                            val back = layer { kitchenBack() }
-                            val front = layer { kitchenFront() }
+                            val back = layer { roomBack(shownRoom) }
+                            val front = layer { roomFront(shownRoom) }
                             onDrawBehind {
                                 drawImage(back)
-                                inScene {
-                                    hidden.forEach { (thing, spot) ->
-                                        withTransform({
-                                            translate(spot.x, spot.y)
-                                            rotate(spot.angle, Offset.Zero)
-                                        }) { lostThing(thing, spot.color) }
+                                fun DrawScope.things(inside: Boolean) {
+                                    hidden.forEach { (thing, place) ->
+                                        val spot = place.second
+                                        if (place.first == shownRoom && (spot.door != null) == inside && visible(spot)) {
+                                            withTransform({
+                                                translate(spot.x, spot.y)
+                                                rotate(spot.angle, Offset.Zero)
+                                            }) { lostThing(thing, spot.color) }
+                                        }
                                     }
-                                    decoys()
+                                }
+                                inScene {
+                                    things(false)
+                                    decoysIn(shownRoom).forEach { decoy(it.first, it.second) }
                                 }
                                 drawImage(front)
                                 inScene {
-                                    // подсказка: после паузы без находок одна вещь слегка блестит
+                                    openDoors.forEach { if (it.room == shownRoom) opened(it) }
+                                    things(true)
+                                    // подсказка: после паузы без находок блестит вещь или место, где она спрятана
                                     if (running && idle > HINT_AFTER) {
-                                        hidden.values.firstOrNull()?.let {
+                                        hidden.values.firstOrNull { it.first == shownRoom }?.second?.let {
                                             val glow = 0.5f + 0.5f * sin(idle * 3f)
                                             drawCircle(Color.White.copy(alpha = 0.3f * glow), 3f + 2f * glow, Offset(it.x, it.y))
                                         }
