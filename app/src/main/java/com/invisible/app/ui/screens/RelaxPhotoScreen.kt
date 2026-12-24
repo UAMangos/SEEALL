@@ -78,13 +78,19 @@ private fun ColumnScope.PhotoNeon() {
     var making by remember { mutableStateOf(false) }
     var faces by remember { mutableStateOf<List<FaceMap>>(emptyList()) }
     var faceNote by remember { mutableStateOf("") }
+    var off by remember { mutableStateOf(emptySet<Int>()) }
+    var zone by remember { mutableIntStateOf(0) }
+    var mask by remember { mutableStateOf<Pair<Bitmap, FloatArray?>?>(null) }
     LaunchedEffect(source) {
         val src = source ?: return@LaunchedEffect
         faces = emptyList()
         faceNote = "Ищу лицо…"
         alive = 0
-        faces = findFaces(context, src)
-        faceNote = if (faces.isEmpty()) "Лицо не найдено: нужно фото анфас при хорошем свете" else "Найдено лиц: ${faces.size}"
+        off = emptySet()
+        val seen = lookAtFaces(context, src)
+        faces = seen.first
+        faceNote = seen.second
+
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
@@ -114,32 +120,52 @@ private fun ColumnScope.PhotoNeon() {
         busy = false
         if (style > 0 && styled?.second === src) faceNote = "Стиль не применился, попробуйте другое фото"
     }
-    LaunchedEffect(styled, faces, applied) {
+    LaunchedEffect(source, zone) {
+        val src = source ?: return@LaunchedEffect
+        if (zone > 0 && mask?.first !== src) {
+            val values = personMask(src)
+            mask = src to values
+            if (values == null) faceNote = "Не удалось отделить человека от фона"
+        }
+    }
+    LaunchedEffect(styled, faces, applied, zone, mask) {
         val src = source ?: return@LaunchedEffect
         val ready = styled
         if (ready == null) {
             if (result == null || result?.width != src.width || result?.height != src.height) result = src
-        } else result = withContext(Dispatchers.Default) { blendStyle(src, ready.second, ready.first, applied, faces) }
+        } else {
+            val cut = if (zone > 0 && ready.first > 0) mask?.takeIf { it.first === src }?.second else null
+            result = withContext(Dispatchers.Default) {
+                val whole = blendStyle(src, ready.second, ready.first, applied, faces)
+                if (cut == null) whole else styleZone(src, whole, cut, zone)
+            }
+        }
     }
     var full by remember { mutableStateOf(false) }
+    var frames by remember { mutableStateOf(true) }
+    val chosen = remember(faces, off) { faces.filterIndexed { i, _ -> i !in off } }
     val panel: @Composable BoxScope.() -> Unit = {
         SidePanel {
             Section("стиль", STYLES.drop(1), style - 1, INKS[2]) { style = if (style == it + 1) 0 else it + 1 }
+            if (style > 0) Section("где стиль", listOf("весь кадр", "только фон", "только человек"), zone, INKS[3]) { zone = it }
             // номера движений; «всё вместе» (5) убрано, оно повторяло остальные
             val moves = if (faces.isEmpty()) listOf(4) else listOf(1, 2, 3, 6, 4)
             Section("движение", moves.map { ALIVE[it] }, moves.indexOf(alive), INKS[0]) { alive = if (alive == moves[it]) 0 else moves[it] }
         }
     }
-    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f }
+    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; zone = 0 }
     val shot = result
     val original = source
     if (full && shot != null && original != null) FullPhoto(original, { full = false }, resetAll, panel) { modifier ->
-        PhotoStage(shot, faces, alive, power, busy, modifier)
+        PhotoStage(shot, chosen, alive, power, busy, modifier)
     }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         val bmp = result
         if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
-        else if (!full) PhotoStage(bmp, faces, alive, power, busy, Modifier.fillMaxSize().padding(12.dp).clickable { full = true })
+        else if (!full) {
+            PhotoStage(bmp, chosen, alive, power, busy, Modifier.fillMaxSize().padding(12.dp))
+            FaceFrames(bmp, faces, off, frames, { off = if (it in off) off - it else off + it }, { full = true }, Modifier.fillMaxSize().padding(12.dp))
+        }
         panel()
     }
     if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
@@ -178,7 +204,7 @@ private fun ColumnScope.PhotoNeon() {
                         choose = false
                         making = true
                         scope.launch {
-                            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, faces, alive, power) }
+                            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, chosen, alive, power) }
                             making = false
                             Toast.makeText(context, if (ok) "GIF сохранён в Галерею, альбом SEEALL" else "Не удалось создать GIF", Toast.LENGTH_SHORT).show()
                         }
@@ -186,6 +212,7 @@ private fun ColumnScope.PhotoNeon() {
                 )
             }
         }
+        if (faces.isNotEmpty()) RelaxChip("рамки", frames, INKS[0]) { frames = !frames }
         RelaxChip("выкл. эффекты", false, INKS[3], resetAll)
     }
 }

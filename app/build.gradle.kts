@@ -98,6 +98,7 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.play.services.location)
     implementation("com.google.mlkit:face-detection:16.1.7")
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
     // 478 точек лица (Apache 2.0), версия как в официальном примере Google
     implementation("com.google.mediapipe:tasks-vision:1.4.0")
     implementation("jp.co.cyberagent.android:gpuimage:2.1.0")
