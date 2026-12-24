@@ -1,6 +1,7 @@
 package com.invisible.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,9 +15,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.unit.sp
 import com.invisible.app.ui.components.Neon3DButton
+
+/** Ставит панель слева от кнопки раздела и не даёт ей выйти за экран. */
+private object SideOfAnchor : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize
+    ) = IntOffset(
+        (anchorBounds.left - popupContentSize.width - 16).coerceAtLeast(0),
+        anchorBounds.top.coerceAtMost(windowSize.height - popupContentSize.height).coerceAtLeast(0)
+    )
+}
 
 /** Единое правое меню Relax: после выбора пункта сворачивается. */
 internal class RelaxMenu {
@@ -26,20 +43,30 @@ internal class RelaxMenu {
     @Composable
     fun Group(title: String, value: String, color: Color, content: @Composable ColumnScope.() -> Unit) {
         val shown = group == title
-        Column(Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))) {
+        Box {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(if (shown) color.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.06f))
                     .clickable { group = if (shown) "" else title }
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Text(if (shown) "▶" else "◀", color = color, fontSize = 10.sp, modifier = Modifier.padding(end = 6.dp))
                 Column(Modifier.weight(1f)) {
                     Text(title, color = color, fontSize = 12.sp, maxLines = 1)
-                    if (value.isNotEmpty()) Text(value, color = Color.White, fontSize = 14.sp, maxLines = 1)
+                    if (value.isNotEmpty()) Text(value, color = Color.White, fontSize = 13.sp, maxLines = 1)
                 }
-                Text(if (shown) "▲" else "▼", color = color, fontSize = 11.sp)
             }
-            if (shown) Column(Modifier.padding(horizontal = 4.dp), content = content)
+            // список выезжает сбоку, слева от меню
+            if (shown) Popup(popupPositionProvider = SideOfAnchor) {
+                Column(
+                    Modifier.width(170.dp).heightIn(max = 360.dp)
+                        .background(Color(0xF50A1122), RoundedCornerShape(16.dp))
+                        .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                        .verticalScroll(rememberScrollState()).padding(6.dp),
+                    content = content
+                )
+            }
         }
     }
 
@@ -78,7 +105,7 @@ internal fun BoxScope.RightMenu(menu: RelaxMenu, content: @Composable RelaxMenu.
             horizontalPadding = 12.dp, verticalPadding = 7.dp
         ) { Text(if (menu.open) "✕ закрыть" else "☰ меню", color = Color.White, fontSize = 13.sp, maxLines = 1) }
         if (menu.open) Column(
-            Modifier.width(210.dp).weight(1f, fill = false)
+            Modifier.width(140.dp).weight(1f, fill = false)
                 .background(Color(0xF00A1122), RoundedCornerShape(16.dp))
                 .verticalScroll(rememberScrollState()).padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)

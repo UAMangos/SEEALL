@@ -176,6 +176,13 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
                 val t = time.value
                 lines.forEachIndexed { n, ink -> stroke(ink, n, t, path) }
             }
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                RelaxChip("↶ отменить штрих", false, INKS[0]) { lines.removeLastOrNull(); version++ }
+                RelaxChip("✕ очистить всё", false, INKS[1]) { lines.clear(); version++ }
+            }
             RightMenu(menu) {
                 val motion = MOTIONS.indexOfFirst { it.first == effect }
                 Group("цвет", INK_NAMES.getOrElse(INKS.indexOf(color)) { "" }, color) {
@@ -187,13 +194,6 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
                 Group("эффект", if (motion >= 0) MOTIONS[motion].second else "без эффекта", INKS[2]) {
                     Item("без эффекта", effect == -1, INKS[2]) { effect = -1 }
                     MOTIONS.forEach { (id, name) -> Item(name, effect == id, INKS[2]) { effect = id } }
-                    Item("убрать со всего рисунка", false, INKS[3]) {
-                        effect = -1; lines.forEach { it.effect = -1 }; version++
-                    }
-                }
-                Group("рисунок", "", INKS[1]) {
-                    Item("отменить штрих", false, INKS[0]) { lines.removeLastOrNull(); version++ }
-                    Item("очистить всё", false, INKS[1]) { lines.clear(); version++ }
                 }
                 Item(if (full) "свернуть экран" else "⛶ весь экран", false, INKS[2]) { full = !full }
             }

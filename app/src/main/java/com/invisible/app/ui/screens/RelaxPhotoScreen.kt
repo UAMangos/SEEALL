@@ -280,7 +280,7 @@ private fun ColumnScope.PhotoNeon() {
                 Item("неон-контур", rim, INKS[0]) { rim = !rim }
             }
             if (faces.isNotEmpty()) Item("рамки лиц", frames, INKS[0]) { frames = !frames }
-            Group("сохранить и отправить", if (making) "сохраняю…" else "", INKS[1]) {
+            Group("сохранить", if (making) "сохраняю…" else "", INKS[1]) {
                 Item("сохранить JPG", false, INKS[2]) {
                     if (!busy && !making) export { toast(if (it != null) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить") }
                 }
