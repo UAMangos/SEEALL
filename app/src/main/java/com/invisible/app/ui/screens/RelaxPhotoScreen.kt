@@ -89,6 +89,27 @@ private fun ColumnScope.PhotoNeon() {
     var crop by remember { mutableIntStateOf(0) }
     var tone by remember { mutableStateOf(Tone()) }
     var colors by remember { mutableStateOf(false) }
+    var backdrop by remember { mutableIntStateOf(0) }
+    var ownUri by remember { mutableStateOf<Uri?>(null) }
+    var own by remember { mutableStateOf<Bitmap?>(null) }
+    var rim by remember { mutableStateOf(false) }
+    var glow by remember { mutableStateOf<Pair<Bitmap, Bitmap>?>(null) }
+    val ownPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) { ownUri = uri; backdrop = 1; portrait = false }
+    }
+    LaunchedEffect(ownUri) {
+        val uri = ownUri ?: return@LaunchedEffect
+        own = withContext(Dispatchers.IO) { runCatching { decodePhoto(context, uri, 1280) }.getOrNull() }
+        if (own == null) faceNote = "Не удалось открыть фон"
+    }
+    LaunchedEffect(mask, rim) {
+        val m = mask ?: return@LaunchedEffect
+        val values = m.second ?: return@LaunchedEffect
+        if (rim && glow?.first !== m.first) {
+            glow = m.first to withContext(Dispatchers.Default) { neonRim(values, m.first.width, m.first.height) }
+        }
+    }
+    val edge = if (rim) glow?.takeIf { it.first === source }?.second else null
     LaunchedEffect(source) {
         val src = source ?: return@LaunchedEffect
         faces = emptyList()
@@ -128,15 +149,15 @@ private fun ColumnScope.PhotoNeon() {
         busy = false
         if (style > 0 && styled?.second === src) faceNote = "Стиль не применился, попробуйте другое фото"
     }
-    LaunchedEffect(source, zone, portrait) {
+    LaunchedEffect(source, zone, portrait, backdrop, rim) {
         val src = source ?: return@LaunchedEffect
-        if ((zone > 0 || portrait) && mask?.first !== src) {
+        if ((zone > 0 || portrait || backdrop > 0 || rim) && mask?.first !== src) {
             val values = personMask(src)
             mask = src to values
             if (values == null) faceNote = "Не удалось отделить человека от фона"
         }
     }
-    LaunchedEffect(styled, faces, applied, zone, mask, portrait, tone) {
+    LaunchedEffect(styled, faces, applied, zone, mask, portrait, tone, backdrop, own) {
         val src = source ?: return@LaunchedEffect
         val ready = styled
         if (ready == null) {
@@ -144,7 +165,7 @@ private fun ColumnScope.PhotoNeon() {
         } else {
             val person = mask?.takeIf { it.first === src }?.second
             result = withContext(Dispatchers.Default) {
-                composePhoto(src, src, ready.second, ready.first, applied, faces, zone, person, portrait, tone)
+                composePhoto(src, src, ready.second, ready.first, applied, faces, zone, person, portrait, tone, backdrop, own)
             }
         }
     }
@@ -160,7 +181,7 @@ private fun ColumnScope.PhotoNeon() {
             Section("движение", moves.map { ALIVE[it] }, moves.indexOf(alive), INKS[0]) { alive = if (alive == moves[it]) 0 else moves[it] }
         }
     }
-    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; zone = 0; portrait = false; tone = Tone() }
+    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; zone = 0; portrait = false; tone = Tone(); backdrop = 0; rim = false }
     // крупный снимок для «сохранить» и «поделиться»
     fun export(then: (Uri?) -> Unit) {
         val uri = origin ?: return
@@ -168,17 +189,24 @@ private fun ColumnScope.PhotoNeon() {
         val shown = result ?: return
         val layer = styled
         val person = mask?.takeIf { it.first === src }?.second
+        val line = edge
         making = true
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
                 // если памяти на крупную копию не хватит, берём то, что на экране
                 val big = runCatching {
+                    val wall = if (backdrop == 1) ownUri?.let { decodePhoto(context, it, 4096) } else null
                     composePhoto(
                         decodePhoto(context, uri, 4096, turns, crop), src, layer?.second, layer?.first ?: 0,
-                        applied, faces, zone, person, portrait, tone
+                        applied, faces, zone, person, portrait, tone, backdrop, wall
                     )
                 }.getOrNull()
-                savePhoto(context, big ?: shown)
+                var ready = big ?: shown
+                if (line != null) {
+                    ready = ready.copy(Bitmap.Config.ARGB_8888, true)
+                    stampRim(ready, line, 1f)
+                }
+                savePhoto(context, ready)
             }
             making = false
             then(saved)
@@ -188,12 +216,14 @@ private fun ColumnScope.PhotoNeon() {
     val original = source
     if (full && shot != null && original != null) FullPhoto(original, { full = false }, resetAll, panel) { modifier ->
         PhotoStage(shot, chosen, alive, power, busy, modifier)
+        if (edge != null) NeonRim(edge, modifier)
     }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         val bmp = result
         if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
         else if (!full) {
             PhotoStage(bmp, chosen, alive, power, busy, Modifier.fillMaxSize().padding(12.dp))
+            if (edge != null) NeonRim(edge, Modifier.fillMaxSize().padding(12.dp))
             FaceFrames(bmp, faces, off, frames, { off = if (it in off) off - it else off + it }, { full = true }, Modifier.fillMaxSize().padding(12.dp))
         }
         panel()
@@ -236,13 +266,13 @@ private fun ColumnScope.PhotoNeon() {
                     }
                 })
                 DropdownMenuItem(
-                    text = { Text(if (alive > 0) "GIF (анимация)" else "GIF — сначала включите «оживить»") },
-                    enabled = alive > 0,
+                    text = { Text(if (alive > 0 || edge != null) "GIF (анимация)" else "GIF — включите движение или контур") },
+                    enabled = alive > 0 || edge != null,
                     onClick = {
                         choose = false
                         making = true
                         scope.launch {
-                            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, chosen, alive, power) }
+                            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, chosen, alive, power, edge) }
                             making = false
                             Toast.makeText(context, if (ok) "GIF сохранён в Галерею, альбом SEEALL" else "Не удалось создать GIF", Toast.LENGTH_SHORT).show()
                         }
@@ -261,7 +291,21 @@ private fun ColumnScope.PhotoNeon() {
             RelaxChip("обрезка: " + CROPS[crop], crop > 0, INKS[3]) { crop = (crop + 1) % CROPS.size }
             RelaxChip("цвет", colors, INKS[1]) { colors = !colors }
         }
-        if (result != null) RelaxChip("портрет", portrait, INKS[2]) { portrait = !portrait }
+        if (result != null) RelaxChip("портрет", portrait, INKS[2]) { portrait = !portrait; if (portrait) backdrop = 0 }
+        if (result != null) Box {
+            var choose by remember { mutableStateOf(false) }
+            RelaxChip("фон: " + BACKDROPS[backdrop] + " ▾", choose || backdrop > 0, INKS[3]) { choose = true }
+            DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
+                BACKDROPS.forEachIndexed { i, name ->
+                    DropdownMenuItem(text = { Text(name) }, onClick = {
+                        choose = false
+                        if (i == 1) ownPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        else { backdrop = i; if (i > 0) portrait = false }
+                    })
+                }
+            }
+        }
+        if (result != null) RelaxChip("неон-контур", rim, INKS[0]) { rim = !rim }
         if (faces.isNotEmpty()) RelaxChip("рамки", frames, INKS[0]) { frames = !frames }
         RelaxChip("выкл. эффекты", false, INKS[3], resetAll)
     }
@@ -318,7 +362,7 @@ private fun FullPhoto(
 }
 
 /** 3,6 с при 12,5 к/с; начало плавно смешано с продолжением, чтобы петля не дёргалась. */
-private fun saveGif(context: Context, photo: Bitmap, faces: List<FaceMap>, alive: Int, power: Float): Boolean =
+private fun saveGif(context: Context, photo: Bitmap, faces: List<FaceMap>, alive: Int, power: Float, rim: Bitmap?): Boolean =
     runCatching {
         val loop = 45
         val fade = 8
@@ -326,6 +370,10 @@ private fun saveGif(context: Context, photo: Bitmap, faces: List<FaceMap>, alive
         renderFrames(photo, faces, alive, power, 480, loop + fade, 12.5f) { i, frame ->
             if (i < loop) frames.add(frame.copy(Bitmap.Config.ARGB_8888, true))
             else Canvas(frames[i - loop]).drawBitmap(frame, 0f, 0f, Paint().apply { alpha = 255 - 255 * (i - loop) / fade })
+        }
+        // контур кладём после склейки петли, 4 удара на 3,6 с
+        if (rim != null) frames.forEachIndexed { i, frame ->
+            stampRim(frame, rim, 0.45f + 0.55f * (1f - (i * 4f / loop) % 1f))
         }
         saveMedia(context, "gif", "image/gif") { writeGif(it, frames, 8) } != null
     }.getOrDefault(false)

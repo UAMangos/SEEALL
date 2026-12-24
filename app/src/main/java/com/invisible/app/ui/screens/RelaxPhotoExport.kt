@@ -81,7 +81,8 @@ private fun toned(src: Bitmap, tone: Tone): Bitmap {
 /** Стиль, зона и портрет: один и тот же порядок для экрана и для сохранения. */
 internal fun composePhoto(
     base: Bitmap, preview: Bitmap, styled: Bitmap?, style: Int, amount: Float,
-    faces: List<FaceMap>, zone: Int, mask: FloatArray?, portrait: Boolean, tone: Tone
+    faces: List<FaceMap>, zone: Int, mask: FloatArray?, portrait: Boolean, tone: Tone,
+    backdrop: Int = 0, own: Bitmap? = null
 ): Bitmap {
     var out = base
     val person = mask?.let { maskBitmap(it, preview.width, preview.height) }
@@ -96,6 +97,7 @@ internal fun composePhoto(
         }
     }
     if (portrait && person != null) out = over(blurBackground(out, person), out, person)
+    if (person != null) backdropFor(backdrop, out, own)?.let { out = over(it, out, person) }
     return toned(out, tone)
 }
 
