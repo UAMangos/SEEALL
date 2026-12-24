@@ -81,10 +81,10 @@ private fun RelaxCard(section: RelaxSection, modifier: Modifier, time: () -> Flo
             val r = size.height * 0.3f
             when (section.route) {
                 // неподвижные значки не читают время и не перерисовываются каждый кадр
-                "relax_wisdom" -> books(c, r, accent)
-                "relax_mandala" -> easel(c, r, accent)
-                "relax_photo" -> photoCard(c, r, accent)
-                "relax_morse" -> morse(c, r, accent, time())
+                "relax_wisdom" -> owlIcon(c, r, accent)
+                "relax_mandala" -> paletteIcon(c, r, accent)
+                "relax_photo" -> cameraIcon(c, r, accent)
+                "relax_morse" -> telegraphIcon(c, r, accent, time())
                 else -> {
                     val t = time()
                     for (i in 0..28) {
@@ -118,66 +118,3 @@ private fun DrawScope.spark(c: Offset, s: Float, color: Color) {
     drawPath(p, color)
 }
 
-/** Мудрость: стопка книг. */
-private fun DrawScope.books(c: Offset, r: Float, accent: Color) {
-    val colors = listOf(Color(0xFF2E7BD6), Color(0xFFC0392B), Color(0xFF2E9E6B), accent)
-    colors.forEachIndexed { i, col ->
-        val w = r * (2.7f - i * 0.25f)
-        val x = c.x - w / 2f + r * (if (i % 2 == 0) -0.12f else 0.14f)
-        val y = c.y + r * (0.65f - i * 0.55f)
-        drawRoundRect(col, Offset(x, y), Size(w, r * 0.5f), CornerRadius(r * 0.1f))
-        drawRect(Color(0xFFF4EBD0), Offset(x + w * 0.8f, y + r * 0.08f), Size(w * 0.18f, r * 0.34f))
-        for (k in listOf(0.12f, 0.2f)) drawLine(Color(0xFFFFE08A), Offset(x + w * k, y), Offset(x + w * k, y + r * 0.5f), 2.dp.toPx())
-    }
-}
-
-/** Рисуем: полотно на подрамнике и одна кисть. */
-private fun DrawScope.easel(c: Offset, r: Float, accent: Color) {
-    fun at(x: Float, y: Float) = Offset(c.x + x * r, c.y + y * r)
-    val wood = Color(0xFFB07A45)
-    drawLine(wood, at(-0.9f, 0.6f), at(-1.2f, 1.4f), 3.dp.toPx(), cap = StrokeCap.Round)
-    drawLine(wood, at(0.4f, 0.6f), at(0.7f, 1.4f), 3.dp.toPx(), cap = StrokeCap.Round)
-    drawRect(Color(0xFFF7F3E8), at(-1.35f, -1.25f), Size(r * 2.2f, r * 1.9f))
-    drawRect(wood, at(-1.35f, -1.25f), Size(r * 2.2f, r * 1.9f), style = Stroke(3.dp.toPx()))
-    val paint = Path().apply {
-        moveTo(c.x - r * 1.05f, c.y + r * 0.2f)
-        cubicTo(c.x - r * 0.6f, c.y - r * 1.1f, c.x - r * 0.1f, c.y + r * 0.5f, c.x + r * 0.45f, c.y - r * 0.5f)
-    }
-    drawPath(paint, accent, style = Stroke(r * 0.24f, cap = StrokeCap.Round))
-    drawLine(Color(0xFF8A4B24), at(1.5f, 0.9f), at(0.82f, -0.05f), 5.dp.toPx(), cap = StrokeCap.Round)
-    drawLine(Color(0xFFD7DEEA), at(0.84f, -0.02f), at(0.65f, -0.28f), 7.dp.toPx())
-    drawLine(accent, at(0.66f, -0.27f), at(0.45f, -0.55f), 5.dp.toPx(), cap = StrokeCap.Round)
-}
-
-/** Фото: снимок с горами и солнцем. */
-private fun DrawScope.photoCard(c: Offset, r: Float, accent: Color) {
-    fun at(x: Float, y: Float) = Offset(c.x + x * r, c.y + y * r)
-    drawRoundRect(Color.White, at(-1.45f, -1.2f), Size(r * 2.9f, r * 2.45f), CornerRadius(r * 0.14f))
-    drawRect(Brush.verticalGradient(listOf(accent, Color(0xFFBFE9FF)), c.y - r, c.y + r * 0.7f), at(-1.27f, -1.02f), Size(r * 2.54f, r * 1.75f))
-    drawCircle(Color(0xFFFFD54A), r * 0.27f, at(0.65f, -0.55f))
-    fun hill(col: Color, x0: Float, top: Float, x1: Float, px: Float) = drawPath(Path().apply {
-        moveTo(c.x + x0 * r, c.y + r * 0.73f)
-        lineTo(c.x + px * r, c.y + top * r)
-        lineTo(c.x + x1 * r, c.y + r * 0.73f)
-        close()
-    }, col)
-    hill(Color(0xFF2F6B57), -1.27f, -0.45f, 0.55f, -0.45f)
-    hill(Color(0xFF43A36F), -0.35f, -0.1f, 1.27f, 0.5f)
-}
-
-/** Морзянка: точки и тире загораются по очереди. */
-private fun DrawScope.morse(c: Offset, r: Float, accent: Color, t: Float) {
-    val active = (t * 4f).toInt() % 9
-    var i = 0
-    for (row in 0..2) {
-        var x = c.x - r * 1.3f
-        for (k in 0..2) {
-            val dash = row == 1
-            val w = r * if (dash) 0.7f else 0.28f
-            drawRoundRect(if (i == active) Color.White else accent.copy(alpha = 0.55f),
-                Offset(x, c.y + (row - 1) * r * 0.65f - r * 0.14f), Size(w, r * 0.28f), CornerRadius(r * 0.14f))
-            x += w + r * 0.25f
-            i++
-        }
-    }
-}
