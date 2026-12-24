@@ -15,9 +15,19 @@ import kotlin.math.sin
 
 // Объёмные значки разделов Relax: стекло, металл, свет сверху слева.
 
-private fun poly(vararg p: Offset) = Path().apply {
-    moveTo(p[0].x, p[0].y)
-    for (i in 1 until p.size) lineTo(p[i].x, p[i].y)
+// Offset — value-класс, vararg для него запрещён, поэтому две перегрузки.
+private fun poly(a: Offset, b: Offset, c: Offset) = Path().apply {
+    moveTo(a.x, a.y)
+    lineTo(b.x, b.y)
+    lineTo(c.x, c.y)
+    close()
+}
+
+private fun poly(a: Offset, b: Offset, c: Offset, d: Offset) = Path().apply {
+    moveTo(a.x, a.y)
+    lineTo(b.x, b.y)
+    lineTo(c.x, c.y)
+    lineTo(d.x, d.y)
     close()
 }
 
