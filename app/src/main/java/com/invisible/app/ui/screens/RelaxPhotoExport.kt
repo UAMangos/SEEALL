@@ -3,6 +3,10 @@ package com.invisible.app.ui.screens
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
 import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.PointF
@@ -12,7 +16,7 @@ import android.graphics.Rect
 import android.net.Uri
 
 /** Открывает фото, уменьшая длинную сторону до maxSide. */
-internal fun decodePhoto(context: Context, uri: Uri, maxSide: Int): Bitmap {
+internal fun decodePhoto(context: Context, uri: Uri, maxSide: Int, turns: Int = 0, crop: Int = 0): Bitmap {
     val b = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
         d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         val k = minOf(1f, maxSide.toFloat() / maxOf(info.size.width, info.size.height))
@@ -21,13 +25,63 @@ internal fun decodePhoto(context: Context, uri: Uri, maxSide: Int): Bitmap {
             (info.size.height * k).toInt().coerceAtLeast(1)
         )
     }
-    return if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false)
+    return reshape(if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false), turns, crop)
+}
+
+internal val CROPS = listOf("как есть", "1:1", "4:5", "9:16")
+
+/** Поворот на четверти круга, потом обрезка по центру. */
+private fun reshape(src: Bitmap, turns: Int, crop: Int): Bitmap {
+    var out = if (turns % 4 == 0) src else Bitmap.createBitmap(
+        src, 0, 0, src.width, src.height, Matrix().apply { postRotate(90f * turns) }, true
+    )
+    if (crop > 0) {
+        val ratio = floatArrayOf(1f, 1f, 0.8f, 0.5625f)[crop]
+        val w = minOf(out.width, (out.height * ratio).toInt()).coerceAtLeast(1)
+        val h = minOf(out.height, (w / ratio).toInt()).coerceAtLeast(1)
+        out = Bitmap.createBitmap(out, (out.width - w) / 2, (out.height - h) / 2, w, h)
+    }
+    return out
+}
+
+/** Яркость -0.3..0.3, контраст 0.7..1.4, тепло -1..1. */
+internal data class Tone(val bright: Float = 0f, val contrast: Float = 1f, val warm: Float = 0f)
+
+/** «Авто»: растягивает тусклое фото и выравнивает среднюю яркость. */
+internal fun autoTone(photo: Bitmap): Tone {
+    val small = Bitmap.createScaledBitmap(photo, 64, 64, true)
+    val px = IntArray(4096).also { small.getPixels(it, 0, 64, 0, 0, 64, 64) }
+    val light = FloatArray(px.size) {
+        (Color.red(px[it]) * 0.299f + Color.green(px[it]) * 0.587f + Color.blue(px[it]) * 0.114f) / 255f
+    }.also { it.sort() }
+    val low = light[light.size / 50]
+    val high = light[light.size * 49 / 50]
+    val contrast = (0.9f / (high - low).coerceAtLeast(0.1f)).coerceIn(1f, 1.3f)
+    val bright = ((0.5f - (low + high) / 2f) * contrast * 0.6f).coerceIn(-0.2f, 0.2f)
+    return Tone(bright, contrast, 0f)
+}
+
+private fun toned(src: Bitmap, tone: Tone): Bitmap {
+    if (tone == Tone()) return src
+    val c = tone.contrast
+    val shift = 128f * (1f - c) + 255f * tone.bright
+    val red = 1f + 0.15f * tone.warm
+    val blue = 1f - 0.15f * tone.warm
+    val matrix = ColorMatrix(floatArrayOf(
+        c * red, 0f, 0f, 0f, shift,
+        0f, c, 0f, 0f, shift,
+        0f, 0f, c * blue, 0f, shift,
+        0f, 0f, 0f, 1f, 0f
+    ))
+    val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+    Canvas(out).drawBitmap(src, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) })
+    return out
 }
 
 /** Стиль, зона и портрет: один и тот же порядок для экрана и для сохранения. */
 internal fun composePhoto(
     base: Bitmap, preview: Bitmap, styled: Bitmap?, style: Int, amount: Float,
-    faces: List<FaceMap>, zone: Int, mask: FloatArray?, portrait: Boolean
+    faces: List<FaceMap>, zone: Int, mask: FloatArray?, portrait: Boolean, tone: Tone
 ): Bitmap {
     var out = base
     val person = mask?.let { maskBitmap(it, preview.width, preview.height) }
@@ -42,7 +96,7 @@ internal fun composePhoto(
         }
     }
     if (portrait && person != null) out = over(blurBackground(out, person), out, person)
-    return out
+    return toned(out, tone)
 }
 
 private fun maskBitmap(mask: FloatArray, w: Int, h: Int): Bitmap {

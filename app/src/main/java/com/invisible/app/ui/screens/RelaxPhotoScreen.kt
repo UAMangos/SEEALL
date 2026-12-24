@@ -7,7 +7,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.ClipData
 import android.content.ContentValues
+import android.content.Intent
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -83,6 +85,10 @@ private fun ColumnScope.PhotoNeon() {
     var mask by remember { mutableStateOf<Pair<Bitmap, FloatArray?>?>(null) }
     var portrait by remember { mutableStateOf(false) }
     var origin by remember { mutableStateOf<Uri?>(null) }
+    var turns by remember { mutableIntStateOf(0) }
+    var crop by remember { mutableIntStateOf(0) }
+    var tone by remember { mutableStateOf(Tone()) }
+    var colors by remember { mutableStateOf(false) }
     LaunchedEffect(source) {
         val src = source ?: return@LaunchedEffect
         faces = emptyList()
@@ -96,16 +102,22 @@ private fun ColumnScope.PhotoNeon() {
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
-            val picked = withContext(Dispatchers.IO) {
-                runCatching { decodePhoto(context, uri, 1280) }.getOrNull()
-            }
-            if (picked != null) {
-                faces = emptyList()
-                styled = null
-                result = picked
-                source = picked
-                origin = uri
-            }
+            turns = 0
+            crop = 0
+            origin = uri
+        }
+    }
+    LaunchedEffect(origin, turns, crop) {
+        val uri = origin ?: return@LaunchedEffect
+        val picked = withContext(Dispatchers.IO) {
+            runCatching { decodePhoto(context, uri, 1280, turns, crop) }.getOrNull()
+        }
+        if (picked == null) faceNote = "Не удалось открыть фото"
+        else {
+            faces = emptyList()
+            styled = null
+            result = picked
+            source = picked
         }
     }
     LaunchedEffect(source, style) {
@@ -124,7 +136,7 @@ private fun ColumnScope.PhotoNeon() {
             if (values == null) faceNote = "Не удалось отделить человека от фона"
         }
     }
-    LaunchedEffect(styled, faces, applied, zone, mask, portrait) {
+    LaunchedEffect(styled, faces, applied, zone, mask, portrait, tone) {
         val src = source ?: return@LaunchedEffect
         val ready = styled
         if (ready == null) {
@@ -132,7 +144,7 @@ private fun ColumnScope.PhotoNeon() {
         } else {
             val person = mask?.takeIf { it.first === src }?.second
             result = withContext(Dispatchers.Default) {
-                composePhoto(src, src, ready.second, ready.first, applied, faces, zone, person, portrait)
+                composePhoto(src, src, ready.second, ready.first, applied, faces, zone, person, portrait, tone)
             }
         }
     }
@@ -148,7 +160,30 @@ private fun ColumnScope.PhotoNeon() {
             Section("движение", moves.map { ALIVE[it] }, moves.indexOf(alive), INKS[0]) { alive = if (alive == moves[it]) 0 else moves[it] }
         }
     }
-    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; zone = 0; portrait = false }
+    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; zone = 0; portrait = false; tone = Tone() }
+    // крупный снимок для «сохранить» и «поделиться»
+    fun export(then: (Uri?) -> Unit) {
+        val uri = origin ?: return
+        val src = source ?: return
+        val shown = result ?: return
+        val layer = styled
+        val person = mask?.takeIf { it.first === src }?.second
+        making = true
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                // если памяти на крупную копию не хватит, берём то, что на экране
+                val big = runCatching {
+                    composePhoto(
+                        decodePhoto(context, uri, 4096, turns, crop), src, layer?.second, layer?.first ?: 0,
+                        applied, faces, zone, person, portrait, tone
+                    )
+                }.getOrNull()
+                savePhoto(context, big ?: shown)
+            }
+            making = false
+            then(saved)
+        }
+    }
     val shot = result
     val original = source
     if (full && shot != null && original != null) FullPhoto(original, { full = false }, resetAll, panel) { modifier ->
@@ -177,6 +212,15 @@ private fun ColumnScope.PhotoNeon() {
         Slider(value = power, onValueChange = { power = it }, valueRange = 0.3f..1.8f, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
         Text("сильно", style = BodyStyle.copy(color = INKS[1]))
     }
+    if (colors && result != null) Column(Modifier.padding(horizontal = 16.dp)) {
+        ToneSlider("яркость", tone.bright, -0.3f..0.3f) { tone = tone.copy(bright = it) }
+        ToneSlider("контраст", tone.contrast, 0.7f..1.4f) { tone = tone.copy(contrast = it) }
+        ToneSlider("тепло", tone.warm, -1f..1f) { tone = tone.copy(warm = it) }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            RelaxChip("авто", false, INKS[0]) { source?.let { tone = autoTone(it) } }
+            RelaxChip("сброс цвета", false, INKS[3]) { tone = Tone() }
+        }
+    }
     MenuRow {
         RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
         if (result != null) RelaxChip("⛶ весь экран", false, INKS[0]) { full = true }
@@ -187,24 +231,8 @@ private fun ColumnScope.PhotoNeon() {
             DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
                 DropdownMenuItem(text = { Text("Фото (JPG)") }, onClick = {
                     choose = false
-                    val uri = origin
-                    val src = source
-                    val layer = styled
-                    val person = mask?.takeIf { it.first === src }?.second
-                    making = true
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) {
-                            // крупная копия оригинала; если памяти не хватит — сохраняем то, что на экране
-                            val big = runCatching {
-                                composePhoto(
-                                    decodePhoto(context, uri!!, 4096), src!!, layer?.second, layer?.first ?: 0,
-                                    applied, faces, zone, person, portrait
-                                )
-                            }.getOrNull()
-                            savePhoto(context, big ?: ready)
-                        }
-                        making = false
-                        Toast.makeText(context, if (ok) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
+                    export { uri ->
+                        Toast.makeText(context, if (uri != null) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
                     }
                 })
                 DropdownMenuItem(
@@ -221,6 +249,17 @@ private fun ColumnScope.PhotoNeon() {
                     }
                 )
             }
+        }
+        if (result != null) {
+            RelaxChip("поделиться", false, INKS[1]) {
+                if (!busy && !making) export { uri ->
+                    if (uri != null) sharePhoto(context, uri)
+                    else Toast.makeText(context, "Не удалось подготовить фото", Toast.LENGTH_SHORT).show()
+                }
+            }
+            RelaxChip("⟳ поворот", false, INKS[0]) { turns = (turns + 1) % 4 }
+            RelaxChip("обрезка: " + CROPS[crop], crop > 0, INKS[3]) { crop = (crop + 1) % CROPS.size }
+            RelaxChip("цвет", colors, INKS[1]) { colors = !colors }
         }
         if (result != null) RelaxChip("портрет", portrait, INKS[2]) { portrait = !portrait }
         if (faces.isNotEmpty()) RelaxChip("рамки", frames, INKS[0]) { frames = !frames }
@@ -288,16 +327,16 @@ private fun saveGif(context: Context, photo: Bitmap, faces: List<FaceMap>, alive
             if (i < loop) frames.add(frame.copy(Bitmap.Config.ARGB_8888, true))
             else Canvas(frames[i - loop]).drawBitmap(frame, 0f, 0f, Paint().apply { alpha = 255 - 255 * (i - loop) / fade })
         }
-        saveMedia(context, "gif", "image/gif") { writeGif(it, frames, 8) }
+        saveMedia(context, "gif", "image/gif") { writeGif(it, frames, 8) } != null
     }.getOrDefault(false)
 
 /** Пишет фото в Pictures/SEEALL; на Android 10+ разрешения не нужны. */
-private fun savePhoto(context: Context, photo: Bitmap): Boolean {
+private fun savePhoto(context: Context, photo: Bitmap): Uri? {
     val out = photo.copy(Bitmap.Config.ARGB_8888, true)
     return saveMedia(context, "jpg", "image/jpeg") { check(out.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
 }
 
-private fun saveMedia(context: Context, ext: String, mime: String, write: (OutputStream) -> Unit): Boolean {
+private fun saveMedia(context: Context, ext: String, mime: String, write: (OutputStream) -> Unit): Uri? {
     val resolver = context.contentResolver
     var uri: Uri? = null
     return runCatching {
@@ -311,7 +350,28 @@ private fun saveMedia(context: Context, ext: String, mime: String, write: (Outpu
         uri = target
         resolver.openOutputStream(target)!!.buffered().use(write)
         resolver.update(target, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-    }.onFailure { uri?.let { resolver.delete(it, null, null) } }.isSuccess
+        target
+    }.onFailure { uri?.let { resolver.delete(it, null, null) } }.getOrNull()
+}
+
+private fun sharePhoto(context: Context, uri: Uri) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "image/jpeg"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri(null, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(send, "Поделиться фото"))
+}
+
+@Composable
+private fun ToneSlider(name: String, value: Float, range: ClosedFloatingPointRange<Float>, onDone: (Float) -> Unit) {
+    var live by remember(value) { mutableFloatStateOf(value) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(name, style = BodyStyle.copy(color = Color.White), modifier = Modifier.width(96.dp))
+        Slider(value = live, onValueChange = { live = it }, onValueChangeFinished = { onDone(live) },
+            valueRange = range, modifier = Modifier.weight(1f))
+    }
 }
 
 @Composable
