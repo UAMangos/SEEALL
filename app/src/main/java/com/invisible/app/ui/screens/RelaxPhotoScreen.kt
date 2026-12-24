@@ -25,6 +25,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -110,6 +111,13 @@ private fun ColumnScope.PhotoNeon() {
         }
     }
     val edge = if (rim) glow?.takeIf { it.first === source }?.second else null
+    val strokes = remember { ArrayList<BrushStroke>() }
+    var drawn by remember { mutableIntStateOf(0) }
+    var brush by remember { mutableStateOf(false) }
+    var ink by remember { mutableStateOf(INKS[0]) }
+    // другой снимок, поворот или обрезка: старые линии уже не на своих местах
+    LaunchedEffect(origin, turns, crop) { strokes.clear(); drawn++ }
+    val hasLines = drawn >= 0 && strokes.isNotEmpty()
     LaunchedEffect(source) {
         val src = source ?: return@LaunchedEffect
         faces = emptyList()
@@ -181,7 +189,7 @@ private fun ColumnScope.PhotoNeon() {
             Section("движение", moves.map { ALIVE[it] }, moves.indexOf(alive), INKS[0]) { alive = if (alive == moves[it]) 0 else moves[it] }
         }
     }
-    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; zone = 0; portrait = false; tone = Tone(); backdrop = 0; rim = false }
+    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; zone = 0; portrait = false; tone = Tone(); backdrop = 0; rim = false; brush = false; strokes.clear(); drawn++ }
     // крупный снимок для «сохранить» и «поделиться»
     fun export(then: (Uri?) -> Unit) {
         val uri = origin ?: return
@@ -190,6 +198,7 @@ private fun ColumnScope.PhotoNeon() {
         val layer = styled
         val person = mask?.takeIf { it.first === src }?.second
         val line = edge
+        val lines = strokes.map { BrushStroke(it.color, ArrayList(it.points)) }
         making = true
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
@@ -206,6 +215,10 @@ private fun ColumnScope.PhotoNeon() {
                     ready = ready.copy(Bitmap.Config.ARGB_8888, true)
                     stampRim(ready, line, 1f)
                 }
+                if (lines.isNotEmpty()) {
+                    if (!ready.isMutable) ready = ready.copy(Bitmap.Config.ARGB_8888, true)
+                    stampStrokes(ready, lines)
+                }
                 savePhoto(context, ready)
             }
             making = false
@@ -217,6 +230,7 @@ private fun ColumnScope.PhotoNeon() {
     if (full && shot != null && original != null) FullPhoto(original, { full = false }, resetAll, panel) { modifier ->
         PhotoStage(shot, chosen, alive, power, busy, modifier)
         if (edge != null) NeonRim(edge, modifier)
+        if (hasLines) BrushLayer(shot, strokes, drawn, modifier)
     }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         val bmp = result
@@ -224,7 +238,13 @@ private fun ColumnScope.PhotoNeon() {
         else if (!full) {
             PhotoStage(bmp, chosen, alive, power, busy, Modifier.fillMaxSize().padding(12.dp))
             if (edge != null) NeonRim(edge, Modifier.fillMaxSize().padding(12.dp))
-            FaceFrames(bmp, faces, off, frames, { off = if (it in off) off - it else off + it }, { full = true }, Modifier.fillMaxSize().padding(12.dp))
+            // в режиме кисти касания достаются рисованию, а не рамкам лиц
+            if (!brush) FaceFrames(bmp, faces, off, frames, { off = if (it in off) off - it else off + it }, { full = true }, Modifier.fillMaxSize().padding(12.dp))
+            BrushLayer(
+                bmp, strokes, drawn, Modifier.fillMaxSize().padding(12.dp),
+                onStart = if (brush) { p: Offset -> strokes.add(BrushStroke(ink.toArgb()).also { it.points.add(p) }); drawn++ } else null,
+                onPoint = { p -> strokes.lastOrNull()?.points?.add(p); drawn++ }
+            )
         }
         panel()
     }
@@ -251,6 +271,11 @@ private fun ColumnScope.PhotoNeon() {
             RelaxChip("сброс цвета", false, INKS[3]) { tone = Tone() }
         }
     }
+    if (brush && result != null) MenuRow {
+        INKS.forEach { c -> RelaxChip(if (c == ink) "◉" else "●", c == ink, c) { ink = c } }
+        RelaxChip("отменить", false, INKS[0]) { strokes.removeLastOrNull(); drawn++ }
+        RelaxChip("стереть", false, INKS[1]) { strokes.clear(); drawn++ }
+    }
     MenuRow {
         RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
         if (result != null) RelaxChip("⛶ весь экран", false, INKS[0]) { full = true }
@@ -266,13 +291,14 @@ private fun ColumnScope.PhotoNeon() {
                     }
                 })
                 DropdownMenuItem(
-                    text = { Text(if (alive > 0 || edge != null) "GIF (анимация)" else "GIF — включите движение или контур") },
-                    enabled = alive > 0 || edge != null,
+                    text = { Text(if (alive > 0 || edge != null || hasLines) "GIF (анимация)" else "GIF — включите движение, контур или кисть") },
+                    enabled = alive > 0 || edge != null || hasLines,
                     onClick = {
                         choose = false
                         making = true
+                        val lines = strokes.map { BrushStroke(it.color, ArrayList(it.points)) }
                         scope.launch {
-                            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, chosen, alive, power, edge) }
+                            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, chosen, alive, power, edge, lines) }
                             making = false
                             Toast.makeText(context, if (ok) "GIF сохранён в Галерею, альбом SEEALL" else "Не удалось создать GIF", Toast.LENGTH_SHORT).show()
                         }
@@ -306,6 +332,7 @@ private fun ColumnScope.PhotoNeon() {
             }
         }
         if (result != null) RelaxChip("неон-контур", rim, INKS[0]) { rim = !rim }
+        if (result != null) RelaxChip("✎ кисть", brush, INKS[1]) { brush = !brush }
         if (faces.isNotEmpty()) RelaxChip("рамки", frames, INKS[0]) { frames = !frames }
         RelaxChip("выкл. эффекты", false, INKS[3], resetAll)
     }
@@ -362,7 +389,7 @@ private fun FullPhoto(
 }
 
 /** 3,6 с при 12,5 к/с; начало плавно смешано с продолжением, чтобы петля не дёргалась. */
-private fun saveGif(context: Context, photo: Bitmap, faces: List<FaceMap>, alive: Int, power: Float, rim: Bitmap?): Boolean =
+private fun saveGif(context: Context, photo: Bitmap, faces: List<FaceMap>, alive: Int, power: Float, rim: Bitmap?, lines: List<BrushStroke>): Boolean =
     runCatching {
         val loop = 45
         val fade = 8
@@ -375,6 +402,8 @@ private fun saveGif(context: Context, photo: Bitmap, faces: List<FaceMap>, alive
         if (rim != null) frames.forEachIndexed { i, frame ->
             stampRim(frame, rim, 0.45f + 0.55f * (1f - (i * 4f / loop) % 1f))
         }
+        // линии «рисуются» первые 60% петли, потом держатся целиком
+        if (lines.isNotEmpty()) frames.forEachIndexed { i, frame -> stampStrokes(frame, lines, minOf(1f, (i + 1) / (loop * 0.6f))) }
         saveMedia(context, "gif", "image/gif") { writeGif(it, frames, 8) } != null
     }.getOrDefault(false)
 
