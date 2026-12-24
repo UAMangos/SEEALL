@@ -25,15 +25,14 @@ internal val ALIVE = listOf("выкл", "живой портрет", "3D-пов�
 
 /** Веса движения: дыхание и моргание, поворот, улыбка, камера. */
 private val WEIGHTS = arrayOf(
-    floatArrayOf(0f, 0f, 0f, 0f), floatArrayOf(1f, 0f, 0f, 0.35f), floatArrayOf(0.3f, 1f, 0f, 0.35f),
-    floatArrayOf(0.3f, 0f, 1f, 0f), floatArrayOf(0f, 0f, 0f, 1f), floatArrayOf(1f, 0.7f, 0.5f, 0.8f), floatArrayOf(0f, 0f, 0f, 0f)
+    floatArrayOf(0f, 0f, 0f, 0f), floatArrayOf(1f, 0f, 0f, 0f), floatArrayOf(0f, 1f, 0f, 0f),
+    floatArrayOf(0f, 0f, 1f, 0f), floatArrayOf(0f, 0f, 0f, 1f), floatArrayOf(1f, 0.7f, 0.5f, 0.8f), floatArrayOf(0f, 0f, 0f, 0f)
 )
 
 // Переходы по мотивам открытой коллекции gl-transitions (MIT), переписаны на AGSL
 private const val PHOTO_AGSL = """
 uniform shader fromImg;
 uniform shader toImg;
-uniform shader wearImg;
 uniform float lids;
 uniform float4 rect;
 uniform float t;
@@ -77,8 +76,7 @@ half4 main(float2 xy) {
     float zoom = 1.0 + cam * (0.08 + 0.06 * sin(t * 0.35));
     float2 p = mid + (xy - mid) / zoom + cam * float2(sin(t * 0.23), cos(t * 0.31)) * rect.z * 0.018;
 
-    float ph = mod(t, 4.3);
-    float blink = ph < 0.28 ? sin(ph / 0.28 * 3.14159) * min(move.x, 1.0) : 0.0;
+    float blink = 0.0;
     if (lids > 0.0) {
         // только моргание: чаще и с полным закрытием глаз, иногда дважды подряд
         float a = mod(t, 3.1);
@@ -86,9 +84,8 @@ half4 main(float2 xy) {
         blink = a < 0.34 ? sin(a / 0.34 * 3.14159) : (b > 0.0 && b < 0.34 ? sin(b / 0.34 * 3.14159) : 0.0);
         blink *= min(lids, 1.0);
     }
-    float smile = move.z * (0.5 - 0.5 * cos(t * 1.4)) + move.x * 0.25 * smoothstep(0.6, 1.0, sin(t * 0.5));
+    float smile = move.z * (0.5 - 0.5 * cos(t * 1.4));
 
-    float2 wp = p;
     for (int i = 0; i < 4; i++) {
         if (float(i) < count) {
             float4 h = head[i];
@@ -100,8 +97,6 @@ half4 main(float2 xy) {
             float depth = smoothstep(1.35, 0.0, length(q / (float2(0.85, 1.1) * w)));
             q.x -= w * depth * (move.x * 0.018 * sin(t * 0.7) + move.y * 0.11 * depth * sin(t * 0.9));
             q.y -= w * depth * (move.x * 0.012 * sin(t * 1.6) + move.y * 0.04 * depth * sin(t * 0.6));
-            // вещи двигаются вместе с головой, но не моргают и не улыбаются
-            wp += float2(q.x * ca - q.y * sa, q.x * sa + q.y * ca) - d;
             for (int side = 0; side < 2; side++) {
                 float2 ep = (side == 0 ? eyes[i].xy : eyes[i].zw) - h.xy;
                 float2 e = float2(ep.x * ca + ep.y * sa, ep.y * ca - ep.x * sa);
@@ -154,8 +149,6 @@ half4 main(float2 xy) {
         }
     }
 
-    half4 wear = wearImg.eval(wp);
-    col.rgb = wear.rgb + col.rgb * (1.0 - wear.a);
 
     if (cam > 0.0) {
         float s = uv.x + uv.y * 0.4 - fract(t * 0.11) * 2.6 + 0.5;
@@ -180,7 +173,7 @@ half4 main(float2 xy) {
 """
 
 @Composable
-internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength: Float, busy: Boolean, wear: Bitmap?, modifier: Modifier) {
+internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength: Float, busy: Boolean, modifier: Modifier) {
     val time = rememberRelaxTime()
     val shader = remember { RuntimeShader(PHOTO_AGSL) }
     val paint = remember { Paint().apply { this.shader = shader } }
@@ -200,10 +193,6 @@ internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength:
     val sameSize = old != null && old.width == new.width && old.height == new.height
     val toShader = remember(new) { clamp(new) }
     val fromShader = remember(shown) { clamp(if (sameSize) old!! else new) }
-    val empty = remember { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888) }
-    val wearShader = remember(wear) {
-        BitmapShader(wear ?: empty, Shader.TileMode.DECAL, Shader.TileMode.DECAL).apply { filterMode = BitmapShader.FILTER_MODE_LINEAR }
-    }
     val matrix = remember { Matrix() }
     val head = remember { FloatArray(16) }
     val eyes = remember { FloatArray(16) }
@@ -221,7 +210,6 @@ internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength:
         matrix.postTranslate(left, top)
         toShader.setLocalMatrix(matrix)
         fromShader.setLocalMatrix(matrix)
-        wearShader.setLocalMatrix(matrix)
         shader.setScene(faces, alive, strength, t, left, top, w, h, k, head, eyes, mouth, lid)
         shader.setFloatUniform("pr", progress.value)
         shader.setFloatUniform("kind", (turn % 4).toFloat())
@@ -229,7 +217,6 @@ internal fun PhotoStage(bmp: Bitmap, faces: List<FaceMap>, alive: Int, strength:
         shader.setFloatUniform("busy", if (busy) 1f else 0f)
         shader.setInputShader("fromImg", fromShader)
         shader.setInputShader("toImg", toShader)
-        shader.setInputShader("wearImg", wearShader)
         drawIntoCanvas { it.nativeCanvas.drawRect(left, top, left + w, top + h, paint) }
     }
 }
@@ -273,7 +260,7 @@ private fun RuntimeShader.setScene(
 
 /** Рисует кадры эффекта вне экрана на GPU и отдаёт их по одному. */
 internal fun renderFrames(
-    photo: Bitmap, faces: List<FaceMap>, alive: Int, strength: Float, wear: Bitmap?,
+    photo: Bitmap, faces: List<FaceMap>, alive: Int, strength: Float,
     maxSide: Int, count: Int, fps: Float, frame: (Int, Bitmap) -> Unit
 ) {
     val k = minOf(1f, maxSide.toFloat() / maxOf(photo.width, photo.height))
@@ -288,7 +275,6 @@ internal fun renderFrames(
     val image = input(photo, Shader.TileMode.CLAMP)
     shader.setInputShader("fromImg", image)
     shader.setInputShader("toImg", image)
-    shader.setInputShader("wearImg", input(wear ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888), Shader.TileMode.DECAL))
     shader.setFloatUniform("pr", 1f)
     shader.setFloatUniform("kind", 0f)
     shader.setFloatUniform("dark", 0f)

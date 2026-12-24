@@ -53,7 +53,7 @@ fun RelaxPhotoScreen(onBack: () -> Unit) {
     RelaxFrame(title = "", onBack = onBack, accent = INKS[1]) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 80.dp)) {
             Text(
-                "Выберите фото, а затем под кнопкой ⚙ — стиль, оживление и вещи для примерки.",
+                "Выберите фото, затем нажмите «настройки».",
                 style = BodyStyle.copy(color = Color.White.copy(alpha = 0.8f)),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
@@ -72,20 +72,17 @@ private fun ColumnScope.PhotoNeon() {
     var amount by remember { mutableFloatStateOf(1f) }
     var applied by remember { mutableFloatStateOf(1f) }
     var style by remember { mutableIntStateOf(0) }
-    var alive by remember { mutableIntStateOf(5) }
+    var alive by remember { mutableIntStateOf(0) }
     var power by remember { mutableFloatStateOf(1f) }
     var busy by remember { mutableStateOf(false) }
     var making by remember { mutableStateOf(false) }
     var faces by remember { mutableStateOf<List<FaceMap>>(emptyList()) }
     var faceNote by remember { mutableStateOf("") }
-    var glasses by remember { mutableIntStateOf(0) }
-    var hat by remember { mutableIntStateOf(0) }
-    var scarf by remember { mutableIntStateOf(0) }
-    var wear by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(source) {
         val src = source ?: return@LaunchedEffect
         faces = emptyList()
         faceNote = "Ищу лицо…"
+        alive = 0
         faces = findFaces(context, src)
         faceNote = if (faces.isEmpty()) "Лицо не найдено: нужно фото анфас при хорошем свете" else "Найдено лиц: ${faces.size}"
     }
@@ -124,31 +121,25 @@ private fun ColumnScope.PhotoNeon() {
             if (result == null || result?.width != src.width || result?.height != src.height) result = src
         } else result = withContext(Dispatchers.Default) { blendStyle(src, ready.second, ready.first, applied, faces) }
     }
-    LaunchedEffect(source, faces, glasses, hat, scarf) {
-        val src = source
-        wear = if (src == null) null
-        else withContext(Dispatchers.Default) { renderWear(src.width, src.height, faces, glasses, hat, scarf) }
-    }
     var full by remember { mutableStateOf(false) }
     val panel: @Composable BoxScope.() -> Unit = {
         SidePanel {
-            Drop("стиль", STYLES, style, INKS[2]) { style = it }
-            Drop("оживить", ALIVE, alive, INKS[0]) { alive = it }
-            Drop("очки", GLASSES_NAMES, glasses, INKS[3]) { glasses = it }
-            Drop("шапка", HAT_NAMES, hat, INKS[1]) { hat = it }
-            Drop("шарф", SCARF_NAMES, scarf, INKS[2]) { scarf = it }
+            Section("стиль", STYLES.drop(1), style - 1, INKS[2]) { style = if (style == it + 1) 0 else it + 1 }
+            // номера движений; «всё вместе» (5) убрано, оно повторяло остальные
+            val moves = if (faces.isEmpty()) listOf(4) else listOf(1, 2, 3, 6, 4)
+            Section("движение", moves.map { ALIVE[it] }, moves.indexOf(alive), INKS[0]) { alive = if (alive == moves[it]) 0 else moves[it] }
         }
     }
-    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; glasses = 0; hat = 0; scarf = 0 }
+    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f }
     val shot = result
     val original = source
     if (full && shot != null && original != null) FullPhoto(original, { full = false }, resetAll, panel) { modifier ->
-        PhotoStage(shot, faces, alive, power, busy, wear, modifier)
+        PhotoStage(shot, faces, alive, power, busy, modifier)
     }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         val bmp = result
         if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
-        else if (!full) PhotoStage(bmp, faces, alive, power, busy, wear, Modifier.fillMaxSize().padding(12.dp).clickable { full = true })
+        else if (!full) PhotoStage(bmp, faces, alive, power, busy, Modifier.fillMaxSize().padding(12.dp).clickable { full = true })
         panel()
     }
     if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
@@ -176,7 +167,7 @@ private fun ColumnScope.PhotoNeon() {
                 DropdownMenuItem(text = { Text("Фото (JPG)") }, onClick = {
                     choose = false
                     scope.launch {
-                        val ok = withContext(Dispatchers.IO) { savePhoto(context, ready, wear) }
+                        val ok = withContext(Dispatchers.IO) { savePhoto(context, ready) }
                         Toast.makeText(context, if (ok) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
                     }
                 })
@@ -187,7 +178,7 @@ private fun ColumnScope.PhotoNeon() {
                         choose = false
                         making = true
                         scope.launch {
-                            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, faces, alive, power, wear) }
+                            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, faces, alive, power) }
                             making = false
                             Toast.makeText(context, if (ok) "GIF сохранён в Галерею, альбом SEEALL" else "Не удалось создать GIF", Toast.LENGTH_SHORT).show()
                         }
@@ -195,7 +186,7 @@ private fun ColumnScope.PhotoNeon() {
                 )
             }
         }
-        RelaxChip("сбросить", false, INKS[1], resetAll)
+        RelaxChip("выкл. эффекты", false, INKS[3], resetAll)
     }
 }
 
@@ -250,22 +241,21 @@ private fun FullPhoto(
 }
 
 /** 3,6 с при 12,5 к/с; начало плавно смешано с продолжением, чтобы петля не дёргалась. */
-private fun saveGif(context: Context, photo: Bitmap, faces: List<FaceMap>, alive: Int, power: Float, wear: Bitmap?): Boolean =
+private fun saveGif(context: Context, photo: Bitmap, faces: List<FaceMap>, alive: Int, power: Float): Boolean =
     runCatching {
         val loop = 45
         val fade = 8
         val frames = ArrayList<Bitmap>()
-        renderFrames(photo, faces, alive, power, wear, 480, loop + fade, 12.5f) { i, frame ->
+        renderFrames(photo, faces, alive, power, 480, loop + fade, 12.5f) { i, frame ->
             if (i < loop) frames.add(frame.copy(Bitmap.Config.ARGB_8888, true))
             else Canvas(frames[i - loop]).drawBitmap(frame, 0f, 0f, Paint().apply { alpha = 255 - 255 * (i - loop) / fade })
         }
         saveMedia(context, "gif", "image/gif") { writeGif(it, frames, 8) }
     }.getOrDefault(false)
 
-/** Пишет фото вместе с примеркой в Pictures/SEEALL; на Android 10+ разрешения не нужны. */
-private fun savePhoto(context: Context, photo: Bitmap, wear: Bitmap?): Boolean {
+/** Пишет фото в Pictures/SEEALL; на Android 10+ разрешения не нужны. */
+private fun savePhoto(context: Context, photo: Bitmap): Boolean {
     val out = photo.copy(Bitmap.Config.ARGB_8888, true)
-    if (wear != null) Canvas(out).drawBitmap(wear, null, Rect(0, 0, out.width, out.height), Paint(Paint.FILTER_BITMAP_FLAG))
     return saveMedia(context, "jpg", "image/jpeg") { check(out.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
 }
 
@@ -287,7 +277,7 @@ private fun saveMedia(context: Context, ext: String, mime: String, write: (Outpu
 }
 
 @Composable
-private fun MenuRow(content: @Composable RowScope.() -> Unit) {
+internal fun MenuRow(content: @Composable RowScope.() -> Unit) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),

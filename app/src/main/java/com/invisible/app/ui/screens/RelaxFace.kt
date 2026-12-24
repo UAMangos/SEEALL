@@ -69,23 +69,14 @@ private fun toMap(p: List<PointF>): FaceMap {
         eyeL.first, eyeL.second, eyeR.first, eyeR.second, left, right, yaw)
 }
 
-/** Сетка не получилась: черты ставим по пропорциям рамки лица. */
-private fun approx(box: Rect): FaceMap {
-    val w = box.width().toFloat()
-    fun at(x: Float, y: Float) = PointF(box.left + x * w, box.top + y * box.height())
-    return FaceMap(at(0.31f, 0.4f), at(0.69f, 0.4f), at(0.5f, 0.62f), at(0.5f, 0.77f), at(0.33f, 0.77f), at(0.67f, 0.77f),
-        at(0.5f, 0.5f), w, box.bottom.toFloat(), 1f, 0f,
-        w * 0.18f, w * 0.07f, w * 0.18f, w * 0.07f, at(0f, 0.45f), at(1f, 0.45f), 0f)
-}
-
 private fun landmarker(context: Context, count: Int): FaceLandmarker = FaceLandmarker.createFromOptions(
     context,
     FaceLandmarker.FaceLandmarkerOptions.builder()
         .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").build())
         .setRunningMode(RunningMode.IMAGE)
         .setNumFaces(count)
-        .setMinFaceDetectionConfidence(0.35f)
-        .setMinFacePresenceConfidence(0.35f)
+        .setMinFaceDetectionConfidence(0.5f)
+        .setMinFacePresenceConfidence(0.5f)
         .build()
 )
 
@@ -120,7 +111,7 @@ internal suspend fun findFaces(context: Context, bmp: Bitmap): List<FaceMap> {
         } else {
             val mesh = runCatching { landmarker(context, 1) }.getOrNull()
             try {
-                found.map { box ->
+                found.mapNotNull { box ->
                     runCatching {
                         val m = (box.width() * 0.4f).toInt()
                         val area = Rect(box.left - m, box.top - m, box.right + m, box.bottom + m)
@@ -129,7 +120,7 @@ internal suspend fun findFaces(context: Context, bmp: Bitmap): List<FaceMap> {
                         val k = 640f / maxOf(crop.width, crop.height)
                         val big = Bitmap.createScaledBitmap(crop, (crop.width * k).toInt().coerceAtLeast(32), (crop.height * k).toInt().coerceAtLeast(32), true)
                         toMap(mesh!!.points(big, area.left.toFloat(), area.top.toFloat(), k).first())
-                    }.getOrElse { approx(box) }
+                    }.getOrNull()
                 }
             } finally {
                 mesh?.close()
