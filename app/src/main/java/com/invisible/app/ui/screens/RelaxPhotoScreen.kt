@@ -81,6 +81,8 @@ private fun ColumnScope.PhotoNeon() {
     var off by remember { mutableStateOf(emptySet<Int>()) }
     var zone by remember { mutableIntStateOf(0) }
     var mask by remember { mutableStateOf<Pair<Bitmap, FloatArray?>?>(null) }
+    var portrait by remember { mutableStateOf(false) }
+    var origin by remember { mutableStateOf<Uri?>(null) }
     LaunchedEffect(source) {
         val src = source ?: return@LaunchedEffect
         faces = emptyList()
@@ -95,20 +97,14 @@ private fun ColumnScope.PhotoNeon() {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
             val picked = withContext(Dispatchers.IO) {
-                runCatching {
-                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
-                        d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                        val k = minOf(1f, 1280f / maxOf(info.size.width, info.size.height))
-                        d.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1))
-                    }
-                        .let { b -> if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false) }
-                }.getOrNull()
+                runCatching { decodePhoto(context, uri, 1280) }.getOrNull()
             }
             if (picked != null) {
                 faces = emptyList()
                 styled = null
                 result = picked
                 source = picked
+                origin = uri
             }
         }
     }
@@ -120,24 +116,23 @@ private fun ColumnScope.PhotoNeon() {
         busy = false
         if (style > 0 && styled?.second === src) faceNote = "Стиль не применился, попробуйте другое фото"
     }
-    LaunchedEffect(source, zone) {
+    LaunchedEffect(source, zone, portrait) {
         val src = source ?: return@LaunchedEffect
-        if (zone > 0 && mask?.first !== src) {
+        if ((zone > 0 || portrait) && mask?.first !== src) {
             val values = personMask(src)
             mask = src to values
             if (values == null) faceNote = "Не удалось отделить человека от фона"
         }
     }
-    LaunchedEffect(styled, faces, applied, zone, mask) {
+    LaunchedEffect(styled, faces, applied, zone, mask, portrait) {
         val src = source ?: return@LaunchedEffect
         val ready = styled
         if (ready == null) {
             if (result == null || result?.width != src.width || result?.height != src.height) result = src
         } else {
-            val cut = if (zone > 0 && ready.first > 0) mask?.takeIf { it.first === src }?.second else null
+            val person = mask?.takeIf { it.first === src }?.second
             result = withContext(Dispatchers.Default) {
-                val whole = blendStyle(src, ready.second, ready.first, applied, faces)
-                if (cut == null) whole else styleZone(src, whole, cut, zone)
+                composePhoto(src, src, ready.second, ready.first, applied, faces, zone, person, portrait)
             }
         }
     }
@@ -153,7 +148,7 @@ private fun ColumnScope.PhotoNeon() {
             Section("движение", moves.map { ALIVE[it] }, moves.indexOf(alive), INKS[0]) { alive = if (alive == moves[it]) 0 else moves[it] }
         }
     }
-    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; zone = 0 }
+    val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; zone = 0; portrait = false }
     val shot = result
     val original = source
     if (full && shot != null && original != null) FullPhoto(original, { full = false }, resetAll, panel) { modifier ->
@@ -188,12 +183,27 @@ private fun ColumnScope.PhotoNeon() {
         val ready = result
         if (ready != null) Box {
             var choose by remember { mutableStateOf(false) }
-            RelaxChip(if (making) "GIF…" else "сохранить ▾", choose || making, INKS[2]) { if (!busy && !making) choose = true }
+            RelaxChip(if (making) "сохраняю…" else "сохранить ▾", choose || making, INKS[2]) { if (!busy && !making) choose = true }
             DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
                 DropdownMenuItem(text = { Text("Фото (JPG)") }, onClick = {
                     choose = false
+                    val uri = origin
+                    val src = source
+                    val layer = styled
+                    val person = mask?.takeIf { it.first === src }?.second
+                    making = true
                     scope.launch {
-                        val ok = withContext(Dispatchers.IO) { savePhoto(context, ready) }
+                        val ok = withContext(Dispatchers.IO) {
+                            // крупная копия оригинала; если памяти не хватит — сохраняем то, что на экране
+                            val big = runCatching {
+                                composePhoto(
+                                    decodePhoto(context, uri!!, 4096), src!!, layer?.second, layer?.first ?: 0,
+                                    applied, faces, zone, person, portrait
+                                )
+                            }.getOrNull()
+                            savePhoto(context, big ?: ready)
+                        }
+                        making = false
                         Toast.makeText(context, if (ok) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
                     }
                 })
@@ -212,6 +222,7 @@ private fun ColumnScope.PhotoNeon() {
                 )
             }
         }
+        if (result != null) RelaxChip("портрет", portrait, INKS[2]) { portrait = !portrait }
         if (faces.isNotEmpty()) RelaxChip("рамки", frames, INKS[0]) { frames = !frames }
         RelaxChip("выкл. эффекты", false, INKS[3], resetAll)
     }
