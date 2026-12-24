@@ -154,39 +154,66 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
     var width by remember { mutableIntStateOf(1) }
     var full by remember { mutableStateOf(false) }
 
+    var menu by remember { mutableStateOf(false) }
+    var group by remember { mutableIntStateOf(-1) }
+
     val board: @Composable (Modifier) -> Unit = { modifier ->
         val time = rememberRelaxTime()
         val path = remember { Path() }
-        Column(modifier) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                Canvas(Modifier.fillMaxSize().clipToBounds().pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        val ink = Ink(color, WIDTHS[width], effect).also { it.pts.add(down.position); lines.add(it) }
-                        version++
-                        drag(down.id) {
-                            if ((it.position - ink.pts.last()).getDistance() > 4.dp.toPx()) { ink.pts.add(it.position); version++ }
-                            it.consume()
+        Box(modifier) {
+            Canvas(Modifier.fillMaxSize().clipToBounds().pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    menu = false // начали рисовать: меню убирается само
+                    val ink = Ink(color, WIDTHS[width], effect).also { it.pts.add(down.position); lines.add(it) }
+                    version++
+                    drag(down.id) {
+                        if ((it.position - ink.pts.last()).getDistance() > 4.dp.toPx()) { ink.pts.add(it.position); version++ }
+                        it.consume()
+                    }
+                }
+            }) {
+                version
+                val t = time.value
+                lines.forEachIndexed { n, ink -> stroke(ink, n, t, path) }
+            }
+            Column(
+                Modifier.align(Alignment.TopEnd).padding(8.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Neon3DButton(
+                    color = INKS[0], onClick = { menu = !menu }, depth = 4.dp, cornerRadius = 12.dp,
+                    horizontalPadding = 12.dp, verticalPadding = 7.dp
+                ) { Text(if (menu) "✕ закрыть" else "☰ меню", color = Color.White, fontSize = 13.sp, maxLines = 1) }
+                if (menu) Column(
+                    Modifier.width(210.dp).weight(1f, fill = false)
+                        .background(Color(0xF00A1122), RoundedCornerShape(16.dp))
+                        .verticalScroll(rememberScrollState()).padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    fun toggle(i: Int) { group = if (group == i) -1 else i }
+                    val motion = MOTIONS.indexOfFirst { it.first == effect }
+
+                    Group("цвет", INK_NAMES.getOrElse(INKS.indexOf(color)) { "" }, color, group == 0, { toggle(0) }) {
+                        INKS.forEachIndexed { i, c -> Item(INK_NAMES[i], c == color, c, dot = true) { color = c } }
+                    }
+                    Group("толщина", WIDTH_NAMES[width], INKS[3], group == 1, { toggle(1) }) {
+                        WIDTH_NAMES.forEachIndexed { i, name -> Item(name, i == width, INKS[3]) { width = i } }
+                    }
+                    Group("эффект", if (motion >= 0) MOTIONS[motion].second else "без эффекта", INKS[2], group == 2, { toggle(2) }) {
+                        Item("без эффекта", effect == -1, INKS[2]) { effect = -1 }
+                        MOTIONS.forEach { (id, name) -> Item(name, effect == id, INKS[2]) { effect = id } }
+                        Item("убрать со всего рисунка", false, INKS[3]) {
+                            effect = -1; lines.forEach { it.effect = -1 }; version++
                         }
                     }
-                }) {
-                    version
-                    val t = time.value
-                    lines.forEachIndexed { n, ink -> stroke(ink, n, t, path) }
-                }
-                SidePanel {
-                    Section("цвет", INK_NAMES, INKS.indexOf(color), color) { color = INKS[it] }
-                    Section("толщина", WIDTH_NAMES, width, INKS[3]) { width = it }
-                    Section("эффект", MOTIONS.map { it.second }, MOTIONS.indexOfFirst { it.first == effect }, INKS[2]) {
-                        effect = if (effect == MOTIONS[it].first) -1 else MOTIONS[it].first
+                    Group("рисунок", "отмена, очистка", INKS[1], group == 3, { toggle(3) }) {
+                        Item("отменить штрих", false, INKS[0]) { lines.removeLastOrNull(); version++ }
+                        Item("очистить всё", false, INKS[1]) { lines.clear(); version++; menu = false }
                     }
+                    Item(if (full) "свернуть экран" else "⛶ весь экран", false, INKS[2]) { full = !full; menu = false }
                 }
-            }
-            MenuRow {
-                RelaxChip("отменить", false, INKS[0]) { lines.removeLastOrNull(); version++ }
-                RelaxChip("очистить", false, INKS[1]) { lines.clear(); version++ }
-                RelaxChip("выкл. эффекты", false, INKS[3]) { effect = -1; lines.forEach { it.effect = -1 }; version++ }
-                RelaxChip(if (full) "свернуть" else "⛶ весь экран", false, INKS[2]) { full = !full }
             }
         }
     }
@@ -231,5 +258,37 @@ internal fun BoxScope.SidePanel(content: @Composable ColumnScope.() -> Unit) {
                 .verticalScroll(rememberScrollState()).padding(8.dp),
             content = content
         )
+    }
+}
+
+/** Выпадающий раздел меню: в заголовке видно, что выбрано сейчас. */
+@Composable
+private fun Group(title: String, value: String, color: Color, open: Boolean, onToggle: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onToggle)
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = color, fontSize = 12.sp, maxLines = 1)
+                Text(value, color = Color.White, fontSize = 14.sp, maxLines = 1)
+            }
+            Text(if (open) "▲" else "▼", color = color, fontSize = 11.sp)
+        }
+        if (open) Column(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp), content = content)
+    }
+}
+
+@Composable
+private fun Item(name: String, selected: Boolean, color: Color, dot: Boolean = false, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .background(if (selected) color.copy(alpha = 0.3f) else Color.Transparent)
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (dot) Box(Modifier.padding(end = 8.dp).size(14.dp).background(color, CircleShape))
+        Text(name, color = Color.White, fontSize = 14.sp, maxLines = 1)
     }
 }
