@@ -81,10 +81,10 @@ private fun RelaxCard(section: RelaxSection, modifier: Modifier, time: () -> Flo
             val r = size.height * 0.3f
             when (section.route) {
                 // неподвижные значки не читают время и не перерисовываются каждый кадр
-                "relax_wisdom" -> owlIcon(c, r, accent)
-                "relax_mandala" -> paletteIcon(c, r, accent)
-                "relax_photo" -> cameraIcon(c, r, accent)
-                "relax_morse" -> telegraphIcon(c, r, accent, time())
+                "relax_wisdom" -> prismIcon(c, r, accent)
+                "relax_mandala" -> stylusIcon(c, r, accent)
+                "relax_photo" -> lensIcon(c, r, accent)
+                "relax_morse" -> signalIcon(c, r, accent, time())
                 else -> {
                     val t = time()
                     for (i in 0..28) {
