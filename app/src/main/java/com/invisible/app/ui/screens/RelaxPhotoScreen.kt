@@ -20,6 +20,9 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.unit.sp
+import com.invisible.app.ui.components.Back3DButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -55,11 +58,6 @@ import kotlinx.coroutines.withContext
 fun RelaxPhotoScreen(onBack: () -> Unit) {
     RelaxFrame(title = "", onBack = onBack, accent = INKS[1]) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 80.dp)) {
-            Text(
-                "Выберите фото, затем откройте «☰ меню» справа.",
-                style = BodyStyle.copy(color = Color.White.copy(alpha = 0.8f)),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-            )
             PhotoNeon()
         }
     }
@@ -81,7 +79,6 @@ private fun ColumnScope.PhotoNeon() {
     var making by remember { mutableStateOf(false) }
     var faces by remember { mutableStateOf<List<FaceMap>>(emptyList()) }
     var faceNote by remember { mutableStateOf("") }
-    var off by remember { mutableStateOf(emptySet<Int>()) }
     var zone by remember { mutableIntStateOf(0) }
     var mask by remember { mutableStateOf<Pair<Bitmap, FloatArray?>?>(null) }
     var portrait by remember { mutableStateOf(false) }
@@ -122,7 +119,6 @@ private fun ColumnScope.PhotoNeon() {
         faces = emptyList()
         faceNote = "Ищу лицо…"
         alive = 0
-        off = emptySet()
         val seen = lookAtFaces(context, src)
         faces = seen.first
         faceNote = seen.second
@@ -177,8 +173,6 @@ private fun ColumnScope.PhotoNeon() {
         }
     }
     var full by remember { mutableStateOf(false) }
-    var frames by remember { mutableStateOf(true) }
-    val chosen = remember(faces, off) { faces.filterIndexed { i, _ -> i !in off } }
     val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; zone = 0; portrait = false; tone = Tone(); backdrop = 0; rim = false; brush = false; strokes.clear(); drawn++ }
     // крупный снимок для «сохранить» и «поделиться»
     fun export(then: (Uri?) -> Unit) {
@@ -224,7 +218,7 @@ private fun ColumnScope.PhotoNeon() {
         making = true
         val lines = strokes.map { BrushStroke(it.color, ArrayList(it.points)) }
         scope.launch {
-            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, chosen, alive, power, edge, lines) }
+            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, faces, alive, power, edge, lines) }
             making = false
             toast(if (ok) "GIF сохранён в Галерею, альбом SEEALL" else "Не удалось создать GIF")
         }
@@ -279,7 +273,6 @@ private fun ColumnScope.PhotoNeon() {
                 }
                 Item("неон-контур", rim, INKS[0]) { rim = !rim }
             }
-            if (faces.isNotEmpty()) Item("рамки лиц", frames, INKS[0]) { frames = !frames }
             Group("сохранить", if (making) "сохраняю…" else "", INKS[1]) {
                 Item("сохранить JPG", false, INKS[2]) {
                     if (!busy && !making) export { toast(if (it != null) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить") }
@@ -294,7 +287,7 @@ private fun ColumnScope.PhotoNeon() {
     val shot = result
     val original = source
     if (full && shot != null && original != null) FullPhoto(original, { full = false }, resetAll, panel) { modifier ->
-        PhotoStage(shot, chosen, alive, power, busy, modifier)
+        PhotoStage(shot, faces, alive, power, busy, modifier)
         if (edge != null) NeonRim(edge, modifier)
         if (hasLines) BrushLayer(shot, strokes, drawn, modifier)
     }
@@ -302,10 +295,10 @@ private fun ColumnScope.PhotoNeon() {
         val bmp = result
         if (bmp == null) Text("Выберите фото", style = BodyStyle.copy(color = Color.White))
         else if (!full) {
-            PhotoStage(bmp, chosen, alive, power, busy, Modifier.fillMaxSize().padding(12.dp))
+            PhotoStage(bmp, faces, alive, power, busy, Modifier.fillMaxSize().padding(12.dp))
             if (edge != null) NeonRim(edge, Modifier.fillMaxSize().padding(12.dp))
-            // в режиме кисти касания достаются рисованию, а не рамкам лиц
-            if (!brush) FaceFrames(bmp, faces, off, frames, { off = if (it in off) off - it else off + it }, { full = true }, Modifier.fillMaxSize().padding(12.dp))
+            // касание по фото открывает весь экран; в режиме кисти касания достаются рисованию
+            if (!brush) Box(Modifier.fillMaxSize().padding(12.dp).pointerInput(Unit) { detectTapGestures { full = true } })
             BrushLayer(
                 bmp, strokes, drawn, Modifier.fillMaxSize().padding(12.dp),
                 onStart = if (brush) { p: Offset -> strokes.add(BrushStroke(ink.toArgb()).also { it.points.add(p) }); drawn++ } else null,
@@ -316,13 +309,28 @@ private fun ColumnScope.PhotoNeon() {
     }
     if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
 
-    MenuRow {
-        RelaxChip("выбрать фото", false, INKS[1]) { choosePhoto(picker) }
+    // все три кнопки помещаются по ширине экрана, без прокрутки
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        BarButton("выбрать фото", INKS[1]) { choosePhoto(picker) }
         if (result != null) {
-            RelaxChip("без эффектов", false, INKS[3], resetAll)
-            RelaxChip("⛶ весь экран", false, INKS[0]) { full = true }
+            BarButton("без эффектов", INKS[3], resetAll)
+            BarButton("⛶ весь экран", INKS[0]) { full = true }
         }
     }
+}
+
+@Composable
+private fun RowScope.BarButton(text: String, accent: Color, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Box(
+        Modifier.weight(1f).clip(shape).background(accent.copy(alpha = 0.15f))
+            .border(1.dp, accent.copy(alpha = 0.7f), shape).clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) { Text(text, style = BodyStyle.copy(color = Color.White, fontSize = 13.sp), maxLines = 1) }
 }
 
 /** Фото на весь экран: щипок — масштаб, касание — скрыть кнопки, долгое нажатие — оригинал. */
@@ -330,7 +338,9 @@ private fun ColumnScope.PhotoNeon() {
 private fun FullPhoto(
     original: Bitmap, onClose: () -> Unit, onReset: () -> Unit, panel: @Composable BoxScope.() -> Unit,
     photo: @Composable (Modifier) -> Unit
-) = Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+) {
+  val topInset = maxOf(WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), 40.dp)
+  Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
     var scale by remember { mutableFloatStateOf(1f) }
     var shift by remember { mutableStateOf(Offset.Zero) }
     var controls by remember { mutableStateOf(true) }
@@ -363,8 +373,8 @@ private fun FullPhoto(
                 Modifier.fillMaxSize().background(Color.Black), contentScale = ContentScale.Fit
             )
         }
-        if (controls) Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            Box(Modifier.align(Alignment.TopStart).padding(8.dp)) { RelaxChip("← Назад", false, INKS[1], onClose) }
+        if (controls) Box(Modifier.fillMaxSize().padding(top = topInset).navigationBarsPadding()) {
+            Box(Modifier.align(Alignment.TopStart).padding(8.dp)) { Back3DButton(onClick = onClose, color = INKS[1]) }
             panel()
             Text(
                 "без эффектов", color = Color.White,
@@ -373,6 +383,7 @@ private fun FullPhoto(
             )
         }
     }
+  }
 }
 
 /** 3,6 с при 12,5 к/с; начало плавно смешано с продолжением, чтобы петля не дёргалась. */

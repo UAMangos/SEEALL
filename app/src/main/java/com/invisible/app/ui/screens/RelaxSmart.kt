@@ -27,7 +27,7 @@ internal suspend fun lookAtFaces(context: Context, bmp: Bitmap): Pair<List<FaceM
         faces.any { it.width < 90f } -> "Есть мелкое лицо: эффект на нём может быть слабо виден"
         faces.any { abs(it.yaw) > 0.45f } -> "Лицо повёрнуто боком: эффект может лечь неточно"
         dark -> "Фото тёмное: эффект может лечь неточно"
-        else -> "Найдено лиц: ${faces.size}. Касание по рамке включает и выключает лицо"
+        else -> "Найдено лиц: ${faces.size}"
     }
     return faces to hint
 }
