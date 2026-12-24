@@ -56,7 +56,7 @@ fun RelaxPhotoScreen(onBack: () -> Unit) {
     RelaxFrame(title = "", onBack = onBack, accent = INKS[1]) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 80.dp)) {
             Text(
-                "Выберите фото, затем нажмите «настройки».",
+                "Выберите фото, затем откройте «☰ меню» справа.",
                 style = BodyStyle.copy(color = Color.White.copy(alpha = 0.8f)),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
@@ -89,7 +89,6 @@ private fun ColumnScope.PhotoNeon() {
     var turns by remember { mutableIntStateOf(0) }
     var crop by remember { mutableIntStateOf(0) }
     var tone by remember { mutableStateOf(Tone()) }
-    var colors by remember { mutableStateOf(false) }
     var backdrop by remember { mutableIntStateOf(0) }
     var ownUri by remember { mutableStateOf<Uri?>(null) }
     var own by remember { mutableStateOf<Bitmap?>(null) }
@@ -180,15 +179,6 @@ private fun ColumnScope.PhotoNeon() {
     var full by remember { mutableStateOf(false) }
     var frames by remember { mutableStateOf(true) }
     val chosen = remember(faces, off) { faces.filterIndexed { i, _ -> i !in off } }
-    val panel: @Composable BoxScope.() -> Unit = {
-        SidePanel {
-            Section("стиль", STYLES.drop(1), style - 1, INKS[2]) { style = if (style == it + 1) 0 else it + 1 }
-            if (style > 0) Section("где стиль", listOf("весь кадр", "только фон", "только человек"), zone, INKS[3]) { zone = it }
-            // номера движений; «всё вместе» (5) убрано, оно повторяло остальные
-            val moves = if (faces.isEmpty()) listOf(4) else listOf(1, 2, 3, 6, 4)
-            Section("движение", moves.map { ALIVE[it] }, moves.indexOf(alive), INKS[0]) { alive = if (alive == moves[it]) 0 else moves[it] }
-        }
-    }
     val resetAll: () -> Unit = { style = 0; amount = 1f; applied = 1f; alive = 0; power = 1f; zone = 0; portrait = false; tone = Tone(); backdrop = 0; rim = false; brush = false; strokes.clear(); drawn++ }
     // крупный снимок для «сохранить» и «поделиться»
     fun export(then: (Uri?) -> Unit) {
@@ -225,6 +215,82 @@ private fun ColumnScope.PhotoNeon() {
             then(saved)
         }
     }
+    val menu = remember { RelaxMenu() }
+    fun choosePhoto(picker: androidx.activity.result.ActivityResultLauncher<PickVisualMediaRequest>) =
+        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    fun gif() {
+        val ready = result ?: return
+        making = true
+        val lines = strokes.map { BrushStroke(it.color, ArrayList(it.points)) }
+        scope.launch {
+            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, chosen, alive, power, edge, lines) }
+            making = false
+            toast(if (ok) "GIF сохранён в Галерею, альбом SEEALL" else "Не удалось создать GIF")
+        }
+    }
+    val panel: @Composable BoxScope.() -> Unit = {
+        if (result != null) RightMenu(menu) {
+            Group("стиль", if (style > 0) STYLES[style] else "нет", INKS[2]) {
+                STYLES.forEachIndexed { i, name -> Item(if (i == 0) "нет" else name, style == i, INKS[2]) { style = i } }
+                if (style > 0) {
+                    Level("сила стиля", amount, 0.2f..1f) { amount = it; applied = it }
+                    listOf("весь кадр", "только фон", "только человек").forEachIndexed { i, name ->
+                        Item(name, zone == i, INKS[3]) { zone = i }
+                    }
+                }
+            }
+            // «всё вместе» (5) не показываем: оно повторяет остальные
+            val moves = if (faces.isEmpty()) listOf(4) else listOf(1, 2, 3, 6, 4)
+            Group("движение", if (alive > 0) ALIVE[alive] else "нет", INKS[0]) {
+                Item("нет", alive == 0, INKS[0]) { alive = 0 }
+                moves.forEach { Item(ALIVE[it], alive == it, INKS[0]) { alive = it } }
+                if (alive > 0) Level("сила движения", power, 0.3f..1.8f) { power = it }
+            }
+            Group("фон", if (portrait) "размытый" else BACKDROPS[backdrop], INKS[3]) {
+                BACKDROPS.forEachIndexed { i, name ->
+                    Item(name, !portrait && backdrop == i, INKS[3]) {
+                        portrait = false
+                        if (i == 1) choosePhoto(ownPicker) else backdrop = i
+                    }
+                }
+                Item("размытый (портрет)", portrait, INKS[3]) { portrait = true; backdrop = 0 }
+            }
+            Group("цвет", "", INKS[1]) {
+                Level("яркость", tone.bright, -0.3f..0.3f) { tone = tone.copy(bright = it) }
+                Level("контраст", tone.contrast, 0.7f..1.4f) { tone = tone.copy(contrast = it) }
+                Level("тепло", tone.warm, -1f..1f) { tone = tone.copy(warm = it) }
+                Item("авто", false, INKS[0]) { source?.let { tone = autoTone(it) } }
+                Item("как в оригинале", false, INKS[3]) { tone = Tone() }
+            }
+            Group("кадр", CROPS[crop], INKS[0]) {
+                Item("повернуть ⟳", false, INKS[0]) { turns = (turns + 1) % 4 }
+                CROPS.forEachIndexed { i, name -> Item(name, crop == i, INKS[0]) { crop = i } }
+            }
+            Group("кисть и контур", if (brush) "кисть включена" else "", INKS[2]) {
+                INK_NAMES.forEachIndexed { i, name ->
+                    // рисование доступно на обычном экране, из полного возвращаемся
+                    Item(name, brush && ink == INKS[i], INKS[i], dot = true) { ink = INKS[i]; brush = true; full = false }
+                }
+                if (brush) Item("выключить кисть", false, INKS[3]) { brush = false }
+                if (hasLines) {
+                    Item("отменить штрих", false, INKS[0]) { strokes.removeLastOrNull(); drawn++ }
+                    Item("стереть всё", false, INKS[1]) { strokes.clear(); drawn++ }
+                }
+                Item("неон-контур", rim, INKS[0]) { rim = !rim }
+            }
+            if (faces.isNotEmpty()) Item("рамки лиц", frames, INKS[0]) { frames = !frames }
+            Group("сохранить и отправить", if (making) "сохраняю…" else "", INKS[1]) {
+                Item("сохранить JPG", false, INKS[2]) {
+                    if (!busy && !making) export { toast(if (it != null) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить") }
+                }
+                if (alive > 0 || edge != null || hasLines) Item("сохранить GIF", false, INKS[2]) { if (!busy && !making) gif() }
+                Item("поделиться", false, INKS[1]) {
+                    if (!busy && !making) export { if (it != null) sharePhoto(context, it) else toast("Не удалось подготовить фото") }
+                }
+            }
+        }
+    }
     val shot = result
     val original = source
     if (full && shot != null && original != null) FullPhoto(original, { full = false }, resetAll, panel) { modifier ->
@@ -250,91 +316,12 @@ private fun ColumnScope.PhotoNeon() {
     }
     if (faceNote.isNotEmpty()) Text(faceNote, style = BodyStyle.copy(color = INKS[3]), modifier = Modifier.padding(horizontal = 16.dp))
 
-    if (style > 0) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("сила стиля", style = BodyStyle.copy(color = Color.White))
-        Slider(
-            value = amount, onValueChange = { amount = it }, onValueChangeFinished = { applied = amount },
-            valueRange = 0.2f..1f, modifier = Modifier.weight(1f).padding(start = 8.dp)
-        )
-    }
-    if (alive > 0) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("мягко", style = BodyStyle.copy(color = Color.White))
-        Slider(value = power, onValueChange = { power = it }, valueRange = 0.3f..1.8f, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
-        Text("сильно", style = BodyStyle.copy(color = INKS[1]))
-    }
-    if (colors && result != null) Column(Modifier.padding(horizontal = 16.dp)) {
-        ToneSlider("яркость", tone.bright, -0.3f..0.3f) { tone = tone.copy(bright = it) }
-        ToneSlider("контраст", tone.contrast, 0.7f..1.4f) { tone = tone.copy(contrast = it) }
-        ToneSlider("тепло", tone.warm, -1f..1f) { tone = tone.copy(warm = it) }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            RelaxChip("авто", false, INKS[0]) { source?.let { tone = autoTone(it) } }
-            RelaxChip("сброс цвета", false, INKS[3]) { tone = Tone() }
-        }
-    }
-    if (brush && result != null) MenuRow {
-        INKS.forEach { c -> RelaxChip(if (c == ink) "◉" else "●", c == ink, c) { ink = c } }
-        RelaxChip("отменить", false, INKS[0]) { strokes.removeLastOrNull(); drawn++ }
-        RelaxChip("стереть", false, INKS[1]) { strokes.clear(); drawn++ }
-    }
     MenuRow {
-        RelaxChip("выбрать фото", false, INKS[1]) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-        if (result != null) RelaxChip("⛶ весь экран", false, INKS[0]) { full = true }
-        val ready = result
-        if (ready != null) Box {
-            var choose by remember { mutableStateOf(false) }
-            RelaxChip(if (making) "сохраняю…" else "сохранить ▾", choose || making, INKS[2]) { if (!busy && !making) choose = true }
-            DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
-                DropdownMenuItem(text = { Text("Фото (JPG)") }, onClick = {
-                    choose = false
-                    export { uri ->
-                        Toast.makeText(context, if (uri != null) "Сохранено в Галерею, альбом SEEALL" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
-                    }
-                })
-                DropdownMenuItem(
-                    text = { Text(if (alive > 0 || edge != null || hasLines) "GIF (анимация)" else "GIF — включите движение, контур или кисть") },
-                    enabled = alive > 0 || edge != null || hasLines,
-                    onClick = {
-                        choose = false
-                        making = true
-                        val lines = strokes.map { BrushStroke(it.color, ArrayList(it.points)) }
-                        scope.launch {
-                            val ok = withContext(Dispatchers.Default) { saveGif(context, ready, chosen, alive, power, edge, lines) }
-                            making = false
-                            Toast.makeText(context, if (ok) "GIF сохранён в Галерею, альбом SEEALL" else "Не удалось создать GIF", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                )
-            }
-        }
+        RelaxChip("выбрать фото", false, INKS[1]) { choosePhoto(picker) }
         if (result != null) {
-            RelaxChip("поделиться", false, INKS[1]) {
-                if (!busy && !making) export { uri ->
-                    if (uri != null) sharePhoto(context, uri)
-                    else Toast.makeText(context, "Не удалось подготовить фото", Toast.LENGTH_SHORT).show()
-                }
-            }
-            RelaxChip("⟳ поворот", false, INKS[0]) { turns = (turns + 1) % 4 }
-            RelaxChip("обрезка: " + CROPS[crop], crop > 0, INKS[3]) { crop = (crop + 1) % CROPS.size }
-            RelaxChip("цвет", colors, INKS[1]) { colors = !colors }
+            RelaxChip("без эффектов", false, INKS[3], resetAll)
+            RelaxChip("⛶ весь экран", false, INKS[0]) { full = true }
         }
-        if (result != null) RelaxChip("портрет", portrait, INKS[2]) { portrait = !portrait; if (portrait) backdrop = 0 }
-        if (result != null) Box {
-            var choose by remember { mutableStateOf(false) }
-            RelaxChip("фон: " + BACKDROPS[backdrop] + " ▾", choose || backdrop > 0, INKS[3]) { choose = true }
-            DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
-                BACKDROPS.forEachIndexed { i, name ->
-                    DropdownMenuItem(text = { Text(name) }, onClick = {
-                        choose = false
-                        if (i == 1) ownPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        else { backdrop = i; if (i > 0) portrait = false }
-                    })
-                }
-            }
-        }
-        if (result != null) RelaxChip("неон-контур", rim, INKS[0]) { rim = !rim }
-        if (result != null) RelaxChip("✎ кисть", brush, INKS[1]) { brush = !brush }
-        if (faces.isNotEmpty()) RelaxChip("рамки", frames, INKS[0]) { frames = !frames }
-        RelaxChip("выкл. эффекты", false, INKS[3], resetAll)
     }
 }
 
@@ -380,7 +367,7 @@ private fun FullPhoto(
             Box(Modifier.align(Alignment.TopStart).padding(8.dp)) { RelaxChip("← Назад", false, INKS[1], onClose) }
             panel()
             Text(
-                "выкл. эффекты", color = Color.White,
+                "без эффектов", color = Color.White,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).clip(RoundedCornerShape(50))
                     .background(Color(0xFFE91E8C)).clickable(onClick = onReset).padding(horizontal = 16.dp, vertical = 10.dp)
             )
@@ -439,16 +426,6 @@ private fun sharePhoto(context: Context, uri: Uri) {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(send, "Поделиться фото"))
-}
-
-@Composable
-private fun ToneSlider(name: String, value: Float, range: ClosedFloatingPointRange<Float>, onDone: (Float) -> Unit) {
-    var live by remember(value) { mutableFloatStateOf(value) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(name, style = BodyStyle.copy(color = Color.White), modifier = Modifier.width(96.dp))
-        Slider(value = live, onValueChange = { live = it }, onValueChangeFinished = { onDone(live) },
-            valueRange = range, modifier = Modifier.weight(1f))
-    }
 }
 
 @Composable
