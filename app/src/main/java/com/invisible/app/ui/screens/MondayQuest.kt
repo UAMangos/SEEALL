@@ -39,6 +39,7 @@ internal fun evilHint(thing: Lost, room: Room, spot: Spot): String {
     val side = if (spot.x < 35f) "слева" else if (spot.x > 65f) "справа" else "посередине"
     val height = if (spot.y < 40f) "вверху" else if (spot.y > 90f) "внизу" else "на уровне твоих амбиций"
     val lock = when (spot.door?.needs) {
+        Tool.SAUSAGE -> ""
         Tool.KEY -> " Нужен ключик, гений."
         Tool.FLASHLIGHT -> " Захвати фонарик, там темно, как в твоих планах."
         null -> if (spot.door != null) " И да, придётся что-то открыть. Руками." else ""
