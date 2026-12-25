@@ -3,6 +3,7 @@ package com.invisible.app.ui.screens
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.draw.clipToBounds
+import com.invisible.app.ui.components.Back3DButton
 import com.invisible.app.ui.components.Neon3DButton
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
@@ -207,6 +208,10 @@ fun RelaxMandalaScreen(onBack: () -> Unit) {
         onDismissRequest = { full = false },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        board(Modifier.fillMaxSize().background(Color(0xFF050814)).statusBarsPadding().navigationBarsPadding())
+        Box(Modifier.fillMaxSize().background(Color(0xFF050814)).statusBarsPadding().navigationBarsPadding()) {
+            board(Modifier.fillMaxSize())
+            // объёмная «Назад»: из полного экрана возвращает к обычному, рисунок сохраняется
+            Back3DButton(onClick = { full = false }, modifier = Modifier.align(Alignment.TopStart).padding(12.dp), color = INKS[1])
+        }
     }
 }
