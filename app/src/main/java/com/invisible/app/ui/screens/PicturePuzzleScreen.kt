@@ -292,6 +292,7 @@ fun PicturePuzzleScreen(onBack: () -> Unit) {
                 scene(art, kind, s, t, 1f)
             }
         }
+        PuzzleVictory(won)
         if (help) PuzzleHint("Тапайте по плиткам рядом с пустой клеткой и соберите живую сцену. Кнопка 123 покажет номера.", Color(0xFFB66CFF)) { help = false; PuzzleStore.markSeen(context, "picture") }
     }
 }

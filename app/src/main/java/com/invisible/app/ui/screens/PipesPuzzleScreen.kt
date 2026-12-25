@@ -222,6 +222,7 @@ fun PipesPuzzleScreen(onBack: () -> Unit) {
     var movedFrom by remember { mutableIntStateOf(-1) }
     var movedTo by remember { mutableIntStateOf(-1) }
     val slide = remember { Animatable(1f) }
+    val glow = remember { PipesGlow() }
     val power = remember(board) { board.power() }
     val won = remember(board) { board.solved() }
     val best = prefs.getInt("best${board.level}", 0)
@@ -308,59 +309,9 @@ fun PipesPuzzleScreen(onBack: () -> Unit) {
                     }
                 }
             }.drawWithCache {
-                val n = board.n
-                val margin = size.width * 0.08f
-                val side = size.width * 0.84f / n
-                val gap = side * 0.04f
-                val depth = side * 0.09f
-                val tileSize = Size(side - gap * 2, side - gap * 2 - depth)
-                val round = CornerRadius(side * 0.18f)
-                val glass = Brush.linearGradient(listOf(Color(0xFF4A3D8F), Color(0xFF1B1650), Color(0xFF0C0A2A)), Offset.Zero, Offset(side, side))
-                val rim = Brush.linearGradient(listOf(Color(0xCCB9F6FF), Color(0x22FFFFFF), Color(0x88FF4FD8)), Offset.Zero, Offset(side, side))
-                val burntGlass = Brush.linearGradient(listOf(Color(0xFF3A2A22), Color(0xFF140D0B)), Offset.Zero, Offset(side, side))
+                val art = PipesArt(size.width, board.n, 1.dp.toPx())
                 onDrawBehind {
-                    val t = time.value
-                    for (i in 0 until n * n) {
-                        val mask = board.tiles[i]
-                        if (mask == 0) continue
-                        val k = if (i == movedTo) 1f - slide.value else 0f
-                        val x = margin + (i % n + (movedFrom % n - i % n) * k) * side
-                        val y = margin + (i / n + (movedFrom / n - i / n) * k) * side
-                        val live = power[i] >= 0
-                        val wave = 0.5f + 0.5f * sin(t * (if (won) 5f else 2f) - (if (won) i % n + i / n else power[i]) * 0.8f)
-                        val neon = if (live) lerp(Color(0xFF00F3FF), Color(0xFFFF4FD8), wave) else Color(0xFF6D63A8)
-                        translate(x, y) {
-                            tileSide(if (i in board.fixed) Color(0xFF8A6A55) else Color(0xFF7460D8), Offset(gap, gap), tileSize, round, depth)
-                            drawRoundRect(if (i in board.fixed) burntGlass else glass, Offset(gap, gap), tileSize, round)
-                            if (won) drawRoundRect(neon.copy(alpha = 0.25f * wave), Offset(gap, gap), tileSize, round)
-                            drawRoundRect(rim, Offset(gap, gap), tileSize, round, style = Stroke(1.5.dp.toPx()))
-                            drawRoundRect(Color.White.copy(alpha = 0.12f), Offset(gap * 3, gap * 2), Size(side - gap * 6, side * 0.22f), round)
-                            val c = Offset(side / 2, side / 2 - depth / 2)
-                            for (s in SIDES) {
-                                if (mask and s == 0) continue
-                                val end = when (s) { 1 -> Offset(c.x, 0f); 2 -> Offset(side, c.y); 4 -> Offset(c.x, side - depth); else -> Offset(0f, c.y) }
-                                if (live) drawLine(neon.copy(alpha = 0.22f), c, end, side * 0.28f, StrokeCap.Round)
-                                val lift = Offset(0f, side * 0.035f)
-                                drawLine(lerp(neon, Color.Black, 0.6f), c + lift, end + lift, side * 0.17f, StrokeCap.Round)
-                                drawLine(neon, c, end, side * 0.14f, StrokeCap.Round)
-                                drawLine(Color.White.copy(alpha = if (live) 0.75f else 0.3f), c - lift * 0.7f, end - lift * 0.7f, side * 0.035f, StrokeCap.Round)
-                                if (live) {
-                                    val p = (t * 1.4f + s * 0.17f) % 1f
-                                    drawCircle(Color.White.copy(alpha = 1f - abs(p - 0.5f)), side * 0.045f, c + (end - c) * p)
-                                }
-                            }
-                        }
-                    }
-                    // батарейка слева и лампы справа
-                    val by = margin + (board.start / n + 0.5f) * side
-                    drawRoundRect(Color(0xFF7CFF6B), Offset(margin * 0.15f, by - margin * 0.5f), Size(margin * 0.6f, margin), CornerRadius(6f))
-                    drawLine(Color(0xFF7CFF6B), Offset(margin * 0.75f, by), Offset(margin, by), side * 0.1f)
-                    for (lamp in board.lamps) {
-                        val at = Offset(size.width - margin * 0.5f, margin + (lamp / n + 0.5f) * side)
-                        val lit = power[lamp] >= 0 && board.tiles[lamp] and 2 != 0
-                        if (lit) drawCircle(Color(0xFFFFD54A).copy(alpha = 0.2f + 0.1f * sin(t * 4f)), margin * 1.1f, at)
-                        drawCircle(if (lit) Color(0xFFFFE89A) else Color(0xFF3B3560), margin * 0.42f, at)
-                    }
+                    with(art) { draw(time.value, board.tiles, board.fixed, board.start, board.lamps, power, glow, won, movedTo, movedFrom, slide.value) }
                 }
             })
             Text(
@@ -379,6 +330,7 @@ fun PipesPuzzleScreen(onBack: () -> Unit) {
                 RelaxChip("⟳ новое поле", false, Color(0xFFFFD54A)) { restart(board.level) }
             }
         }
+        PuzzleVictory(won)
         if (help) PuzzleHint("Двигайте плитки в пустую клетку. Соедините батарейку слева со всеми лампами справа.", Color(0xFF00E5FF)) { help = false; PuzzleStore.markSeen(context, "pipes") }
     }
 }
