@@ -165,7 +165,7 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         forced = null
         scanning = true
         scanJob = scope.launch {
-            var list = emptyList<Spot>()
+            var list = emptyList<HamSpot>()
             var i = 0
             while (true) {
                 if (i >= list.size) {

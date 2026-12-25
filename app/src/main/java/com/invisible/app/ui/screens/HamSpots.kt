@@ -6,21 +6,21 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 
-internal data class Spot(val khz: Double, val label: String)
+internal data class HamSpot(val khz: Double, val label: String)
 
 private val PHONE = listOf(3600.0..3800.0, 7050.0..7200.0, 14100.0..14350.0)
 
 internal val PRESET_SPOTS = listOf(3650, 3675, 3690, 3705, 3720, 7055, 7080, 7095, 7110, 7120, 14150, 14175, 14195, 14200, 14220)
-    .map { Spot(it.toDouble(), "пресет") }
+    .map { HamSpot(it.toDouble(), "пресет") }
 
 /** Свежие голосовые споты HamQTH; сервис просит спрашивать не чаще раза в 15 с. */
 internal class HamSpots {
     private val http = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).build()
-    private var cache = emptyList<Spot>()
+    private var cache = emptyList<HamSpot>()
     private var loaded = 0L
 
     /** Вызывать с Dispatchers.IO. Нет сети или спотов — отдаёт пресеты. */
-    fun load(): List<Spot> {
+    fun load(): List<HamSpot> {
         val now = SystemClock.elapsedRealtime()
         if (cache.isNotEmpty() && now - loaded < 60_000) return cache
         val fresh = runCatching {
@@ -32,7 +32,7 @@ internal class HamSpots {
                 (0 until array.length()).map { array.getJSONObject(it) }.mapNotNull { s ->
                     val khz = s.optDouble("freq")
                     if (PHONE.none { khz in it }) null
-                    else Spot(khz, s.optString("dxcall").filter { it.isLetterOrDigit() || it == '/' }.take(14))
+                    else HamSpot(khz, s.optString("dxcall").filter { it.isLetterOrDigit() || it == '/' }.take(14))
                 }.distinctBy { (it.khz * 2).toInt() }.take(30)
             }
         }.getOrDefault(emptyList())
