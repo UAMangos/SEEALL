@@ -194,7 +194,7 @@ private fun note(kind: Int, freqs: List<Double>): ShortArray {
 }
 
 @Composable
-fun PicturePuzzleScreen(onBack: () -> Unit, onSolved: () -> Unit = {}) {
+fun PicturePuzzleScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val owner = LocalLifecycleOwner.current
@@ -234,7 +234,7 @@ fun PicturePuzzleScreen(onBack: () -> Unit, onSolved: () -> Unit = {}) {
 
     LaunchedEffect(notes) { launch(Dispatchers.Default) { notes.value } }
     LaunchedEffect(won) {
-        if (won) { PuzzleStore.saveTime(prefs, n, seconds); onSolved() }
+        if (won) { PuzzleStore.saveTime(prefs, n, seconds) }
         if (won) {
             party.animateTo(1f, tween(1800))
             delay(500)

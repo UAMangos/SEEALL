@@ -203,7 +203,7 @@ internal object PipeSounds {
 }
 
 @Composable
-fun PipesPuzzleScreen(onBack: () -> Unit, onSolved: () -> Unit = {}) {
+fun PipesPuzzleScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val owner = LocalLifecycleOwner.current
@@ -227,7 +227,7 @@ fun PipesPuzzleScreen(onBack: () -> Unit, onSolved: () -> Unit = {}) {
 
     LaunchedEffect(Unit) { withContext(Dispatchers.Default) { PipeSounds.moves; PipeSounds.win; PipeSounds.hum } }
     LaunchedEffect(won) {
-        if (won) { PuzzleStore.saveTime(prefs, board.level, seconds); onSolved() }
+        if (won) { PuzzleStore.saveTime(prefs, board.level, seconds) }
         if (!won) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) { delay(1000); if (!help) seconds++ }
         }

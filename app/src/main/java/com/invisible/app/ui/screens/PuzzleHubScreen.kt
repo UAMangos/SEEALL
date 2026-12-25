@@ -1,6 +1,11 @@
 package com.invisible.app.ui.screens
 
 import android.content.Context
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.geometry.Size
@@ -33,7 +38,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.invisible.app.ui.theme.BodyStyle
 import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.sin
+import kotlinx.coroutines.delay
 
 // замкнутый обход поля 4×4: по нему пустая клетка ходит только допустимыми ходами
 private val LOOP = intArrayOf(0, 1, 2, 3, 7, 6, 5, 9, 10, 11, 15, 14, 13, 12, 8, 4)
@@ -96,12 +104,28 @@ internal fun DrawScope.fifteenIcon(t: Float, path: Path) {
 }
 
 @Composable
-private fun PuzzleCard(title: String, note: String, accent: Color, onClick: () -> Unit, art: DrawScope.() -> Unit) {
+private fun PuzzleCard(title: String, note: String, accent: Color, order: Int, time: State<Float>, onClick: () -> Unit, art: DrawScope.() -> Unit) {
     val shape = RoundedCornerShape(26.dp)
     val touch = remember { MutableInteractionSource() }
     val pressed by touch.collectIsPressedAsState()
-    val sink = if (pressed) 6.dp else 0.dp
-    Box(Modifier.fillMaxWidth().height(132.dp).clickable(touch, indication = null, onClick = onClick)) {
+    val sink by animateDpAsState(if (pressed) 6.dp else 0.dp, spring(dampingRatio = 0.4f, stiffness = 600f), label = "sink")
+    val squash by animateFloatAsState(if (pressed) 0.965f else 1f, spring(dampingRatio = 0.35f, stiffness = 400f), label = "squash")
+    val enter = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        delay(order * 120L)
+        enter.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 110f))
+    }
+    Box(Modifier.fillMaxWidth().height(132.dp).graphicsLayer {
+        val t = time.value + order * 2.3f
+        alpha = enter.value.coerceIn(0f, 1f)
+        translationX = (1f - enter.value) * size.width * 0.4f
+        // две несовпадающие волны — покачивание не выглядит механическим
+        translationY = (sin(t * 1.1f) + 0.4f * sin(t * 2.7f)) * 2.5.dp.toPx()
+        rotationZ = sin(t * 0.7f) * 0.6f
+        rotationX = sin(t * 0.9f + 1f) * 3f
+        scaleX = squash
+        scaleY = squash
+    }.clickable(touch, indication = null, onClick = onClick)) {
         // нижняя «ступенька» даёт объём, при нажатии карточка проседает
         Box(Modifier.fillMaxWidth().height(124.dp).offset(y = 8.dp).clip(shape).background(lerp(accent, Color.Black, 0.6f)))
         Row(
@@ -124,16 +148,14 @@ private fun PuzzleCard(title: String, note: String, accent: Color, onClick: () -
 fun PuzzleHubScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val context = LocalContext.current
     val time = rememberRelaxTime()
-    val path = remember { Path() }
     var sound by remember { mutableStateOf(PuzzleStore.sound(context)) }
-    val marathon = remember { context.getSharedPreferences("puzzles", Context.MODE_PRIVATE).getInt("marathon", 0) }
     RelaxFrame(title = "15шки", onBack = onBack, accent = Color(0xFFFF4FD8), background = Color(0xFF070519)) {
         Column(
             Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 88.dp)
                 .verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            PuzzleCard("Световые трубки", "проведите ток к лампе", Color(0xFF00E5FF), { onOpen("games_pipes") }) {
+            PuzzleCard("Световые трубки", "проведите ток к лампе", Color(0xFF00E5FF), 0, time, { onOpen("games_pipes") }) {
                 val w = size.width
                 val t = time.value
                 val a = Offset(w * 0.08f, w * 0.3f)
@@ -144,55 +166,42 @@ fun PuzzleHubScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                     drawLine(color, a, c, w * width, StrokeCap.Round)
                     drawLine(color, c, e, w * width, StrokeCap.Round)
                 }
-                val p = t * 0.8f % 1f
-                drawCircle(Color.White, w * 0.06f, if (p < 0.5f) a + (c - a) * (p * 2f) else c + (e - c) * (p * 2f - 1f))
-                drawCircle(Color(0xFFFFD54A).copy(alpha = 0.25f + 0.2f * sin(t * 5f)), w * 0.2f, e)
-                drawCircle(Color(0xFFFFE89A), w * 0.09f, e)
+                val cycle = t * 0.55f % 1f
+                val run = (cycle / 0.65f).coerceAtMost(1f)
+                val head = run * run * (3f - 2f * run)
+                if (run < 1f) for (i in 7 downTo 0) {
+                    val p = head - i * 0.035f
+                    if (p < 0f) continue
+                    val at = if (p < 0.5f) a + (c - a) * (p * 2f) else c + (e - c) * (p * 2f - 1f)
+                    drawCircle(Color.White.copy(alpha = 1f - i / 8f), w * (0.065f - i * 0.006f), at)
+                }
+                val flash = if (cycle > 0.65f) exp(-(cycle - 0.65f) * 9f) else 0f
+                drawCircle(Color(0xFFFFD54A).copy(alpha = 0.15f + 0.45f * flash), w * (0.18f + 0.14f * flash), e)
+                drawCircle(lerp(Color(0xFF8A7440), Color(0xFFFFF3C0), 0.25f + 0.75f * flash), w * 0.09f, e)
             }
-            PuzzleCard("Живая картина", "космос · аквариум · огонь", Color(0xFFB66CFF), { onOpen("games_picture") }) {
+            PuzzleCard("Живая картина", "космос · аквариум · огонь", Color(0xFFB66CFF), 1, time, { onOpen("games_picture") }) {
                 val w = size.width
                 val t = time.value
-                for (i in 0 until 14) drawCircle(
-                    Color.White.copy(alpha = 0.2f + 0.8f * (0.5f + 0.5f * sin(t * 2f + i * 1.9f))), w * 0.018f,
-                    Offset(w * (i * 0.37f % 1f), w * (i * 0.61f % 1f))
-                )
-                drawCircle(Color(0x44FF7A59), w * (0.33f + 0.02f * sin(t * 2f)), center)
-                drawCircle(Color(0xFFFF7A59), w * 0.23f, center)
-                drawCircle(Color(0x88FFD54A), w * 0.12f, center - Offset(w * 0.06f, w * 0.07f))
-                drawOval(Color(0xFFFFE3A0), Offset(w * 0.08f, w * 0.41f), Size(w * 0.84f, w * 0.18f), style = Stroke(w * 0.025f))
-                drawCircle(Color(0xFF00E5FF), w * 0.06f, center + Offset(w * 0.42f * kotlin.math.cos(t * 1.4f), w * 0.09f * sin(t * 1.4f)))
-            }
-            PuzzleCard("Неоновый кубик", "пятнашки на гранях куба", Color(0xFFFFC93C), { onOpen("games_cube") }) {
-                val h = size.width * 0.2f
-                val c = center + Offset(0f, sin(time.value * 1.8f) * h * 0.25f)
-                val step = (time.value * 1.5f).toInt()
-                val colors = listOf(Color(0xFF00E5FF), Color(0xFFFF3D9A), Color(0xFFFFC93C), Color(0xFF7CFF6B))
-                val u = Offset(h * 0.87f, h * 0.5f)
-                val v = Offset(-h * 0.87f, h * 0.5f)
-                val down = Offset(0f, h)
-                fun face(origin: Offset, x: Offset, y: Offset, shade: Float, shift: Int) {
-                    for (i in 0 until 4) {
-                        val o = origin + x * (i % 2 + 0.06f) + y * (i / 2 + 0.06f)
-                        path.reset()
-                        path.moveTo(o.x, o.y)
-                        for (q in listOf(o + x * 0.88f, o + x * 0.88f + y * 0.88f, o + y * 0.88f)) path.lineTo(q.x, q.y)
-                        path.close()
-                        drawPath(path, lerp(colors[(i + shift + step) % 4], Color.Black, shade))
-                    }
+                for (i in 0 until 14) {
+                    val glint = 0.5f + 0.3f * sin(t * (1.3f + i % 4 * 0.6f) + i * 1.9f) + 0.2f * sin(t * 4.1f + i * 5f)
+                    drawCircle(Color.White.copy(alpha = glint.coerceIn(0f, 1f)), w * 0.018f, Offset(w * (i * 0.37f % 1f), w * (i * 0.61f % 1f)))
                 }
-                face(c - Offset(0f, h * 2f), u, v, 0f, 0)
-                face(c - Offset(h * 1.74f, h), u, down, 0.3f, 1)
-                face(c, Offset(u.x, -u.y), down, 0.55f, 2)
-            }
-            PuzzleCard(
-                "Марафон", if (marathon > 0) "лучшее время %d:%02d".format(marathon / 60, marathon % 60) else "три режима подряд на время",
-                Color(0xFFFF4FD8), { onOpen("games_marathon") }
-            ) {
-                val colors = listOf(Color(0xFF00E5FF), Color(0xFFB66CFF), Color(0xFFFFC93C))
-                colors.forEachIndexed { i, color ->
-                    val r = size.width * (0.44f - i * 0.12f)
-                    drawArc(color, time.value * (60f + i * 45f), 260f, false, center - Offset(r, r), Size(r * 2, r * 2),
-                        style = Stroke(size.width * 0.07f, cap = StrokeCap.Round))
+                val breath = 1f + 0.04f * sin(t * 1.6f)
+                val mid = center + Offset(0f, w * 0.025f * sin(t * 1.1f))
+                val angle = t * 1.3f
+                val depth = sin(angle)
+                val moon = mid + Offset(w * 0.42f * cos(angle), w * 0.13f * depth)
+                fun satellite() = drawCircle(Color(0xFF00E5FF), w * (0.055f + 0.018f * depth), moon)
+                if (depth < 0f) satellite()
+                drawCircle(Color(0x44FF7A59), w * 0.33f * breath, mid)
+                drawCircle(Color(0xFFFF7A59), w * 0.23f * breath, mid)
+                drawCircle(Color(0x88FFD54A), w * 0.12f, mid - Offset(w * 0.06f, w * 0.07f))
+                if (depth >= 0f) satellite()
+                val comet = t * 0.3f % 1f
+                if (comet < 0.25f) {
+                    val p = comet * 4f
+                    val tip = Offset(w * p, w * (0.05f + 0.3f * p))
+                    drawLine(Color.White.copy(alpha = 1f - p), tip - Offset(w * 0.18f, w * 0.054f), tip, w * 0.02f, StrokeCap.Round)
                 }
             }
             RelaxChip(if (sound) "🔊 звук головоломок" else "🔇 звук выключен", sound, Color(0xFF7CFF6B)) {

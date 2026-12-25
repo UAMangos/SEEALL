@@ -29,11 +29,9 @@ import com.invisible.app.ui.screens.HomeScreen
 import com.invisible.app.ui.screens.IRadioScreen
 import com.invisible.app.ui.screens.MailScreen
 import com.invisible.app.ui.screens.PlanetAtlasScreen
-import com.invisible.app.ui.screens.CubePuzzleScreen
 import com.invisible.app.ui.screens.GamesHubScreen
 import com.invisible.app.ui.screens.GamesScreen
 import com.invisible.app.ui.screens.PicturePuzzleScreen
-import com.invisible.app.ui.screens.PuzzleMarathonScreen
 import com.invisible.app.ui.screens.PipesPuzzleScreen
 import com.invisible.app.ui.screens.PuzzleHubScreen
 import com.invisible.app.ui.screens.RelaxMandalaScreen
@@ -106,9 +104,7 @@ fun AppNavGraph() {
         composable("games") { GamesHubScreen(onBack = back, onOpen = open) }
         composable("games_monday") { GamesScreen(onBack = back) }
         composable("games_puzzles") { PuzzleHubScreen(onBack = back, onOpen = open) }
-        composable("games_marathon") { PuzzleMarathonScreen(onBack = back) }
         composable("games_picture") { PicturePuzzleScreen(onBack = back) }
-        composable("games_cube") { CubePuzzleScreen(onBack = back) }
         composable("games_pipes") { PipesPuzzleScreen(onBack = back) }
         composable("relax_voice") { RelaxVoiceScreen(onBack = back) }
         composable("relax_vocal") { RelaxVocalScreen(onBack = back, onOpen = open) }
