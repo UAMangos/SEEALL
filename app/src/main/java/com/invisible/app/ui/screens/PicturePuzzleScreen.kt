@@ -1,6 +1,7 @@
 package com.invisible.app.ui.screens
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -15,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -223,14 +225,20 @@ fun PicturePuzzleScreen(onBack: () -> Unit) {
     }
     // жесты живут дольше одной композиции: берём всегда свежий набор нот
     val currentNotes by rememberUpdatedState(notes)
+    var full by rememberSaveable { mutableStateOf(false) }
+    val reveal = remember { Animatable(0f) }
     val n = if (tiles.size == 9) 3 else 4
     val won = tiles.indices.all { tiles[it] == it }
     val best = prefs.getInt("best$n", 0)
 
     LaunchedEffect(notes) { launch(Dispatchers.Default) { notes.value } }
     LaunchedEffect(won) {
-        if (won) party.animateTo(1f, tween(1800))
-        else {
+        if (won) {
+            party.animateTo(1f, tween(1800))
+            delay(500)
+            full = true
+        } else {
+            full = false
             party.snapTo(0f)
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { delay(1000); seconds++ } }
         }
@@ -271,7 +279,10 @@ fun PicturePuzzleScreen(onBack: () -> Unit) {
         return row * size + col
     }
 
-    RelaxFrame(title = "Живая картина", onBack = onBack, accent = Color(0xFFB66CFF), background = Color(0xFF05051A)) {
+    BackHandler(enabled = full) { full = false }
+    LaunchedEffect(full) { if (full) reveal.animateTo(1f, tween(900)) else reveal.snapTo(0f) }
+
+    RelaxFrame(title = "Живая картина", onBack = { if (full) full = false else onBack() }, accent = Color(0xFFB66CFF), background = Color(0xFF05051A)) {
         Column(
             Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 84.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -344,6 +355,27 @@ fun PicturePuzzleScreen(onBack: () -> Unit) {
                     }
                 }
                 RelaxChip("⟳ перемешать", false, Color(0xFFFFD54A)) { restart(n) }
+                if (won) RelaxChip("⛶ во весь экран", false, Color(0xFFB66CFF)) { full = true }
+            }
+        }
+        if (full) Canvas(
+            Modifier.fillMaxSize()
+                .graphicsLayer { alpha = reveal.value; scaleX = 0.85f + 0.15f * reveal.value; scaleY = scaleX }
+                .pointerInput(Unit) { detectTapGestures { } }
+        ) {
+            val s = maxOf(size.width, size.height)
+            val t = time.value
+            val sky = Brush.verticalGradient(
+                when (kind) {
+                    0 -> listOf(Color(0xFF060A2A), Color(0xFF2A1260))
+                    1 -> listOf(Color(0xFF39C6E8), Color(0xFF07285C))
+                    else -> listOf(Color(0xFF100606), Color(0xFF35120A))
+                }, 0f, s
+            )
+            // камера медленно плывёт по сцене, чтобы были видны и края
+            val drift = if (kind == 2) 0.12f else 0.5f
+            translate((size.width - s) * (0.5f + drift * sin(t * 0.18f)), (size.height - s) / 2f) {
+                scene(kind, s, t, sky, 1f, path)
             }
         }
     }

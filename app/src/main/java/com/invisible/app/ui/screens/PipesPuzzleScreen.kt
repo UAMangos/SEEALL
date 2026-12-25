@@ -43,6 +43,8 @@ import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -163,6 +165,29 @@ internal object PipeSounds {
     val moves by lazy { listOf(261.6, 293.7, 329.6, 392.0, 440.0, 523.3).map { tone(listOf(it, it * 1.5 / 2), 0.05, 0.35) } }
     val win by lazy { tone(listOf(261.6, 329.6, 392.0, 440.0, 523.3, 659.3), 0.22, 0.7) }
 
+    /** Секундная петля: целые частоты сходятся на стыке без щелчка. */
+    val hum by lazy {
+        ShortArray(RATE) {
+            val t = it / RATE.toDouble()
+            val v = sin(2 * PI * 200 * t) + 0.4 * sin(2 * PI * 300 * t) + 0.15 * sin(2 * PI * 400 * t)
+            (v * (0.85 + 0.15 * sin(2 * PI * 7 * t)) * 1600).toInt().toShort()
+        }
+    }
+
+    fun loop(data: ShortArray): AudioTrack? = runCatching {
+        AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).build())
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+            .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(data.size * 2).build()
+            .also {
+                it.write(data, 0, data.size)
+                it.setLoopPoints(0, data.size, -1)
+                it.setVolume(0f)
+                it.play()
+            }
+    }.getOrNull()
+
     fun play(data: ShortArray) {
         runCatching {
             val track = AudioTrack.Builder()
@@ -199,10 +224,29 @@ fun PipesPuzzleScreen(onBack: () -> Unit) {
     val won = remember(board) { board.solved() }
     val best = prefs.getInt("best${board.level}", 0)
 
-    LaunchedEffect(Unit) { withContext(Dispatchers.Default) { PipeSounds.moves; PipeSounds.win } }
+    LaunchedEffect(Unit) { withContext(Dispatchers.Default) { PipeSounds.moves; PipeSounds.win; PipeSounds.hum } }
     LaunchedEffect(won) {
         if (!won) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) { delay(1000); seconds++ }
+        }
+    }
+
+    // гул только пока ток идёт и экран виден
+    val current = power[board.start] >= 0
+    LaunchedEffect(current, sound) {
+        if (current && sound) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val data = withContext(Dispatchers.Default) { PipeSounds.hum }
+            val track = PipeSounds.loop(data) ?: return@repeatOnLifecycle
+            var volume = 0f
+            try {
+                while (volume < 1f) { volume = minOf(1f, volume + 0.1f); track.setVolume(volume); delay(20) }
+                awaitCancellation()
+            } finally {
+                withContext(NonCancellable) {
+                    while (volume > 0f) { volume = maxOf(0f, volume - 0.2f); track.setVolume(volume); delay(12) }
+                    track.release()
+                }
+            }
         }
     }
 
