@@ -125,6 +125,7 @@ fun GamesScreen(onBack: () -> Unit) {
     var misses by remember { mutableIntStateOf(0) }
     var flash by remember { mutableStateOf(Offset.Zero) }
     var flashLife by remember { mutableFloatStateOf(0f) }
+    var gaze by remember { mutableStateOf(Offset(50f, 60f)) }   // последнее касание: за ним следит кот
     var act by remember { mutableIntStateOf(1) }
     var code by remember { mutableStateOf("") }
     var found by remember { mutableIntStateOf(0) }   // биты найденных записок
@@ -415,6 +416,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                 if (!running) return@detectTapGestures
                                 val (scale, origin) = fit(Size(size.width.toFloat(), size.height.toFloat()))
                                 val p = (tap - origin) / scale
+                                gaze = p
                                 // область касания не меньше 22 dp, даже если вещь мелкая
                                 val grab = maxOf(5.5f, 22.dp.toPx() / scale)
                                 fun distance(x: Float, y: Float) = hypot(p.x - x, p.y - y)
@@ -535,17 +537,19 @@ fun GamesScreen(onBack: () -> Unit) {
                                     }
                                 }
                                 inScene {
+                                    if (shownRoom == Room.KITCHEN) kitchenBehind(GAME_SECONDS - left, left)
                                     things(false)
                                     decoysIn(shownRoom).forEach { decoy(it.first, it.second) }
                                     tools(false)
                                 }
                                 drawImage(front)
                                 inScene {
+                                    if (shownRoom == Room.KITCHEN) kitchenAlive(GAME_SECONDS - left)
                                     openDoors.forEach { if (it.room == shownRoom) opened(it) }
                                     things(true)
                                     tools(true)
                                     if (catFed && shownRoom == Room.KITCHEN) {
-                                        cat(Offset(82f, 112f), 0f, true)
+                                        cat(Offset(82f, 112f), 0f, true, gaze)
                                         withTransform({ translate(92f, 116f) }) { toolThing(Tool.SAUSAGE, Color(0xFFB4503F)) }
                                     }
                                     if (act == 2) NOTES.forEachIndexed { i, (place, at) ->
@@ -556,7 +560,12 @@ fun GamesScreen(onBack: () -> Unit) {
                                         }
                                     }
                                     // left меняется каждый кадр и двигает лапы
-                                    if (catPrey != null) cat(catAt, left, false)
+                                    if (catPrey != null) cat(catAt, left, false, gaze, misses > 0)
+                                    // понедельник наступает: в последние 30 секунд комната краснеет
+                                    if (running && left <= 30f) drawRect(
+                                        Color(0xFFFF2A1A).copy(alpha = 0.1f + 0.07f * sin(left * 6f)),
+                                        Offset.Zero, Size(KITCHEN_W, KITCHEN_H)
+                                    )
                                     // подсказка: после паузы без находок блестит вещь или место, где она спрятана
                                     if (hintTime > 0f && act == 1) hidden.values.firstOrNull()?.takeIf { it.first == shownRoom }?.second?.let {
                                         drawCircle(Color(0xFFFF4FD8), 6f + 2f * sin(left * 8f), Offset(it.x, it.y), style = Stroke(1f))

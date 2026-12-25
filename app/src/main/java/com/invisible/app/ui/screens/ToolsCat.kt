@@ -47,8 +47,13 @@ internal fun DrawScope.toolThing(tool: Tool, color: Color) {
     }
 }
 
-/** Рыжий кот, смотрит вправо. [time] двигает лапы и хвост, [asleep] сворачивает его клубком. */
-internal fun DrawScope.cat(at: Offset, time: Float, asleep: Boolean) {
+private val INK_CAT = Color(0xFF2B2330)
+
+/**
+ * Рыжий кот, смотрит вправо. [time] двигает лапы, хвост и моргает, [asleep] сворачивает его клубком.
+ * [gaze] — точка, за которой следят зрачки, [smirk] — ехидная ухмылка после промаха.
+ */
+internal fun DrawScope.cat(at: Offset, time: Float, asleep: Boolean, gaze: Offset = at, smirk: Boolean = false) {
     val fur = Color(0xFFD9822F)
     val dark = Color(0xFF9C5418)
     withTransform({ translate(at.x, at.y) }) {
@@ -70,13 +75,20 @@ internal fun DrawScope.cat(at: Offset, time: Float, asleep: Boolean) {
         drawCircle(fur, 4f, head)
         for (side in intArrayOf(-1, 1)) {
             val eye = Offset(head.x + side * 1.6f, head.y - 0.6f)
-            if (asleep) drawLine(dark, Offset(eye.x - 0.8f, eye.y), Offset(eye.x + 0.8f, eye.y), 0.5f)
+            if (asleep || time % 3.5f < 0.15f) drawLine(dark, Offset(eye.x - 0.8f, eye.y), Offset(eye.x + 0.8f, eye.y), 0.5f)
             else {
                 drawCircle(Color(0xFFB8F060), 1f, eye)
-                drawLine(Color.Black, Offset(eye.x, eye.y - 0.8f), Offset(eye.x, eye.y + 0.8f), 0.4f)
+                val dx = ((gaze.x - at.x - eye.x) / 40f).coerceIn(-0.45f, 0.45f)
+                val dy = ((gaze.y - at.y - eye.y) / 40f).coerceIn(-0.3f, 0.3f)
+                drawLine(Color.Black, Offset(eye.x + dx, eye.y + dy - 0.65f), Offset(eye.x + dx, eye.y + dy + 0.65f), 0.45f)
+                if (smirk) drawLine(dark, Offset(eye.x - 1.1f, eye.y - 1.4f - side * 0.4f), Offset(eye.x + 1.1f, eye.y - 1.4f + side * 0.4f), 0.5f)
             }
             drawLine(Color(0xCCFFFFFF), Offset(head.x + side * 1f, head.y + 1.4f), Offset(head.x + side * 5f, head.y + 1f), 0.25f)
         }
         drawCircle(Color(0xFFE8737F), 0.6f, Offset(head.x, head.y + 1f))
+        if (smirk && !asleep) {
+            drawLine(INK_CAT, Offset(head.x - 1.2f, head.y + 2.3f), Offset(head.x + 0.4f, head.y + 2.5f), 0.4f, StrokeCap.Round)
+            drawLine(INK_CAT, Offset(head.x + 0.4f, head.y + 2.5f), Offset(head.x + 1.9f, head.y + 1.6f), 0.4f, StrokeCap.Round)
+        }
     }
 }
