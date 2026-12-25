@@ -4,8 +4,14 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.speech.tts.TextToSpeech
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -67,15 +73,15 @@ internal fun beep(from: Float, to: Float, ms: Int, noise: Float = 0f) {
     }
 }
 
-private const val GAME_SECONDS = 180f
+private const val GAME_SECONDS = 300f
 private const val HINT_AFTER = 15f
 private const val PENALTY = 5f
-private const val CAT_PAUSE = 20f
+private const val CAT_PAUSE = 14f
 private const val CAT_SPEED = 14f
 
 private val WIFE = listOf("Ты ключи ищешь или смысл жизни?", "Я же говорила: клади на место!", "Носок в холодильнике не смотрел?",
-    "Мусор заодно вынеси.", "Паспорт там, где твоя совесть.", "Не шуми, ребёнка разбудишь. И кота.")
-private val BOSS = listOf("Ты где? Совещание без тебя уже скучает.", "Захвати отчёт. И совесть.",
+    "Мусор заодно вынеси.", "Паспорт там, где твоя совесть.", "Соседский робот уже на работе. А ты?", "С Новым 2027 годом. Старый ты.", "Не шуми, ребёнка разбудишь. И кота.")
+private val BOSS = listOf("Ты где? Совещание без тебя уже скучает.", "Захвати отчёт. И совесть.", "Твой цифровой двойник не опаздывает. И не ест.", "Нейросеть просит твой стул. Я думаю.",
     "Опоздаешь, будешь работать в субботу.", "Мы тут семья. Поэтому без премии.")
 
 /** Где кухня оказалась на экране: масштаб и сдвиг, чтобы вписать её без искажений. */
@@ -113,12 +119,18 @@ fun GamesScreen(onBack: () -> Unit) {
     var running by remember { mutableStateOf(false) }
     var played by remember { mutableStateOf(false) }
     var left by remember { mutableFloatStateOf(GAME_SECONDS) }
-    var say by remember { mutableStateOf("Вещи разбросаны по трём комнатам. Найдите всё до выхода.") }
+    var say by remember { mutableStateOf(STORY) }
     var sayId by remember { mutableIntStateOf(0) }
     var idle by remember { mutableFloatStateOf(0f) }
     var misses by remember { mutableIntStateOf(0) }
     var flash by remember { mutableStateOf(Offset.Zero) }
     var flashLife by remember { mutableFloatStateOf(0f) }
+    var act by remember { mutableIntStateOf(1) }
+    var code by remember { mutableStateOf("") }
+    var found by remember { mutableIntStateOf(0) }   // биты найденных записок
+    var hintTime by remember { mutableFloatStateOf(0f) }
+    val shake = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         launch(Dispatchers.Default) { sounds.prepare() }.join()
@@ -146,14 +158,14 @@ fun GamesScreen(onBack: () -> Unit) {
         sounds.duck(false)
     }
 
-    fun speak(text: String, pitch: Float) {
+    fun speak(text: String, pitch: Float, rate: Float = 0.95f) {
         say = text
         sayId++
         if (!AudioEngine.enabled) return
         tts.language = java.util.Locale.forLanguageTag("ru-RU")
         tts.setPitch(pitch)
-        tts.setSpeechRate(0.95f)
-        tts.speak(text.substringAfter(": "), TextToSpeech.QUEUE_FLUSH, null, "game")
+        tts.setSpeechRate(rate)
+        tts.speak(text.substringAfter(": ").removePrefix("😈 ").removePrefix("🙄 "), TextToSpeech.QUEUE_FLUSH, null, "game")
     }
 
     fun start() {
@@ -181,12 +193,57 @@ fun GamesScreen(onBack: () -> Unit) {
         catFed = false
         catWait = 12f
         left = GAME_SECONDS
+        act = 1
+        found = 0
+        hintTime = 0f
+        code = List(4) { Random.nextInt(10) }.joinToString("")
         idle = 0f
         misses = 0
         flashLife = 0f
         played = true
         running = true
-        speak("Жена: Опять проспал? Ищи давай!", 1.3f)
+        speak("Жена: $STORY Вставай, человек!", 1.3f)
+    }
+
+    fun nextAct(line: String) {
+        act++
+        idle = 0f
+        sounds.found()
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        speak(line, 0.8f)
+    }
+
+    fun penalty(line: String) {
+        left = (left - 10f).coerceAtLeast(0f)
+        sounds.miss()
+        speak(line, 0.8f)
+        scope.launch {
+            shake.snapTo(30f)
+            shake.animateTo(0f, spring(dampingRatio = 0.2f, stiffness = 900f))
+        }
+    }
+
+    fun win() {
+        running = false
+        speak("Ты человек! Приехал за ${left.toInt()} секунд до увольнения. Нейросеть в шоке. А будильник отключил кот.", 1.1f)
+    }
+
+    fun hint() {
+        if (!running) return
+        val (text, targetRoom) = when (act) {
+            1 -> hidden.entries.firstOrNull()?.let { evilHint(it.key, it.value.first, it.value.second) to it.value.first }
+                ?: return
+            2 -> NOTES.indices.firstOrNull { found and (1 shl it) == 0 }?.let {
+                "Записка номер ${it + 1}: ${NOTES[it].first.title}. Жёлтая. Как твоя репутация." to NOTES[it].first
+            } ?: ("Читай код справа налево. Как ты читаешь договоры." to room)
+            3 -> "Просто повтори за кофеваркой. Даже попугай может." to room
+            else -> "Отвечай как уставший человек, а не как отличник." to room
+        }
+        left = (left - 10f).coerceAtLeast(0f)
+        room = targetRoom
+        catPrey = null
+        hintTime = 4f
+        speak(text, 0.6f)
     }
 
     fun miss(comment: String?) {
@@ -219,7 +276,10 @@ fun GamesScreen(onBack: () -> Unit) {
     }
 
     fun moveCat(dt: Float) {
-        if (catFed) return
+        if (catFed || act != 1) {
+            catPrey = null
+            return
+        }
         val prey = catPrey
         if (prey == null) {
             catWait -= dt
@@ -255,6 +315,10 @@ fun GamesScreen(onBack: () -> Unit) {
         var last = withFrameNanos { it }
         var event = 12f
         var second = GAME_SECONDS.toInt()
+        var joked = 0                              // сколько раз уже шутили за эту паузу
+        var finalWait = 0f
+        val slow = SLOW_JOKES.shuffled().toMutableList()
+        val cruel = FINAL_JOKES.shuffled().toMutableList()
         while (running) {
             val now = withFrameNanos { it }
             val dt = ((now - last) / 1e9f).coerceIn(0f, 0.05f)
@@ -263,7 +327,24 @@ fun GamesScreen(onBack: () -> Unit) {
             idle += dt
             event -= dt
             moveCat(dt)
+            if (hintTime > 0f) hintTime -= dt
             if (flashLife > 0f) flashLife -= dt * 1.6f
+            val pause = (idle / 15f).toInt()       // каждые 15 секунд без успехов
+            if (pause < joked) joked = pause
+            if (left <= 30f) {
+                finalWait -= dt
+                event = 14f                        // в финале жена и начальник молчат
+                if (finalWait <= 0f && left > 3f) {
+                    finalWait = 7f
+                    if (cruel.isEmpty()) cruel.addAll(FINAL_JOKES.shuffled())
+                    speak("😈 " + cruel.removeAt(0), 0.45f, 1.15f)
+                }
+            } else if (pause > joked) {
+                joked = pause
+                event = 14f
+                if (slow.isEmpty()) slow.addAll(SLOW_JOKES.shuffled())
+                speak("🙄 " + slow.removeAt(0), 1.15f, 0.85f)
+            }
             if (event <= 0f) {
                 event = 14f
                 if (Random.nextBoolean()) speak("Жена: " + WIFE.random(), 1.3f)
@@ -272,6 +353,8 @@ fun GamesScreen(onBack: () -> Unit) {
             if (left.toInt() < second) {
                 second = left.toInt()
                 if (second in 0..9) sounds.tick(1f - second / 14f)
+                if (second == 150) speak("Нейросеть: Я уже сижу в твоём кресле. Удобное.", 0.5f)
+                if (second == 60) speak("Начальник: Минута. Я открыл шаблон увольнения.", 0.7f)
             }
             if (left <= 0f) {
                 left = 0f
@@ -319,9 +402,11 @@ fun GamesScreen(onBack: () -> Unit) {
                 modifier = Modifier.align(Alignment.CenterHorizontally),
                 style = BodyStyle.copy(color = if (seconds < 10 && running) Color(0xFFFF8090) else Color.White, fontSize = 24.sp)
             )
+            Text(ACT_GOALS[act - 1], style = BodyStyle.copy(color = Color(0xFF00F3FF), fontSize = 13.sp),
+                modifier = Modifier.padding(horizontal = 16.dp))
             Text(say, style = BodyStyle.copy(color = Color(0xFFFFD54A), fontSize = 14.sp),
-                modifier = Modifier.padding(horizontal = 16.dp).height(44.dp))
-            Box(Modifier.weight(1f).fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+                modifier = Modifier.padding(horizontal = 16.dp).height(72.dp).verticalScroll(rememberScrollState()))
+            Box(Modifier.weight(1f).fillMaxWidth().padding(8.dp).graphicsLayer { translationX = shake.value }, contentAlignment = Alignment.Center) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -346,6 +431,18 @@ fun GamesScreen(onBack: () -> Unit) {
                                     catPrey = null
                                     catWait = CAT_PAUSE
                                     return@detectTapGestures
+                                }
+                                if (act == 2) {
+                                    val note = NOTES.indices.firstOrNull {
+                                        NOTES[it].first == room && distance(NOTES[it].second.first, NOTES[it].second.second) < grab
+                                    }
+                                    if (note != null) {
+                                        found = found or (1 shl note)
+                                        idle = 0f
+                                        sounds.found()
+                                        say = "Записка ${note + 1}: цифра ${code[note]}"
+                                        return@detectTapGestures
+                                    }
                                 }
                                 val tool = lying.firstOrNull {
                                     val place = TOOL_SPOTS.getValue(it)
@@ -374,9 +471,8 @@ fun GamesScreen(onBack: () -> Unit) {
                                     sounds.found()
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (hidden.isEmpty()) {
-                                        running = false
                                         flashLife = 0f
-                                        speak("Успел! Осталось ${left.toInt()} секунд. Жена в шоке.", 1.1f)
+                                        nextAct("Замок: Вещи есть. Но дверь я закрыл. Нейросеть платит мне больше.")
                                     }
                                 } else if (door != null) {
                                     // действие в сцене: не промах
@@ -452,10 +548,20 @@ fun GamesScreen(onBack: () -> Unit) {
                                         cat(Offset(82f, 112f), 0f, true)
                                         withTransform({ translate(92f, 116f) }) { toolThing(Tool.SAUSAGE, Color(0xFFB4503F)) }
                                     }
+                                    if (act == 2) NOTES.forEachIndexed { i, (place, at) ->
+                                        if (place == shownRoom && found and (1 shl i) == 0) {
+                                            val y = at.second + sin(left * 4f + i) * 0.8f
+                                            box(Color(0xFFFFE45C), at.first - 4f, y - 4f, 8f, 8f, 1f)
+                                            for (d in 0..i) dot(Color(0xFF3A2430), at.first - 2.4f + d * 1.6f, y, 0.6f)
+                                        }
+                                    }
                                     // left меняется каждый кадр и двигает лапы
                                     if (catPrey != null) cat(catAt, left, false)
                                     // подсказка: после паузы без находок блестит вещь или место, где она спрятана
-                                    if (running && idle > HINT_AFTER) {
+                                    if (hintTime > 0f && act == 1) hidden.values.firstOrNull()?.takeIf { it.first == shownRoom }?.second?.let {
+                                        drawCircle(Color(0xFFFF4FD8), 6f + 2f * sin(left * 8f), Offset(it.x, it.y), style = Stroke(1f))
+                                    }
+                                    if (running && idle > HINT_AFTER && act == 1) {
                                         hidden.values.firstOrNull { it.first == shownRoom }?.second?.let {
                                             val glow = 0.5f + 0.5f * sin(idle * 3f)
                                             drawCircle(Color.White.copy(alpha = 0.3f * glow), 3f + 2f * glow, Offset(it.x, it.y))
@@ -469,13 +575,25 @@ fun GamesScreen(onBack: () -> Unit) {
                             }
                         }
                 )
+                if (running) {
+                    if (act == 2 && found == 15) LockPanel(code, { penalty("Замок: Мимо! Задом наперёд, гений.") }) {
+                        nextAct("Кофеварка: Без кофе не выпущу. Повторяй за мной.")
+                    }
+                    if (act == 3) CoffeePanel(
+                        onTone = { beep(330f + it * 110f, 330f + it * 110f, 250) },
+                        onWrong = { penalty("Кофеварка: Нет. Это был декаф твоей памяти.") },
+                        onDone = { nextAct("Нейросеть: Кофе выпит. Теперь докажи, что ты человек.") }
+                    )
+                    if (act == 4) CaptchaPanel({ penalty("Нейросеть: Слишком разумно. Люди так не отвечают.") }, ::win)
+                }
                 if (!running) RelaxButton(if (played) "Ещё раз" else "Начать", Color(0xFFFFD54A)) { start() }
             }
             Row(
-                Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 12.dp),
+                Modifier.fillMaxWidth().height(46.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (running) RelaxChip("😈 подсказка −10 с", false, Color(0xFFFF4FD8)) { hint() }
                 Text("Сумка:", style = BodyStyle.copy(color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp))
                 bag.forEach { tool ->
                     RelaxChip(tool.title, held == tool, Color(0xFFFFD54A)) { held = if (held == tool) null else tool }
