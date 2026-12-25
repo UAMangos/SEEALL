@@ -194,7 +194,7 @@ private fun note(kind: Int, freqs: List<Double>): ShortArray {
 }
 
 @Composable
-fun PicturePuzzleScreen(onBack: () -> Unit) {
+fun PicturePuzzleScreen(onBack: () -> Unit, onSolved: () -> Unit = {}) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val owner = LocalLifecycleOwner.current
@@ -213,7 +213,8 @@ fun PicturePuzzleScreen(onBack: () -> Unit) {
     var seconds by rememberSaveable { mutableIntStateOf(0) }
     var history by rememberSaveable { mutableStateOf(listOf<Int>()) }
     var hint by rememberSaveable { mutableStateOf(false) }
-    var sound by remember { mutableStateOf(prefs.getBoolean("sound", true)) }
+    var sound by remember { mutableStateOf(PuzzleStore.sound(context)) }
+    var help by remember { mutableStateOf(!PuzzleStore.seen(context, "picture")) }
     var movedFrom by remember { mutableIntStateOf(0) }
     var movedTo by remember { mutableIntStateOf(-1) }
     var last by remember { mutableIntStateOf(0) }
@@ -233,6 +234,7 @@ fun PicturePuzzleScreen(onBack: () -> Unit) {
 
     LaunchedEffect(notes) { launch(Dispatchers.Default) { notes.value } }
     LaunchedEffect(won) {
+        if (won) { PuzzleStore.saveTime(prefs, n, seconds); onSolved() }
         if (won) {
             party.animateTo(1f, tween(1800))
             delay(500)
@@ -240,7 +242,7 @@ fun PicturePuzzleScreen(onBack: () -> Unit) {
         } else {
             full = false
             party.snapTo(0f)
-            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { delay(1000); seconds++ } }
+            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { delay(1000); if (!help) seconds++ } }
         }
     }
 
@@ -297,10 +299,10 @@ fun PicturePuzzleScreen(onBack: () -> Unit) {
                 RelaxChip("123", hint, Color(0xFFFFD54A)) { hint = !hint }
                 RelaxChip(if (sound) "🔊" else "🔇", sound, Color(0xFF7CFF6B)) {
                     sound = !sound
-                    prefs.edit().putBoolean("sound", sound).apply()
+                    PuzzleStore.setSound(context, sound)
                 }
             }
-            Text("Ходы $moves · %d:%02d".format(seconds / 60, seconds % 60) + if (best > 0) " · рекорд $best" else "",
+            Text("Ходы $moves · %d:%02d".format(seconds / 60, seconds % 60) + (if (best > 0) " · рекорд $best" else "") + PuzzleStore.timeLabel(prefs, n),
                 style = BodyStyle.copy(color = Color.White))
             Canvas(
                 Modifier.fillMaxWidth().aspectRatio(1f)
@@ -378,5 +380,6 @@ fun PicturePuzzleScreen(onBack: () -> Unit) {
                 scene(kind, s, t, sky, 1f, path)
             }
         }
+        if (help) PuzzleHint("Тапайте по плиткам рядом с пустой клеткой и соберите живую сцену. Кнопка 123 покажет номера.", Color(0xFFB66CFF)) { help = false; PuzzleStore.markSeen(context, "picture") }
     }
 }

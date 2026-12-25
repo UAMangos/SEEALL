@@ -215,7 +215,7 @@ private fun DrawScope.sign(path: Path, q: List<Offset>, kind: Int) {
 private val LEVELS = listOf("легко" to 8, "средне" to 30, "сложно" to 200, "3×3" to 700)
 
 @Composable
-fun CubePuzzleScreen(onBack: () -> Unit) {
+fun CubePuzzleScreen(onBack: () -> Unit, onSolved: () -> Unit = {}) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val prefs = remember { context.getSharedPreferences("cube", Context.MODE_PRIVATE) }
@@ -227,7 +227,8 @@ fun CubePuzzleScreen(onBack: () -> Unit) {
     var view by rememberSaveable { mutableStateOf(turn(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), 0.5f, -0.6f)) }
     var moves by rememberSaveable { mutableIntStateOf(0) }
     var history by rememberSaveable { mutableStateOf(listOf<Int>()) }
-    var sound by remember { mutableStateOf(prefs.getBoolean("sound", true)) }
+    var sound by remember { mutableStateOf(PuzzleStore.sound(context)) }
+    var help by remember { mutableStateOf(!PuzzleStore.seen(context, "cube")) }
     var from by remember { mutableIntStateOf(0) }
     var to by remember { mutableIntStateOf(-1) }
     var note by remember { mutableIntStateOf(0) }
@@ -241,6 +242,7 @@ fun CubePuzzleScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) { withContext(Dispatchers.Default) { CubeSounds.moves; CubeSounds.win } }
 
     LaunchedEffect(won) {
+        if (won) { PuzzleStore.saveTime(prefs, level, seconds); onSolved() }
         if (won) {
             // финал: грани расходятся вокруг светящегося ядра, куб кружится и складывается
             spin?.cancel()
@@ -248,7 +250,7 @@ fun CubePuzzleScreen(onBack: () -> Unit) {
             repeat(300) { withFrameNanos { }; view = turn(view, 0f, (4 * Math.PI / 300).toFloat()) }
         } else {
             open.snapTo(0f)
-            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { delay(1000); seconds++ } }
+            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { delay(1000); if (!help) seconds++ } }
         }
     }
 
@@ -286,10 +288,10 @@ fun CubePuzzleScreen(onBack: () -> Unit) {
             }
             val best = prefs.getInt("best$level", 0)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Ходы $moves · %d:%02d".format(seconds / 60, seconds % 60) + if (best > 0) " · рекорд $best" else "", style = BodyStyle.copy(color = Color.White))
+                Text("Ходы $moves · %d:%02d".format(seconds / 60, seconds % 60) + (if (best > 0) " · рекорд $best" else "") + PuzzleStore.timeLabel(prefs, level), style = BodyStyle.copy(color = Color.White))
                 RelaxChip(if (sound) "🔊" else "🔇", sound, Color(0xFF7CFF6B)) {
                     sound = !sound
-                    prefs.edit().putBoolean("sound", sound).apply()
+                    PuzzleStore.setSound(context, sound)
                 }
             }
             Canvas(Modifier.fillMaxWidth().aspectRatio(1f).pointerInput(Unit) {
@@ -387,5 +389,6 @@ fun CubePuzzleScreen(onBack: () -> Unit) {
                 RelaxChip("⟳ перемешать", false, Color(0xFFFF4FD8)) { restart(level) }
             }
         }
+        if (help) PuzzleHint("Свайп по плитке или тап делает ход, палец по фону вращает куб. Соберите на каждой грани один цвет.", Color(0xFFFFC93C)) { help = false; PuzzleStore.markSeen(context, "cube") }
     }
 }

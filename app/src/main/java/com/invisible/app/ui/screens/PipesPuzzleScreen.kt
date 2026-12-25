@@ -203,7 +203,7 @@ internal object PipeSounds {
 }
 
 @Composable
-fun PipesPuzzleScreen(onBack: () -> Unit) {
+fun PipesPuzzleScreen(onBack: () -> Unit, onSolved: () -> Unit = {}) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val owner = LocalLifecycleOwner.current
@@ -215,7 +215,8 @@ fun PipesPuzzleScreen(onBack: () -> Unit) {
     var moves by rememberSaveable { mutableIntStateOf(0) }
     var seconds by rememberSaveable { mutableIntStateOf(0) }
     var history by rememberSaveable { mutableStateOf(listOf<Int>()) }
-    var sound by remember { mutableStateOf(prefs.getBoolean("sound", true)) }
+    var sound by remember { mutableStateOf(PuzzleStore.sound(context)) }
+    var help by remember { mutableStateOf(!PuzzleStore.seen(context, "pipes")) }
     var lastNote by remember { mutableIntStateOf(0) }
     var movedFrom by remember { mutableIntStateOf(-1) }
     var movedTo by remember { mutableIntStateOf(-1) }
@@ -226,8 +227,9 @@ fun PipesPuzzleScreen(onBack: () -> Unit) {
 
     LaunchedEffect(Unit) { withContext(Dispatchers.Default) { PipeSounds.moves; PipeSounds.win; PipeSounds.hum } }
     LaunchedEffect(won) {
+        if (won) { PuzzleStore.saveTime(prefs, board.level, seconds); onSolved() }
         if (!won) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) { delay(1000); seconds++ }
+            while (true) { delay(1000); if (!help) seconds++ }
         }
     }
 
@@ -286,10 +288,10 @@ fun PipesPuzzleScreen(onBack: () -> Unit) {
                 }
                 RelaxChip(if (sound) "🔊" else "🔇", sound, Color(0xFF7CFF6B)) {
                     sound = !sound
-                    prefs.edit().putBoolean("sound", sound).apply()
+                    PuzzleStore.setSound(context, sound)
                 }
             }
-            Text("Ходы $moves · %d:%02d".format(seconds / 60, seconds % 60) + if (best > 0) " · рекорд $best" else "",
+            Text("Ходы $moves · %d:%02d".format(seconds / 60, seconds % 60) + (if (best > 0) " · рекорд $best" else "") + PuzzleStore.timeLabel(prefs, board.level),
                 style = BodyStyle.copy(color = Color.White))
             Spacer(Modifier.fillMaxWidth().aspectRatio(1f).pointerInput(Unit) {
                 awaitEachGesture {
@@ -371,5 +373,6 @@ fun PipesPuzzleScreen(onBack: () -> Unit) {
                 RelaxChip("⟳ новое поле", false, Color(0xFFFFD54A)) { restart(board.level) }
             }
         }
+        if (help) PuzzleHint("Двигайте плитки в пустую клетку. Соедините батарейку слева со всеми лампами справа.", Color(0xFF00E5FF)) { help = false; PuzzleStore.markSeen(context, "pipes") }
     }
 }
