@@ -35,8 +35,10 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         player.addListener(object : Player.Listener {
+            override fun onEvents(p: Player, events: Player.Events) {
+                playing = p.playWhenReady && (p.playbackState == Player.STATE_BUFFERING || p.playbackState == Player.STATE_READY)
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                playing = isPlaying
                 if (isPlaying) message = ""
             }
             override fun onPlayerError(error: PlaybackException) {
@@ -88,7 +90,7 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggle() {
         stopScan()
-        if (player.isPlaying) player.pause() else current?.let(::start) ?: step(1)
+        if (playing) player.stop() else current?.let(::start) ?: step(1)
     }
 
     fun scan() {

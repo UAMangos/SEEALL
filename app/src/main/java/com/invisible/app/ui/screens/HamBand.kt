@@ -25,19 +25,20 @@ import java.util.Locale
 private val GLOW = Color(0xFFFFC46B)
 
 @Composable
-internal fun HamBand(vm: RetroRadioViewModel, accent: Color, open: (String) -> Unit, onAdd: () -> Unit) {
+internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (String) -> Unit, onAdd: () -> Unit) {
     val ham = vm.ham
     var keypad by remember { mutableStateOf<String?>(null) }
     var bad by remember { mutableStateOf(false) }
+    var list by remember { mutableStateOf(false) }
 
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF07131A))
+        Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF07131A))
             .clickable { keypad = ""; bad = false }.padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(String.format(Locale.US, "%.1f кГц  %s", ham.khz, ham.mode.uppercase()), color = GLOW, fontSize = 30.sp, fontFamily = FontFamily.Monospace)
         Text(ham.spot.ifEmpty { "нажмите, чтобы ввести частоту" }, color = Color(0xAAFFFFFF), fontSize = 12.sp)
-        Spacer(Modifier.padding(top = 8.dp).fillMaxWidth().height(96.dp).drawWithCache {
+        Spacer(Modifier.padding(top = 8.dp).fillMaxWidth().weight(1f).drawWithCache {
             val image = ham.waterfall.bitmap.asImageBitmap()
             val top = size.height * 0.35f
             val fall = IntSize(size.width.toInt(), (size.height - top).toInt())
@@ -58,31 +59,41 @@ internal fun HamBand(vm: RetroRadioViewModel, accent: Color, open: (String) -> U
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(null, "lsb", "usb", "am").forEach { m -> RelaxChip(m?.uppercase() ?: "Авто", ham.forced == m, accent) { ham.force(m) } }
     }
-    TuningKnob(ham::knob, {})
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PianoKey(if (ham.scanning) "СТОП\nSCAN" else "SCAN", ham.scanning, Modifier.weight(2f)) { ham.scan(vm.allReceivers) }
-        PianoKey(if (ham.on) "⏸" else "▶", ham.on, Modifier.weight(1f)) { ham.toggle(vm.allReceivers) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PianoKey("SCAN", ham.scanning, Modifier.weight(1f)) { ham.scan(vm.allReceivers) }
+        TuningKnob(ham::knob, {})
+        PianoKey(if (ham.on) "■ СТОП" else "▶ ПУСК", ham.on, Modifier.weight(1f)) { ham.toggle(vm.allReceivers) }
     }
+    PianoKey("Приёмники", false, Modifier.fillMaxWidth()) { list = true }
 
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        COUNTRIES.forEach { c -> RelaxChip(c, vm.country == c, accent) { vm.chooseCountry(c) } }
-    }
-    if (vm.receivers.isEmpty()) Text("Своих приёмников пока нет", style = BodyStyle.copy(color = Color.White))
-    vm.receivers.forEach { k ->
-        val mark = if (ham.on && ham.server?.url == k.url) "● " else ""
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            RelaxButton("$mark${k.name}\n${vm.kiwi[k] ?: ""}", accent, Modifier.weight(1f)) { ham.connect(k, vm.allReceivers) }
-            if (k.country == MY_RECEIVERS) RelaxChip("✕", false, accent) { vm.removeReceiver(k) }
+    if (list) AlertDialog(
+        onDismissRequest = { list = false },
+        containerColor = Color(0xFF12161D),
+        title = { Text("Приёмники") },
+        confirmButton = { TextButton({ list = false }) { Text("Закрыть") } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    COUNTRIES.forEach { c -> RelaxChip(c, vm.country == c, accent) { vm.chooseCountry(c) } }
+                }
+                if (vm.receivers.isEmpty()) Text("Своих приёмников пока нет", style = BodyStyle.copy(color = Color.White))
+                vm.receivers.forEach { k ->
+                    val mark = if (ham.on && ham.server?.url == k.url) "● " else ""
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RelaxButton("$mark${k.name}\n${vm.kiwi[k] ?: ""}", accent, Modifier.weight(1f)) { ham.connect(k, vm.allReceivers); list = false }
+                        if (k.country == MY_RECEIVERS) RelaxChip("✕", false, accent) { vm.removeReceiver(k) }
+                    }
+                }
+                RelaxButton(if (vm.updatingNodes) "Обновляем…" else "Обновить список узлов", accent, onClick = vm::updateNodes)
+                if (vm.nodesInfo.isNotEmpty()) Text(vm.nodesInfo, color = GLOW, fontSize = 12.sp)
+                RelaxButton("Добавить свой приемник (URL)", accent, onClick = onAdd)
+                RelaxChip("Все приёмники KiwiSDR", false, accent) { open("http://rx.kiwisdr.com") }
+                RelaxChip("Каталог WebSDR в браузере", false, accent) { open("http://websdr.org") }
+                Text("Каталог узлов: зеркало AetherSDR", color = Color(0x99FFFFFF), fontSize = 12.sp)
+                Text("Споты: HamQTH.com", Modifier.clickable { open("https://www.hamqth.com") }, color = Color(0x99FFFFFF), fontSize = 12.sp)
+            }
         }
-    }
-    RelaxButton(if (vm.updatingNodes) "Обновляем…" else "Обновить список узлов", accent, onClick = vm::updateNodes)
-    if (vm.nodesInfo.isNotEmpty()) Text(vm.nodesInfo, color = GLOW, fontSize = 12.sp)
-    RelaxButton("Добавить свой приемник (URL)", accent, onClick = onAdd)
-    RelaxChip("Проверить снова", false, accent, vm::refreshKiwi)
-    RelaxChip("Все приёмники KiwiSDR", false, accent) { open("http://rx.kiwisdr.com") }
-    RelaxChip("Каталог WebSDR в браузере", false, accent) { open("http://websdr.org") }
-    Text("Каталог узлов: зеркало AetherSDR", color = Color(0x99FFFFFF), fontSize = 12.sp)
-    Text("Споты: HamQTH.com", Modifier.clickable { open("https://www.hamqth.com") }, color = Color(0x99FFFFFF), fontSize = 12.sp)
+    )
 
     keypad?.let { text ->
         AlertDialog(

@@ -21,6 +21,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -32,114 +33,92 @@ import kotlin.math.*
 
 private val CHROME = listOf(Color(0xFFF5F5F5), Color(0xFF8A8A8A), Color(0xFFE0E0E0), Color(0xFF4A4A4A))
 
-/** Деревянный корпус: волокна и двойная фаска, всё кэшируется. */
+/** Корпус из тёмного шлифованного металла с объёмной кромкой. */
 internal fun Modifier.woodCabinet(): Modifier = drawWithCache {
-    val wood = Brush.horizontalGradient(listOf(Color(0xFF2A1208), Color(0xFF7A4526), Color(0xFF5A2F18), Color(0xFF8A522D), Color(0xFF2A1208)))
-    val light = Brush.verticalGradient(listOf(Color(0x99FFE0B0), Color.Transparent, Color(0xCC000000)))
-    val corner = CornerRadius(30.dp.toPx())
-    val bevel = Stroke(7.dp.toPx())
-    val grain = Path()
-    var y = 12f
-    while (y < size.height) {
-        grain.moveTo(0f, y)
-        grain.cubicTo(size.width * 0.3f, y - 14f, size.width * 0.65f, y + 18f, size.width, y - 4f)
-        y += 9f + (y % 23f)
-    }
-    val thin = Stroke(1.5f)
-    val clip = Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, size.height, corner)) }
+    val metal = Brush.linearGradient(listOf(Color(0xFF39414D), Color(0xFF12161D), Color(0xFF2A313C), Color(0xFF07090D)))
+    val edge = Brush.verticalGradient(listOf(Color(0xFFDDE8F5), Color(0xFF39414D), Color(0xFFB87333)))
+    val corner = CornerRadius(34.dp.toPx())
+    val bevel = Stroke(4.dp.toPx())
     onDrawBehind {
-        drawRoundRect(wood, cornerRadius = corner)
-        clipPath(clip) { drawPath(grain, Color(0x33100500), style = thin) }
-        drawRoundRect(light, cornerRadius = corner, style = bevel)
+        drawRoundRect(metal, cornerRadius = corner)
+        var y = 8f
+        while (y < size.height) { drawLine(Color(0x0DFFFFFF), Offset(14f, y), Offset(size.width - 14f, y), 1f); y += 5f }
+        drawRoundRect(edge, cornerRadius = corner, style = bevel)
     }
 }
 
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.clipPath(path: Path, block: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit) {
-    drawContext.canvas.save()
-    drawContext.canvas.clipPath(path)
-    block()
-    drawContext.canvas.restore()
-}
-
-/** Антенна, динамик с «дышащим» диффузором и лампа «магический глаз». */
+/** Объёмная сфера-динамик с орбитами и две радиолампы. Растягивается на свободное место. */
 @Composable
-internal fun RadioTop(onAir: Boolean, scanning: Boolean) {
+internal fun RadioTop(onAir: Boolean, scanning: Boolean, modifier: Modifier = Modifier) {
     val time = frameSeconds()
-    val antenna by animateFloatAsState(if (onAir || scanning) 1f else 0.25f, spring(0.55f, 60f), label = "antenna")
-    Spacer(Modifier.fillMaxWidth().height(190.dp).drawWithCache {
-        val r = size.height * 0.36f
-        val speaker = Offset(size.width * 0.34f, size.height * 0.6f)
-        val eye = Offset(size.width * 0.8f, size.height * 0.64f)
-        val er = size.height * 0.2f
-        val rim = Brush.linearGradient(CHROME, speaker - Offset(r, r), speaker + Offset(r, r))
-        val cone = Brush.radialGradient(listOf(Color(0xFF4A362A), Color(0xFF0C0705), Color(0xFF2B1D14)), speaker, r)
-        val cap = Brush.radialGradient(listOf(Color(0xFF9A8476), Color(0xFF120A06)), speaker - Offset(r * 0.08f, r * 0.08f), r * 0.3f)
-        val green = Brush.radialGradient(listOf(Color(0xFFB9FFC4), Color(0xFF12C94A), Color(0xFF033D14)), eye, er)
-        val halo = Brush.radialGradient(listOf(Color(0x5533FF77), Color.Transparent), eye, er * 1.9f)
-        val ring = Stroke(9.dp.toPx())
-        val groove = Stroke(2f)
-        val eyeRim = Stroke(5.dp.toPx())
-        val step = 10.dp.toPx()
+    Spacer(modifier.fillMaxWidth().drawWithCache {
+        val c = Offset(size.width / 2, size.height / 2)
+        val r = minOf(size.width * 0.23f, size.height * 0.4f)
+        val ball = Brush.radialGradient(listOf(Color(0xFF8AA0B8), Color(0xFF1B222D), Color(0xFF030406)), c - Offset(r * 0.35f, r * 0.4f), r * 1.5f)
+        val halo = Brush.radialGradient(listOf(Color(0x66FF8A1E), Color.Transparent), c, r * 1.6f)
+        val tubeW = size.width * 0.13f
+        val tubeH = minOf(size.height * 0.75f, tubeW * 2.4f)
+        val glass = Brush.horizontalGradient(listOf(Color(0x66CFE6FF), Color(0x11FFFFFF), Color(0x44CFE6FF)), 0f, tubeW)
+        val ring = Stroke(3.dp.toPx())
         onDrawBehind {
             val t = time.value
-            // телескопическая антенна из трёх колен
-            val base = Offset(size.width * 0.66f, size.height * 0.36f)
-            val tip = base + Offset(size.width * 0.3f, -size.height * 0.34f) * antenna
-            for (i in 0..2) drawLine(Color(0xFFCFD3D6), base + (tip - base) * (i / 3f), base + (tip - base) * ((i + 1) / 3f), 9f - i * 2.5f, StrokeCap.Round)
-            drawCircle(Color.White, 7f, tip)
-            // динамик: движение анимационное, не по реальному звуку
-            val beat = if (onAir) abs(sin(t * 7.3f)) * abs(sin(t * 2.1f)) else 0f
-            drawCircle(Color(0x88000000), r * 1.08f, speaker + Offset(5f, 9f))
-            drawCircle(cone, r, speaker)
-            for (i in 2..5) drawCircle(Color(0x33FFD9A0), r * (i / 6f + beat * 0.025f), speaker, style = groove)
-            drawCircle(cap, r * (0.24f + beat * 0.04f), speaker)
-            var y = -r
-            while (y <= r) {
-                val half = sqrt(max(0f, r * r - y * y))
-                drawLine(Color(0x55C49A5A), speaker + Offset(-half, y), speaker + Offset(half, y), 2.5f)
-                y += step
+            val power = when { scanning -> 0.6f + 0.4f * sin(t * 12f); onAir -> 0.75f + 0.25f * abs(sin(t * 7f) * sin(t * 2.3f)); else -> 0.15f }
+            drawCircle(halo, r * 1.6f, c, alpha = power)
+            drawCircle(ball, r, c)
+            for (i in 1..5) {   // решётка: параллели и меридианы дают объём
+                val k = sin((i / 6f - 0.5f) * PI.toFloat())
+                val half = r * sqrt(1f - k * k)
+                drawOval(Color(0x44FFC46B), Offset(c.x - half, c.y + k * r - half * 0.12f), Size(half * 2, half * 0.24f), style = Stroke(1.5f))
+                val w = r * abs(cos(t * (if (onAir) 0.8f else 0.15f) + i * 0.63f))
+                drawOval(Color(0x33FFC46B), Offset(c.x - w, c.y - r), Size(w * 2, r * 2), style = Stroke(1.5f))
             }
-            drawCircle(rim, r, speaker, style = ring)
-            // магический глаз: чем сильнее сигнал, тем уже тёмный сектор
-            val level = when { scanning -> 0.45f + 0.4f * sin(t * 11f); onAir -> 0.88f + 0.08f * sin(t * 5f); else -> 0.05f }
-            if (onAir || scanning) drawCircle(halo, er * 1.9f, eye)
-            drawCircle(green, er, eye)
-            val shadow = 100f - 94f * level
-            drawArc(Color(0xEE02140A), 90f - shadow / 2f, shadow, true, eye - Offset(er, er), Size(er * 2, er * 2))
-            drawCircle(Color(0xFF101010), er * 0.32f, eye)
-            drawCircle(Color(0x88FFFFFF), er * 0.12f, eye - Offset(er * 0.4f, er * 0.45f))
-            drawCircle(rim, er, eye, style = eyeRim)
+            for (i in 0..2) rotate(t * 25f * (i + 1) * (if (i == 1) -1 else 1), c) {
+                val w = r * (1.2f + i * 0.14f)
+                drawArc(Color(0xFFFF9D2E).copy(alpha = power), i * 110f, 80f, false, c - Offset(w, w), Size(w * 2, w * 2), style = ring)
+            }
+            for (side in 0..1) {
+                val x = if (side == 0) size.width * 0.02f else size.width * 0.98f - tubeW
+                val y = c.y - tubeH / 2
+                translate(x, y) {
+                    drawRoundRect(Color(0xFFFF7A00).copy(alpha = power * 0.35f), Offset.Zero, Size(tubeW, tubeH), CornerRadius(tubeW / 2))
+                    drawRoundRect(glass, Offset.Zero, Size(tubeW, tubeH), CornerRadius(tubeW / 2))
+                    for (i in 0..2) {
+                        val fx = tubeW * (0.3f + i * 0.2f)
+                        drawLine(Color(0xFFFFB347).copy(alpha = power), Offset(fx, tubeH * 0.28f), Offset(fx, tubeH * 0.72f), 3f, StrokeCap.Round)
+                    }
+                    drawRect(Color(0xFFB87333), Offset(0f, tubeH * 0.84f), Size(tubeW, tubeH * 0.16f))
+                }
+            }
         }
     })
 }
 
-/** Стеклянная шкала с подсветкой, стрелкой и бликом. */
+/** Барабанная шкала: цифры на вращающемся цилиндре, по краям уходят вглубь. */
 @Composable
 internal fun GlassDial(freq: Float?, label: String, onClick: () -> Unit) {
-    val position by animateFloatAsState(((freq ?: 87.5f) - 87.5f) / 20.5f, spring(0.6f, 120f), label = "needle")
-    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; color = 0xFF3B1F08.toInt() } }
+    val value by animateFloatAsState(freq ?: 98f, spring(0.7f, 90f), label = "drum")
+    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER } }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.fillMaxWidth().height(96.dp).clickable(onClick = onClick).drawWithCache {
-            val glass = Brush.verticalGradient(listOf(Color(0xFFB86B22), Color(0xFFFFE3A8), Color(0xFFD9822F)))
-            val glare = Brush.linearGradient(listOf(Color(0x66FFFFFF), Color.Transparent, Color.Transparent), Offset.Zero, Offset(size.width * 0.5f, size.height))
-            val corner = CornerRadius(14.dp.toPx())
-            val frame = Stroke(5.dp.toPx())
-            val brass = Brush.verticalGradient(listOf(Color(0xFFFFE9A8), Color(0xFF8A6428), Color(0xFFE5C27A)))
-            paint.textSize = 12.sp.toPx()
-            val numbers = arrayOf("88", "92", "96", "100", "104", "108")
-            val marks = floatArrayOf(88f, 92f, 96f, 100f, 104f, 108f)
+        Spacer(Modifier.fillMaxWidth().height(84.dp).clickable(onClick = onClick).drawWithCache {
+            val drum = Brush.horizontalGradient(listOf(Color.Black, Color(0xFF5A3A14), Color(0xFFFFCF7A), Color(0xFF5A3A14), Color.Black))
+            val corner = CornerRadius(18.dp.toPx())
+            val text = 18.sp.toPx()
             onDrawBehind {
-                drawRoundRect(glass, cornerRadius = corner)
-                for (i in 0..41) {
-                    val x = size.width * (0.05f + 0.9f * i / 41f)
-                    drawLine(Color(0xAA4A2A10), Offset(x, size.height * 0.48f), Offset(x, size.height * if (i % 5 == 0) 0.76f else 0.64f), 2.5f)
+                drawRoundRect(drum, cornerRadius = corner)
+                for (mhz in 87..108) {
+                    val a = (mhz - value) * 0.2f
+                    if (abs(a) > 1.45f) continue
+                    val depth = cos(a)
+                    val x = size.width / 2 + sin(a) * size.width * 0.48f
+                    drawLine(Color(0xCC1A0E02), Offset(x, size.height * 0.55f), Offset(x, size.height * (0.55f + 0.3f * depth)), 3f * depth)
+                    if (mhz % 2 == 0) {
+                        paint.textSize = text * (0.5f + 0.5f * depth)
+                        paint.color = android.graphics.Color.argb((255 * depth).toInt(), 20, 10, 0)
+                        drawContext.canvas.nativeCanvas.drawText("$mhz", x, size.height * 0.42f, paint)
+                    }
                 }
-                for (i in numbers.indices) drawContext.canvas.nativeCanvas.drawText(numbers[i], size.width * (0.05f + 0.9f * (marks[i] - 87.5f) / 20.5f), size.height * 0.34f, paint)
-                val x = size.width * (0.05f + 0.9f * position.coerceIn(0f, 1f))
-                drawLine(Color(0x55000000), Offset(x + 7f, 8f), Offset(x + 7f, size.height - 8f), 6f)
-                drawLine(Color(0xFFD50000), Offset(x, 6f), Offset(x, size.height - 6f), 5f, StrokeCap.Round)
-                drawRoundRect(glare, cornerRadius = corner)
-                drawRoundRect(brass, cornerRadius = corner, style = frame)
+                drawLine(Color(0xFFFF1744), Offset(size.width / 2, 4f), Offset(size.width / 2, size.height - 4f), 5f, StrokeCap.Round)
+                drawRoundRect(Color(0x88DDE8F5), cornerRadius = corner, style = Stroke(2.dp.toPx()))
             }
         })
         Text(label, Modifier.padding(top = 6.dp), color = Color(0xFFFFC46B), fontSize = 15.sp, maxLines = 1, textAlign = TextAlign.Center)

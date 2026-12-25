@@ -2,7 +2,6 @@ package com.invisible.app.ui.screens
 
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
@@ -59,38 +58,32 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
 
     RelaxFrame(title = "IRadio", onBack = onBackPress, accent = AMBER, background = Color(0xFF120A06)) {
         Column(
-            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 84.dp)
-                .verticalScroll(rememberScrollState()).padding(12.dp)
-                .woodCabinet().padding(16.dp),
+            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 76.dp)
+                .padding(8.dp).woodCabinet().padding(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            RadioTop(vm.playing || vm.ham.live, vm.scanning || vm.ham.scanning)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Украина\nОнлайн", "Радио-\nлюбители").forEachIndexed { i, name ->
+                listOf("Украина онлайн", "Радиолюбители").forEachIndexed { i, name ->
                     PianoKey(name, vm.band == i, Modifier.weight(1f)) { vm.switchBand(i) }
                 }
             }
-            when (vm.band) {
-                0 -> {
-                    val station = vm.current
-                    GlassDial(station?.freq, vm.message.ifEmpty { station?.let { "%.1f · %s".format(it.freq, it.name) } ?: "Нажмите SCAN" }) { input = "" }
-                    AnimatedVisibility(station != null && !vm.scanning) {
-                        val liked = station != null && station.url in vm.favorites
-                        Text(if (liked) "♥" else "♡", color = if (liked) Color(0xFFFF4D6D) else Color.White, fontSize = 34.sp,
-                            modifier = Modifier.clickable { station?.let(vm::favorite) })
-                    }
+            if (vm.band == 0) {
+                val station = vm.current
+                RadioTop(vm.playing, vm.scanning, Modifier.weight(1f))
+                GlassDial(station?.freq, vm.message.ifEmpty { station?.let { "%.1f · %s".format(it.freq, it.name) } ?: "Нажмите SCAN" }) { input = "" }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PianoKey("SCAN", vm.scanning, Modifier.weight(1f), vm::scan)
                     TuningKnob(vm::tune, vm::tuned)
-                    RelaxButton(if (vm.scanning) "Поиск…" else "SCAN", AMBER, onClick = vm::scan)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PianoKey("⏮", false, Modifier.weight(1f)) { vm.step(-1) }
-                        PianoKey(if (vm.playing) "⏸" else "▶", vm.playing, Modifier.weight(1f), vm::toggle)
-                        PianoKey("⏭", false, Modifier.weight(1f)) { vm.step(1) }
-                        PianoKey("Поиск", false, Modifier.weight(1.3f)) { onlyFav = false; search = "" }
-                        PianoKey("♥", false, Modifier.weight(1f)) { onlyFav = true; search = "" }
-                    }
+                    PianoKey(if (vm.playing) "■ СТОП" else "▶ ПУСК", vm.playing, Modifier.weight(1f), vm::toggle)
                 }
-                else -> HamBand(vm, AMBER, ::open) { receiver = ""; badUrl = false }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val liked = station != null && station.url in vm.favorites
+                    PianoKey(if (liked) "♥ в избранном" else "♡ в избранное", liked, Modifier.weight(1f)) { station?.let(vm::favorite) }
+                    PianoKey("Станции", false, Modifier.weight(1f)) { onlyFav = false; search = "" }
+                }
+            } else {
+                HamBand(vm, AMBER, ::open) { receiver = ""; badUrl = false }
             }
         }
     }
@@ -119,10 +112,11 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
         val list = vm.stations.filter { it.name.contains(query, true) && (!onlyFav || it.url in vm.favorites) }
         AlertDialog(
             onDismissRequest = { search = null },
-            title = { Text(if (onlyFav) "Избранное" else "Поиск станции") },
+            title = { Text("Станции") },
             text = {
                 Column {
                     OutlinedTextField(query, { search = it }, singleLine = true)
+                    FilterChip(onlyFav, { onlyFav = !onlyFav }, { Text("Только избранное") })
                     if (list.isEmpty()) Text("Пока пусто")
                     LazyColumn(Modifier.heightIn(max = 320.dp)) {
                         items(list) { s ->
