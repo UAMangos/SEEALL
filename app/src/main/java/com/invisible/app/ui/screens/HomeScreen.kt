@@ -141,16 +141,15 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                 .navigationBarsPadding()
                 .padding(16.dp)
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                SettingsButton3D(phaseState) {
-                    AudioEngine.click()
-                    onNavigate("settings")
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).padding(end = 12.dp)) { HomeClock() }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsButton3D(phaseState) {
+                        AudioEngine.click()
+                        onNavigate("settings")
+                    }
+                    SoundButton3D()
                 }
-                SoundButton3D()
             }
 
             BoxWithConstraints(
