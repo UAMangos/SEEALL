@@ -79,4 +79,6 @@ dependencies {
     implementation(libs.retrofit)
     implementation(libs.retrofit.converter.gson)
     implementation(libs.okhttp)
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.browser:browser:1.8.0")
 }
