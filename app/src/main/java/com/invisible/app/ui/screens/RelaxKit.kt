@@ -1,5 +1,6 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.foundation.layout.displayCutoutPadding
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -63,7 +64,7 @@ internal fun RelaxFrame(
     Box(Modifier.fillMaxSize().background(background)) {
         content()
         Row(
-            Modifier.statusBarsPadding().padding(16.dp),
+            Modifier.statusBarsPadding().displayCutoutPadding().padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Back3DButton(onClick = onBack, color = accent)

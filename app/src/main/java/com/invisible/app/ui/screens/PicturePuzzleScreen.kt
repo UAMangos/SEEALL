@@ -1,5 +1,7 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.ui.geometry.CornerRadius
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -91,6 +93,16 @@ private fun DrawScope.scene(kind: Int, s: Float, t: Float, sky: Brush, party: Fl
     drawRect(sky, size = Size(s, s))
     when (kind) {
         0 -> {
+            // цветные туманности медленно плывут и меняют оттенок
+            for (i in 0 until 6) {
+                val at = p(frac(i, 0.618f) + sin(t * 0.3f + i) * 0.1f, frac(i, 0.381f) + sin(t * 0.23f + i * 2f) * 0.1f)
+                for (r in 1..3) drawCircle(Color.hsv((200f + i * 35f + t * 12f) % 360f, 0.8f, 1f, 0.07f), s * 0.09f * r, at)
+            }
+            for (i in 0 until 3) {
+                val life = (t * 0.3f + i * 0.37f) % 1f
+                val tip = p(frac(i, 0.71f) + life * 0.5f, life * 0.8f)
+                drawLine(Color.hsv(i * 120f + 40f, 0.5f, 1f, 1f - life), tip - p(0.1f, 0.16f), tip, s * 0.008f, StrokeCap.Round)
+            }
             for (i in 0 until 45) drawCircle(
                 Color.White.copy(alpha = 0.35f + 0.6f * abs(sin(t + i))), s * (0.003f + 0.004f * frac(i, 0.37f)),
                 p(frac(i, 0.618f), frac(i, 0.291f))
@@ -111,6 +123,21 @@ private fun DrawScope.scene(kind: Int, s: Float, t: Float, sky: Brush, party: Fl
             )
         }
         1 -> {
+            // лучи солнца сквозь воду и светящиеся медузы
+            for (i in 0 until 5) {
+                val x = 0.1f + i * 0.22f + sin(t * 0.5f + i) * 0.06f
+                drawLine(Color(0x22BFFFF4), p(x, 0f), p(x + 0.2f, 0.9f), s * (0.05f + 0.02f * sin(t + i)))
+            }
+            for (i in 0 until 4) {
+                val x = 0.15f + i * 0.24f + sin(t * 0.7f + i * 2f) * 0.05f
+                val y = 1.1f - (t * 0.045f + i * 0.29f) % 1.2f
+                val pulse = 1f + 0.15f * sin(t * 3f + i)
+                val c = Color.hsv((280f + i * 55f + t * 20f) % 360f, 0.6f, 1f)
+                drawCircle(c.copy(alpha = 0.25f), s * 0.07f * pulse, p(x, y))
+                drawOval(c.copy(alpha = 0.85f), p(x - 0.04f * pulse, y - 0.035f), Size(s * 0.08f * pulse, s * 0.055f))
+                for (k in -2..2) drawLine(c.copy(alpha = 0.7f), p(x + k * 0.015f, y + 0.015f),
+                    p(x + k * 0.02f + sin(t * 4f + k + i) * 0.015f, y + 0.09f), s * 0.005f, StrokeCap.Round)
+            }
             drawRect(Color(0xFFC9A45C), p(0f, 0.9f), Size(s, s * 0.1f))
             for (i in 0 until 6) {
                 var from = p(0.08f + i * 0.17f, 0.92f)
@@ -145,6 +172,14 @@ private fun DrawScope.scene(kind: Int, s: Float, t: Float, sky: Brush, party: Fl
                     p(x, row * 0.1f), Size(s * 0.17f, s * 0.09f)
                 )
             }
+            for (i in 0 until 36) {
+                val life = (t * (0.2f + 0.2f * frac(i, 0.43f)) + frac(i, 0.291f)) % 1f
+                drawCircle(
+                    Color.hsv((frac(i, 0.618f) * 70f + 340f) % 360f, 0.85f, 1f, 1f - life), s * 0.009f,
+                    p(frac(i, 0.754f) + sin(t * 2f + i) * 0.04f, 0.9f - life * 0.9f)
+                )
+            }
+            for (r in 1..3) drawCircle(Color.hsv(20f + 20f * sin(t * 2.3f), 0.9f, 1f, 0.07f), s * 0.16f * r, p(0.5f, 0.75f))
             drawCircle(Color(0x55FF7A18), s * (0.3f + 0.02f * sin(t * 9f)), p(0.5f, 0.78f))
             for (i in 0 until 60) {
                 val life = (t * (0.35f + 0.25f * frac(i, 0.31f)) + frac(i, 0.618f)) % 1f
@@ -284,9 +319,10 @@ fun PicturePuzzleScreen(onBack: () -> Unit) {
     BackHandler(enabled = full) { full = false }
     LaunchedEffect(full) { if (full) reveal.animateTo(1f, tween(900)) else reveal.snapTo(0f) }
 
+    PuzzleFullScreen()
     RelaxFrame(title = "Живая картина", onBack = { if (full) full = false else onBack() }, accent = Color(0xFFB66CFF), background = Color(0xFF05051A)) {
         Column(
-            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 84.dp),
+            Modifier.fillMaxSize().displayCutoutPadding().padding(start = 4.dp, end = 4.dp, top = 92.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -327,14 +363,30 @@ fun PicturePuzzleScreen(onBack: () -> Unit) {
                     val y = (i / n + (movedFrom / n - i / n) * k) * side
                     // верные плитки срастаются без шва
                     val gap = if (id == i) side * 0.004f * (1f - party.value) else side * 0.025f
+                    val depth = side * 0.08f * (1f - party.value)
                     translate(x, y) {
-                        clipRect(gap, gap, side - gap, side - gap) {
+                        if (!won) tileSide(
+                            if (id == i) Color(0xFF4FD68A) else Color(0xFF9A6BFF),
+                            Offset(gap, gap), Size(side - gap * 2, side - gap * 2 - depth), CornerRadius(side * 0.06f), depth
+                        )
+                        clipRect(gap, gap, side - gap, side - gap - depth) {
                             translate(-(id % n) * side, -(id / n) * side) { scene(kind, s, t, sky, party.value, path) }
                         }
-                        if (!won) drawRect(
-                            if (id == i) Color(0xFF7CFF6B).copy(alpha = 0.25f + 0.25f * sin(t * 3f)) else Color.White.copy(alpha = 0.45f),
-                            Offset(gap, gap), Size(side - gap * 2, side - gap * 2), style = Stroke(1.5.dp.toPx())
-                        )
+                        if (!won) {
+                            val edge = side * 0.035f
+                            val right = side - gap
+                            val bottom = side - gap - depth
+                            val light = Color.White.copy(alpha = 0.6f)
+                            val dark = Color.Black.copy(alpha = 0.45f)
+                            drawRect(light, Offset(gap, gap), Size(right - gap, edge))
+                            drawRect(light, Offset(gap, gap), Size(edge, bottom - gap))
+                            drawRect(dark, Offset(gap, bottom - edge), Size(right - gap, edge))
+                            drawRect(dark, Offset(right - edge, gap), Size(edge, bottom - gap))
+                            if (id == i) drawRect(
+                                Color(0xFF7CFF6B).copy(alpha = 0.4f + 0.3f * sin(t * 3f)),
+                                Offset(gap, gap), Size(right - gap, bottom - gap), style = Stroke(2.dp.toPx())
+                            )
+                        }
                         if (hint && !won) {
                             val dot = Offset(side * 0.17f, side * 0.17f)
                             drawCircle(Color(0xAA000000), side * 0.11f, dot)

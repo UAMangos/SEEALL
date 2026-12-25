@@ -1,5 +1,14 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.platform.LocalView
+import android.view.WindowInsetsController
+import android.view.WindowInsets
+import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
@@ -41,4 +50,26 @@ internal fun PuzzleHint(text: String, accent: Color, onClose: () -> Unit) {
             RelaxButton("Понятно", accent, onClick = onClose)
         }
     }
+}
+
+/** Во весь экран: системные панели скрыты, свайп от края показывает их на время. */
+@Composable
+internal fun PuzzleFullScreen() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val bars = (view.context as? Activity)?.window?.insetsController
+        bars?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(WindowInsets.Type.systemBars())
+        fullScreenUsers++
+        // при переходе между экранами головоломок новый экран уже скрыл панели
+        onDispose { if (--fullScreenUsers == 0) bars?.show(WindowInsets.Type.systemBars()) }
+    }
+}
+
+private var fullScreenUsers = 0
+
+/** Боковая грань объёмной плитки: слои от тёмного низа к более светлому верху. */
+internal fun DrawScope.tileSide(color: Color, at: Offset, size: Size, round: CornerRadius, depth: Float) {
+    drawRoundRect(Color.Black.copy(alpha = 0.4f), at + Offset(0f, depth * 1.6f), size, round)
+    for (i in 6 downTo 1) drawRoundRect(lerp(color, Color.Black, 0.25f + i * 0.08f), at + Offset(0f, depth * i / 6f), size, round)
 }

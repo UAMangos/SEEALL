@@ -1,5 +1,6 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.foundation.layout.displayCutoutPadding
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -276,14 +277,15 @@ fun PipesPuzzleScreen(onBack: () -> Unit) {
         if (sound) scope.launch(Dispatchers.Default) { PipeSounds.play(if (done) PipeSounds.win else PipeSounds.moves[lastNote]) }
     }
 
+    PuzzleFullScreen()
     RelaxFrame(title = "Трубки", onBack = onBack, accent = Color(0xFF00F3FF), background = Color(0xFF070519)) {
         Column(
-            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 84.dp),
+            Modifier.fillMaxSize().displayCutoutPadding().padding(start = 6.dp, end = 6.dp, top = 92.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("3×3", "4×4", "Сгоревшие").forEachIndexed { i, name ->
+                listOf("3×3", "4×4", "Неподвижные").forEachIndexed { i, name ->
                     RelaxChip(name, board.level == i, Color(0xFFFF4FD8)) { restart(i) }
                 }
                 RelaxChip(if (sound) "🔊" else "🔇", sound, Color(0xFF7CFF6B)) {
@@ -310,7 +312,8 @@ fun PipesPuzzleScreen(onBack: () -> Unit) {
                 val margin = size.width * 0.08f
                 val side = size.width * 0.84f / n
                 val gap = side * 0.04f
-                val tileSize = Size(side - gap * 2, side - gap * 2)
+                val depth = side * 0.09f
+                val tileSize = Size(side - gap * 2, side - gap * 2 - depth)
                 val round = CornerRadius(side * 0.18f)
                 val glass = Brush.linearGradient(listOf(Color(0xFF4A3D8F), Color(0xFF1B1650), Color(0xFF0C0A2A)), Offset.Zero, Offset(side, side))
                 val rim = Brush.linearGradient(listOf(Color(0xCCB9F6FF), Color(0x22FFFFFF), Color(0x88FF4FD8)), Offset.Zero, Offset(side, side))
@@ -327,17 +330,20 @@ fun PipesPuzzleScreen(onBack: () -> Unit) {
                         val wave = 0.5f + 0.5f * sin(t * (if (won) 5f else 2f) - (if (won) i % n + i / n else power[i]) * 0.8f)
                         val neon = if (live) lerp(Color(0xFF00F3FF), Color(0xFFFF4FD8), wave) else Color(0xFF6D63A8)
                         translate(x, y) {
-                            drawRoundRect(Color.Black.copy(alpha = 0.45f), Offset(gap, gap * 3), tileSize, round)
+                            tileSide(if (i in board.fixed) Color(0xFF8A6A55) else Color(0xFF7460D8), Offset(gap, gap), tileSize, round, depth)
                             drawRoundRect(if (i in board.fixed) burntGlass else glass, Offset(gap, gap), tileSize, round)
                             if (won) drawRoundRect(neon.copy(alpha = 0.25f * wave), Offset(gap, gap), tileSize, round)
                             drawRoundRect(rim, Offset(gap, gap), tileSize, round, style = Stroke(1.5.dp.toPx()))
-                            val c = Offset(side / 2, side / 2)
+                            drawRoundRect(Color.White.copy(alpha = 0.12f), Offset(gap * 3, gap * 2), Size(side - gap * 6, side * 0.22f), round)
+                            val c = Offset(side / 2, side / 2 - depth / 2)
                             for (s in SIDES) {
                                 if (mask and s == 0) continue
-                                val end = when (s) { 1 -> Offset(c.x, 0f); 2 -> Offset(side, c.y); 4 -> Offset(c.x, side); else -> Offset(0f, c.y) }
+                                val end = when (s) { 1 -> Offset(c.x, 0f); 2 -> Offset(side, c.y); 4 -> Offset(c.x, side - depth); else -> Offset(0f, c.y) }
                                 if (live) drawLine(neon.copy(alpha = 0.22f), c, end, side * 0.28f, StrokeCap.Round)
-                                drawLine(neon, c, end, side * 0.13f, StrokeCap.Round)
-                                drawLine(Color.White.copy(alpha = if (live) 0.7f else 0.2f), c, end, side * 0.035f, StrokeCap.Round)
+                                val lift = Offset(0f, side * 0.035f)
+                                drawLine(lerp(neon, Color.Black, 0.6f), c + lift, end + lift, side * 0.17f, StrokeCap.Round)
+                                drawLine(neon, c, end, side * 0.14f, StrokeCap.Round)
+                                drawLine(Color.White.copy(alpha = if (live) 0.75f else 0.3f), c - lift * 0.7f, end - lift * 0.7f, side * 0.035f, StrokeCap.Round)
                                 if (live) {
                                     val p = (t * 1.4f + s * 0.17f) % 1f
                                     drawCircle(Color.White.copy(alpha = 1f - abs(p - 0.5f)), side * 0.045f, c + (end - c) * p)

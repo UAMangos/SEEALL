@@ -1,5 +1,6 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.foundation.layout.displayCutoutPadding
 import android.content.Context
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
@@ -148,10 +149,10 @@ private fun PuzzleCard(title: String, note: String, accent: Color, order: Int, t
 fun PuzzleHubScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val context = LocalContext.current
     val time = rememberRelaxTime()
-    var sound by remember { mutableStateOf(PuzzleStore.sound(context)) }
+    PuzzleFullScreen()
     RelaxFrame(title = "15шки", onBack = onBack, accent = Color(0xFFFF4FD8), background = Color(0xFF070519)) {
         Column(
-            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 88.dp)
+            Modifier.fillMaxSize().displayCutoutPadding().padding(top = 96.dp)
                 .verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -161,6 +162,11 @@ fun PuzzleHubScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                 val a = Offset(w * 0.08f, w * 0.3f)
                 val c = Offset(w * 0.6f, w * 0.3f)
                 val e = Offset(w * 0.6f, w * 0.82f)
+                for (k in 8 downTo 1) {
+                    val low = Offset(0f, w * 0.014f * k)
+                    drawLine(Color(0xFF00505E), a + low, c + low, w * 0.19f, StrokeCap.Round)
+                    drawLine(Color(0xFF00505E), c + low, e + low, w * 0.19f, StrokeCap.Round)
+                }
                 for ((width, alpha) in listOf(0.24f to 0.22f, 0.12f to 1f, 0.03f to 0f)) {
                     val color = if (alpha == 0f) Color.White else Color(0xFF00E5FF).copy(alpha = alpha)
                     drawLine(color, a, c, w * width, StrokeCap.Round)
@@ -191,11 +197,15 @@ fun PuzzleHubScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                 val angle = t * 1.3f
                 val depth = sin(angle)
                 val moon = mid + Offset(w * 0.42f * cos(angle), w * 0.13f * depth)
-                fun satellite() = drawCircle(Color(0xFF00E5FF), w * (0.055f + 0.018f * depth), moon)
+                fun satellite() {
+                    val r = w * (0.065f + 0.018f * depth)
+                    drawCircle(Brush.radialGradient(listOf(Color.White, Color(0xFF00E5FF), Color(0xFF053A70)), moon - Offset(r * 0.4f, r * 0.4f), r * 1.5f), r, moon)
+                }
                 if (depth < 0f) satellite()
                 drawCircle(Color(0x44FF7A59), w * 0.33f * breath, mid)
-                drawCircle(Color(0xFFFF7A59), w * 0.23f * breath, mid)
-                drawCircle(Color(0x88FFD54A), w * 0.12f, mid - Offset(w * 0.06f, w * 0.07f))
+                drawCircle(Brush.radialGradient(listOf(Color(0xFFFFE3B0), Color(0xFFFF7A59), Color(0xFF5A1248)),
+                    mid - Offset(w * 0.09f, w * 0.1f), w * 0.36f), w * 0.25f * breath, mid)
+                drawArc(Color(0xFFFFE3A0), 0f, 180f, false, mid - Offset(w * 0.4f, w * 0.09f), Size(w * 0.8f, w * 0.18f), style = Stroke(w * 0.035f))
                 if (depth >= 0f) satellite()
                 val comet = t * 0.3f % 1f
                 if (comet < 0.25f) {
@@ -203,10 +213,6 @@ fun PuzzleHubScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                     val tip = Offset(w * p, w * (0.05f + 0.3f * p))
                     drawLine(Color.White.copy(alpha = 1f - p), tip - Offset(w * 0.18f, w * 0.054f), tip, w * 0.02f, StrokeCap.Round)
                 }
-            }
-            RelaxChip(if (sound) "🔊 звук головоломок" else "🔇 звук выключен", sound, Color(0xFF7CFF6B)) {
-                sound = !sound
-                PuzzleStore.setSound(context, sound)
             }
         }
     }
