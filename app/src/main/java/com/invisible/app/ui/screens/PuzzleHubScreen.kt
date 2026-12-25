@@ -129,7 +129,7 @@ fun PuzzleHubScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                     Offset(size.width * (i * 0.37f % 1f), size.height * (i * 0.61f % 1f))
                 )
             }
-            PuzzleCard("Неоновый кубик", "скоро", Color(0xFFFFC93C), null) {
+            PuzzleCard("Неоновый кубик", "пятнашки на гранях куба", Color(0xFFFFC93C), { onOpen("games_cube") }) {
                 rotate(time.value * 40f) {
                     drawRect(Color(0xFFFFC93C), center * 0.45f, size * 0.55f, style = Stroke(3.dp.toPx()))
                 }
