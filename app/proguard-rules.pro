@@ -11,8 +11,3 @@
 }
 -dontwarn com.google.android.filament.**
 -dontwarn io.github.sceneview.**
-
-# --- MediaPipe: нативный код обращается к Java-классам по именам
--keep class com.google.mediapipe.** { *; }
--keep class com.google.protobuf.** { *; }
--dontwarn com.google.mediapipe.**

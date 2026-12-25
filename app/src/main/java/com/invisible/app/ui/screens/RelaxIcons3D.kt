@@ -125,56 +125,6 @@ internal fun DrawScope.paletteIcon(c: Offset, r: Float, accent: Color, t: Float)
     }
 }
 
-/** Фото: объёмная камера, над ней ножницы, кисть и лайк. */
-internal fun DrawScope.cameraIcon(c: Offset, r: Float, accent: Color, t: Float) {
-    fun at(x: Float, y: Float) = Offset(c.x + x * r, c.y + y * r)
-    fun bob(i: Int) = 0.08f * sin(t * 2f + i * 2.1f)
-    // камера
-    val round = CornerRadius(r * 0.28f)
-    drawOval(Color.Black.copy(alpha = 0.4f), at(-1.45f, 1.28f), Size(r * 2.9f, r * 0.3f))
-    drawRoundRect(Color(0xFF5C6784), at(-0.6f, -0.42f), Size(r * 1.1f, r * 0.55f), round)
-    drawRoundRect(lerp(accent, Color.Black, 0.65f), at(-1.2f, -0.05f), Size(r * 2.55f, r * 1.5f), round)
-    drawRoundRect(Brush.linearGradient(listOf(Color(0xFFF2F5FF), Color(0xFF7C88A8), Color(0xFF39425E)), at(-1.3f, -0.2f), at(1.2f, 1.4f)),
-        at(-1.33f, -0.18f), Size(r * 2.55f, r * 1.5f), round)
-    drawRoundRect(accent, at(-1.33f, 0.05f), Size(r * 2.55f, r * 0.13f))
-    val o = at(-0.08f, 0.6f)
-    drawCircle(Color(0xFF0B0F1C), r * 0.66f, o)
-    drawCircle(Color(0xFFCBD3EA), r * 0.56f, o, style = Stroke(r * 0.08f))
-    drawCircle(Brush.radialGradient(listOf(Color(0xFF8CF6FF), Color(0xFF3346C8), Color(0xFF0B0624)), at(-0.22f, 0.46f), r * 0.6f), r * 0.44f, o)
-    drawCircle(Color.White.copy(alpha = 0.9f), r * 0.1f, at(-0.24f, 0.44f))
-    drawCircle(Color(0xFFFFF1A8), r * 0.12f, at(0.9f, 0.38f))
-    // ножницы: тень даёт объём, лезвия чуть щёлкают
-    val s = -0.82f + bob(0)
-    val open = 0.08f + 0.07f * sin(t * 3f)
-    fun blade(dir: Float) {
-        val tip = at(-1.05f + dir * (0.28f + open), s - 0.6f)
-        val ring = at(-1.05f - dir * 0.3f, s + 0.3f)
-        val pivot = at(-1.05f, s - 0.05f)
-        drawLine(Color(0xFF4A5472), Offset(tip.x + r * 0.04f, tip.y + r * 0.05f), pivot, r * 0.17f, StrokeCap.Round)
-        drawLine(Color(0xFFEAF0FF), tip, pivot, r * 0.12f, StrokeCap.Round)
-        drawLine(Color(0xFF9E1F4A), pivot, ring, r * 0.13f, StrokeCap.Round)
-        drawCircle(Color(0xFF9E1F4A), r * 0.2f, Offset(ring.x + r * 0.03f, ring.y + r * 0.05f), style = Stroke(r * 0.13f))
-        drawCircle(Color(0xFFFF5C8A), r * 0.2f, ring, style = Stroke(r * 0.11f))
-    }
-    blade(1f)
-    blade(-1f)
-    drawCircle(Color(0xFF2B3350), r * 0.07f, at(-1.05f, s - 0.05f))
-    // кисть
-    val b = -0.95f + bob(1)
-    drawLine(Color(0xFF8A4A12), at(0.02f, b + 0.02f), at(0.42f, b - 0.58f), r * 0.2f, StrokeCap.Round)
-    drawLine(Color(0xFFFFB347), at(-0.01f, b - 0.01f), at(0.39f, b - 0.61f), r * 0.09f, StrokeCap.Round)
-    drawLine(Color(0xFFDCE3F2), at(-0.13f, b + 0.24f), at(0.04f, b - 0.02f), r * 0.24f)
-    drawPath(poly(at(-0.24f, b + 0.18f), at(-0.03f, b + 0.32f), at(-0.36f, b + 0.58f)), Color(0xFF4DEEA0))
-    // лайк в объёмном кружке
-    val k = at(1.08f, -0.88f + bob(2))
-    fun near(x: Float, y: Float) = Offset(k.x + x * r, k.y + y * r)
-    drawCircle(Color(0xFF12307A), r * 0.55f, near(0.04f, 0.08f))
-    drawCircle(Brush.radialGradient(listOf(Color(0xFF9FD4FF), Color(0xFF2F7BFF), Color(0xFF1746B8)), near(-0.18f, -0.2f), r * 0.8f), r * 0.55f, k)
-    drawRoundRect(Color.White, near(-0.34f, -0.04f), Size(r * 0.15f, r * 0.34f), CornerRadius(r * 0.04f))
-    drawRoundRect(Color.White, near(-0.15f, -0.06f), Size(r * 0.46f, r * 0.37f), CornerRadius(r * 0.11f))
-    drawLine(Color.White, near(-0.04f, 0f), near(0.08f, -0.3f), r * 0.17f, StrokeCap.Round)
-}
-
 /** Морзянка: телеграфный ключ и волны в такт SOS. Только примитивы, без выделений в кадре. */
 internal fun DrawScope.telegraphIcon(c: Offset, r: Float, accent: Color, t: Float) {
     val on = "1010100111011101110010101000000"[(t * 6f).toInt() % 31] == '1'

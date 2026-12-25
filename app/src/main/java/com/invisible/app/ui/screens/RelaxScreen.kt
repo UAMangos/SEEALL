@@ -39,7 +39,6 @@ private class RelaxSection(val title: String, val subtitle: String, val route: S
 private val RELAX_SECTIONS = listOf(
     RelaxSection("Мудрость", "цитаты · факты · загадки · смешное", "relax_wisdom", NeonAmber),
     RelaxSection("Рисуем", "ведите пальцем — линии оживают", "relax_mandala", neonColor(0.83f)),
-    RelaxSection("Фото", "выберите снимок, стиль и оживите его", "relax_photo", Color(0xFF00C2FF)),
     RelaxSection("Морзянка", "текст в точки и тире · фонарик", "relax_morse", Color(0xFF7CFF6B)),
     RelaxSection("Вокал", "проверка голоса · ваша песня", "relax_vocal", Color(0xFFB66CFF))
 )
@@ -82,7 +81,6 @@ private fun RelaxCard(section: RelaxSection, modifier: Modifier, time: () -> Flo
             when (section.route) {
                 "relax_wisdom" -> bookIcon(c, r, accent, time())
                 "relax_mandala" -> paletteIcon(c, r, accent, time())
-                "relax_photo" -> cameraIcon(c, r, accent, time())
                 "relax_morse" -> telegraphIcon(c, r, accent, time())
                 else -> {
                     val t = time()

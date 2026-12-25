@@ -29,7 +29,6 @@ import com.invisible.app.ui.screens.HomeScreen
 import com.invisible.app.ui.screens.IRadioScreen
 import com.invisible.app.ui.screens.MailScreen
 import com.invisible.app.ui.screens.PlanetAtlasScreen
-import com.invisible.app.ui.screens.RelaxPhotoScreen
 import com.invisible.app.ui.screens.GamesScreen
 import com.invisible.app.ui.screens.RelaxMandalaScreen
 import com.invisible.app.ui.screens.RelaxMorseScreen
@@ -103,7 +102,6 @@ fun AppNavGraph() {
         composable("relax_vocal") { RelaxVocalScreen(onBack = back, onOpen = open) }
         composable("relax_morse") { RelaxMorseScreen(onBack = back) }
         composable("relax_mandala") { RelaxMandalaScreen(onBack = back) }
-        composable("relax_photo") { RelaxPhotoScreen(onBack = back) }
         composable("iradio") { IRadioScreen(onBackPress = back, lifecycleOwner = LocalLifecycleOwner.current) }
         composable("settings") { SettingsScreen(onBack = back) }
         composable("mail") {
