@@ -12,7 +12,7 @@ internal data class Station(val name: String, val url: String, val freq: Float)
 internal data class Kiwi(val country: String, val name: String, val url: String)
 
 internal const val MY_RECEIVERS = "Мои"
-internal val COUNTRIES = listOf("Украина", "Польша", "США", "Германия", "Румыния", MY_RECEIVERS)
+internal val COUNTRIES = KiwiDirectory.REGIONS + listOf("США", MY_RECEIVERS)
 
 /** Адреса из открытых каталогов и от пользователя; доступность проверяется при открытии списка. */
 internal val KIWIS = listOf(
@@ -102,9 +102,22 @@ internal class RadioStore(context: Context) {
         return if (host == null || "." !in host) null else Kiwi(MY_RECEIVERS, hostOf(url), url)
     }
 
+    /** Узлы из каталога, сохранённые после «Обновить список узлов». */
+    fun nodes(): List<Kiwi> = runCatching {
+        val a = JSONArray(prefs.getString("nodes", "[]"))
+        (0 until a.length()).map { a.getJSONObject(it) }
+            .map { Kiwi(it.getString("country"), it.getString("name"), it.getString("url")) }
+    }.getOrDefault(emptyList())
+
+    fun saveNodes(list: List<Kiwi>) = prefs.edit().putString("nodes", JSONArray(list.map {
+        JSONObject().put("country", it.country).put("name", it.name).put("url", it.url)
+    }).toString()).apply()
+
+    private val quick = http.newBuilder().callTimeout(2, TimeUnit.SECONDS).build()
+
     fun status(kiwi: Kiwi): String = runCatching {
         val request = Request.Builder().url("${kiwi.url.substringBefore('?').trimEnd('/')}/status").header("User-Agent", "SEEALL/1.0").build()
-        http.newCall(request).execute().use { response ->
+        quick.newCall(request).execute().use { response ->
             // читаем не больше 8 КБ: адрес мог ввести пользователь
             val map = response.peekBody(8192).string().lines().associate { it.substringBefore('=') to it.substringAfter('=', "") }
             when {

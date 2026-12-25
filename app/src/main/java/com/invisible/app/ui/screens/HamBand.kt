@@ -75,10 +75,13 @@ internal fun HamBand(vm: RetroRadioViewModel, accent: Color, open: (String) -> U
             if (k.country == MY_RECEIVERS) RelaxChip("✕", false, accent) { vm.removeReceiver(k) }
         }
     }
+    RelaxButton(if (vm.updatingNodes) "Обновляем…" else "Обновить список узлов", accent, onClick = vm::updateNodes)
+    if (vm.nodesInfo.isNotEmpty()) Text(vm.nodesInfo, color = GLOW, fontSize = 12.sp)
     RelaxButton("Добавить свой приемник (URL)", accent, onClick = onAdd)
     RelaxChip("Проверить снова", false, accent, vm::refreshKiwi)
     RelaxChip("Все приёмники KiwiSDR", false, accent) { open("http://rx.kiwisdr.com") }
     RelaxChip("Каталог WebSDR в браузере", false, accent) { open("http://websdr.org") }
+    Text("Каталог узлов: зеркало AetherSDR", color = Color(0x99FFFFFF), fontSize = 12.sp)
     Text("Споты: HamQTH.com", Modifier.clickable { open("https://www.hamqth.com") }, color = Color(0x99FFFFFF), fontSize = 12.sp)
 
     keypad?.let { text ->

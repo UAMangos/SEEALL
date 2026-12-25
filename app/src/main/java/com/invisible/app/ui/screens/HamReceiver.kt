@@ -17,7 +17,7 @@ import okhttp3.OkHttpClient
 
 /** Состояние второго диапазона: соединение, перебор приёмников, настройка и SCAN. Всё на главном потоке. */
 internal class HamReceiver(private val context: Context, private val scope: CoroutineScope, private val synth: RadioSynth) {
-    private val http = OkHttpClient.Builder().connectTimeout(6, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
+    private val http = OkHttpClient.Builder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
     private val spots = HamSpots()
     val waterfall = Waterfall()
 
@@ -59,14 +59,22 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         }
         all = receivers
         queue = ArrayDeque(listOf(first) + receivers.filter { it.url != first.url })
-        next("")
+        next()
+    }
+
+    /** Результат фоновой проверки узлов; играющий приёмник не трогаем. */
+    fun prefer(kiwi: Kiwi) {
+        if (on) return
+        server = kiwi
+        status = "Готов: ${kiwi.name}"
     }
 
     fun toggle(receivers: List<Kiwi>) {
         if (on) stop() else (server ?: receivers.firstOrNull())?.let { connect(it, receivers) }
     }
 
-    private fun next(why: String) {
+    /** Переключение молчаливое: причина не показывается, только новый приёмник. */
+    private fun next() {
         stream?.close()
         stream = null
         watchdog?.cancel()
@@ -74,9 +82,9 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         liveSince = 0L
         val kiwi = queue.removeFirstOrNull() ?: return stop("Нет свободных приёмников, попробуйте позже")
         val uri = runCatching { URI(kiwi.url) }.getOrNull()
-        val host = uri?.host ?: return next(why)
+        val host = uri?.host ?: return next()
         server = kiwi
-        status = (if (why.isEmpty()) "" else "$why → ") + "${kiwi.name}: подключаемся…"
+        status = "${kiwi.name}: подключаемся…"
         synth.play(0, 0.25f)
         stream = KiwiStream(http, host, if (uri.port > 0) uri.port else 8073, mode, khz, waterfall,
             onAudio = { s, level -> scope.launch { if (s === stream) heard(level) } },
@@ -108,7 +116,7 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
             val at = all.indexOfFirst { it.url == server?.url }
             queue = ArrayDeque(all.drop(at + 1) + all.take(at.coerceAtLeast(0)))
         }
-        next("$name: $reason")
+        next()
     }
 
     fun stop(message: String = "Приём остановлен") {

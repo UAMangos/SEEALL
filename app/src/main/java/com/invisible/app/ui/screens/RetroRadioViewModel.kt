@@ -120,15 +120,53 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
         player.pause()
         ham.stop()
         band = value
-        if (value == 1) refreshKiwi()
+        probeJob?.cancel()
+        if (value == 1) { refreshKiwi(); probe() }
     }
 
     var country by mutableStateOf(COUNTRIES.first()); private set
     var mine by mutableStateOf(store.myReceivers()); private set
-    val receivers get() = if (country == MY_RECEIVERS) mine else KIWIS.filter { it.country == country }
+    private var nodes by mutableStateOf(store.nodes())
+    private var probeJob: Job? = null
+    var nodesInfo by mutableStateOf(""); private set
+    var updatingNodes by mutableStateOf(false); private set
 
-    /** Порядок перебора занятых: Украина, Польша, остальные, свои. */
-    val allReceivers get() = KIWIS + mine
+    /** Встроенные и каталожные узлы в порядке регионов: Украина, Польша, … США. */
+    private val shared get() = (KIWIS + nodes).distinctBy { it.url.trimEnd('/') }.sortedBy { COUNTRIES.indexOf(it.country) }
+    val receivers get() = if (country == MY_RECEIVERS) mine else shared.filter { it.country == country }
+
+    /** По очереди, по 2 секунды на узел: первый свободный становится приёмником для ▶ и SCAN. */
+    private fun probe() {
+        probeJob?.cancel()
+        probeJob = viewModelScope.launch {
+            for (k in allReceivers) {
+                if (ham.on) break
+                val s = withContext(Dispatchers.IO) { store.status(k) }
+                kiwi = kiwi + (k to s)
+                if (s == "свободен") { ham.prefer(k); break }
+            }
+        }
+    }
+
+    fun updateNodes() {
+        if (updatingNodes) return
+        updatingNodes = true
+        nodesInfo = "Обновляем список…"
+        viewModelScope.launch {
+            val fresh = withContext(Dispatchers.IO) { KiwiDirectory.download() }
+            updatingNodes = false
+            if (fresh == null) nodesInfo = "Каталог недоступен, оставлен прежний список"
+            else {
+                nodes = fresh
+                store.saveNodes(fresh)
+                nodesInfo = "Из каталога: ${fresh.size} узлов"
+                refreshKiwi()
+                probe()
+            }
+        }
+    }
+
+    val allReceivers get() = shared + mine
 
     fun chooseCountry(value: String) {
         country = value
