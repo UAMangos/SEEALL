@@ -65,7 +65,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            RadioTop(vm.playing, vm.scanning)
+            RadioTop(vm.playing || vm.ham.live, vm.scanning || vm.ham.scanning)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Украина\nОнлайн", "Радио-\nлюбители").forEachIndexed { i, name ->
                     PianoKey(name, vm.band == i, Modifier.weight(1f)) { vm.switchBand(i) }
@@ -90,22 +90,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                         PianoKey("♥", false, Modifier.weight(1f)) { onlyFav = true; search = "" }
                     }
                 }
-                else -> {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        COUNTRIES.forEach { c -> RelaxChip(c, vm.country == c, AMBER) { vm.chooseCountry(c) } }
-                    }
-                    if (vm.receivers.isEmpty()) Text("Своих приёмников пока нет", style = BodyStyle.copy(color = Color.White))
-                    vm.receivers.forEach { k ->
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            RelaxButton("${k.name}\n${vm.kiwi[k] ?: ""}", AMBER, Modifier.weight(1f)) { open(k.url) }
-                            if (k.country == MY_RECEIVERS) RelaxChip("✕", false, AMBER) { vm.removeReceiver(k) }
-                        }
-                    }
-                    RelaxButton("Добавить свой приемник (URL)", AMBER) { receiver = ""; badUrl = false }
-                    RelaxChip("Проверить снова", false, AMBER, vm::refreshKiwi)
-                    RelaxChip("Все приёмники KiwiSDR", false, AMBER) { open("http://rx.kiwisdr.com") }
-                    RelaxChip("Каталог WebSDR в браузере", false, AMBER) { open("http://websdr.org") }
-                }
+                else -> HamBand(vm, AMBER, ::open) { receiver = ""; badUrl = false }
             }
         }
     }

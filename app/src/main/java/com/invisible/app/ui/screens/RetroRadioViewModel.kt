@@ -22,6 +22,7 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
         setHandleAudioBecomingNoisy(true)
     }
     private var scanJob: Job? = null
+    val ham = HamReceiver(app, viewModelScope, synth)
 
     var band by mutableIntStateOf(0); private set
     var stations by mutableStateOf(store.mine() + store.cached()); private set
@@ -117,6 +118,7 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     fun switchBand(value: Int) {
         stopScan()
         player.pause()
+        ham.stop()
         band = value
         if (value == 1) refreshKiwi()
     }
@@ -124,6 +126,9 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     var country by mutableStateOf(COUNTRIES.first()); private set
     var mine by mutableStateOf(store.myReceivers()); private set
     val receivers get() = if (country == MY_RECEIVERS) mine else KIWIS.filter { it.country == country }
+
+    /** Порядок перебора занятых: Украина, Польша, остальные, свои. */
+    val allReceivers get() = KIWIS + mine
 
     fun chooseCountry(value: String) {
         country = value
@@ -175,9 +180,11 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     fun pause() {
         stopScan()
         player.pause()
+        ham.stop()
     }
 
     override fun onCleared() {
+        ham.stop()
         synth.release()
         player.release()
     }
