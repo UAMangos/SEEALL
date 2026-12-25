@@ -123,7 +123,7 @@ fun PuzzleHubScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                 drawLine(Color(0xFF00E5FF), Offset(0f, y), Offset(size.width, y), size.height * 0.18f, StrokeCap.Round)
                 drawCircle(Color.White, size.height * 0.09f, Offset(size.width * (time.value * 0.7f % 1f), y))
             }
-            PuzzleCard("Живая картина", "скоро", Color(0xFFB66CFF), null) {
+            PuzzleCard("Живая картина", "космос · аквариум · огонь", Color(0xFFB66CFF), { onOpen("games_picture") }) {
                 for (i in 0 until 9) drawCircle(
                     Color.White.copy(alpha = 0.3f + 0.7f * (0.5f + 0.5f * sin(time.value * 2f + i * 1.9f))), 3.dp.toPx(),
                     Offset(size.width * (i * 0.37f % 1f), size.height * (i * 0.61f % 1f))

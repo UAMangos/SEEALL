@@ -143,7 +143,7 @@ private val BoardSaver = listSaver<MutableState<Board>, Any>(
 )
 
 /** Мягкие «стеклянные колокольчики»: пентатоника 260–660 Гц, плавная атака и тихое эхо. */
-private object PipeSounds {
+internal object PipeSounds {
     private const val RATE = 22050
     private fun tone(notes: List<Double>, gap: Double, length: Double): ShortArray {
         val out = DoubleArray((RATE * (gap * notes.size + length + 0.3)).toInt())
