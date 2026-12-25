@@ -30,7 +30,6 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     var playing by mutableStateOf(false); private set
     var scanning by mutableStateOf(false); private set
     var message by mutableStateOf(""); private set
-    var scene by mutableIntStateOf(-1); private set
     var kiwi by mutableStateOf(mapOf<Kiwi, String>()); private set
 
     init {
@@ -68,7 +67,6 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun select(station: Station) {
         stopScan()
-        scene = -1
         start(station)
         synth.click()
     }
@@ -95,7 +93,6 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     fun scan() {
         stopScan()
         if (stations.isEmpty()) return
-        scene = -1
         scanning = true
         synth.play(0, 0.5f)
         scanJob = viewModelScope.launch {
@@ -120,7 +117,6 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     fun switchBand(value: Int) {
         stopScan()
         player.pause()
-        scene = -1
         band = value
         if (value == 1) refreshKiwi()
     }
@@ -159,10 +155,6 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
         store.saveReceivers(mine)
     }
 
-    fun atmosphere(kind: Int) {
-        if (scene == kind) { synth.stop(); scene = -1 } else { synth.play(kind); scene = kind }
-    }
-
     fun favorite(station: Station) {
         favorites = if (station.url in favorites) favorites - station.url else favorites + station.url
         store.favorites = favorites
@@ -183,7 +175,6 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     fun pause() {
         stopScan()
         player.pause()
-        scene = -1
     }
 
     override fun onCleared() {
