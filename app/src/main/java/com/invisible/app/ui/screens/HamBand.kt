@@ -26,7 +26,7 @@ import java.util.Locale
 private val GLOW = Color(0xFFFFC46B)
 
 @Composable
-internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit, onAdd: () -> Unit) {
+internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit, fade: Modifier, onAdd: () -> Unit) {
     val ham = vm.ham
     var keypad by remember { mutableStateOf<String?>(null) }
     var bad by remember { mutableStateOf(false) }
@@ -40,7 +40,9 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
         modifier = Modifier.weight(1f),
         scanning = ham.scanning,
         target = ham.dx?.let { Offset(it.x, it.y) },
-        marks = ham.heard.map { Offset(it.x, it.y) to it.flag }
+        marks = ham.heard.map { Offset(it.x, it.y) to it.flag },
+        // позывной найден — флаг его страны, иначе страна приёмника
+        flag = ham.dx?.flag ?: ham.server?.let { COUNTRY_FLAGS[it.country] }
     )
     // размеры текста заданы в dp: крупный системный шрифт не выталкивает цифры из циферблата
     val density = LocalDensity.current
@@ -79,11 +81,11 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
             color = GLOW, fontSize = small, lineHeight = small, maxLines = 1, overflow = TextOverflow.Ellipsis
         )
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(fade, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(null, "lsb", "usb", "am").forEach { m -> PianoKey(m?.uppercase() ?: "Авто", ham.forced == m, Modifier.height(40.dp).weight(1f)) { ham.force(m) } }
         if (ham.canLike) PianoKey(if (ham.liked) "♥" else "♡", ham.liked, Modifier.height(40.dp).weight(1f)) { ham.like() }
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth().then(fade), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PianoKey("SCAN", ham.scanning, Modifier.weight(1f), waves = ham.scanning) { ham.scan(vm.allReceivers) }
         PianoKey("Приёмники", false, Modifier.weight(1.3f)) { list = true }
         PianoKey(if (ham.on) "■ СТОП" else "▶ ПУСК", ham.on, Modifier.weight(1f)) { ham.toggle(vm.allReceivers) }
@@ -92,14 +94,14 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
     if (list) AlertDialog(
         onDismissRequest = { list = false },
         containerColor = Color(0xFF12161D),
-        title = { Text("Приёмники") },
+        title = { Text("Приёмники · ${COUNTRY_FLAGS[vm.country].orEmpty()} ${vm.country}") },
         confirmButton = { PianoKey("Закрыть", false, Modifier.widthIn(min = 120.dp)) { list = false } },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    COUNTRIES.forEach { c -> PianoKey(c, vm.country == c, Modifier.height(46.dp).widthIn(min = 96.dp)) { vm.chooseCountry(c) } }
-                }
-                if (vm.receivers.isEmpty()) Text("Своих приёмников пока нет", style = BodyStyle.copy(color = Color.White))
+                if (vm.receivers.isEmpty()) Text(
+                    if (vm.country == MY_RECEIVERS) "Своих приёмников пока нет" else "В этой стране приёмников пока нет",
+                    style = BodyStyle.copy(color = Color.White)
+                )
                 vm.receivers.forEach { k ->
                     val mark = if (ham.on && ham.server?.url == k.url) "● " else ""
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

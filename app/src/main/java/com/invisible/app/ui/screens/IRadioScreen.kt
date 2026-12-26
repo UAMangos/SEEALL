@@ -1,17 +1,14 @@
 package com.invisible.app.ui.screens
 
-import android.app.Activity
 import android.net.Uri
-import android.view.WindowInsetsController
-import android.view.WindowInsets as SystemBars
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.platform.LocalView
 import kotlinx.coroutines.delay
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
@@ -27,6 +24,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -68,23 +66,20 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
         runCatching { CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url)) }
     }
 
-    // системные панели видны после любого касания и прячутся через 10 секунд покоя
-    val view = LocalView.current
-    val bars = remember(view) { (view.context as? Activity)?.window?.insetsController }
+    // пока станция звучит, через 10 секунд покоя кнопки плавно гаснут; касание возвращает их
     var touches by remember { mutableIntStateOf(0) }
-    LaunchedEffect(touches, bars) {
-        bars?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        bars?.show(SystemBars.Type.systemBars())
-        delay(10_000)
-        // повторяем: окно поиска или меню могли перехватить фокус и вернуть панели
-        while (true) {
-            bars?.hide(SystemBars.Type.systemBars())
-            delay(1_000)
+    var hidden by remember { mutableStateOf(false) }
+    val listening = if (vm.band == 0) vm.playing && vm.linked && !vm.scanning else vm.ham.live && !vm.ham.scanning
+    val dialog = lands || hamLands || menu || favMenu || input != null || receiver != null
+    LaunchedEffect(listening, touches, dialog) {
+        hidden = false
+        if (listening && !dialog) {
+            delay(10_000)
+            hidden = true
         }
     }
-    DisposableEffect(bars) {
-        onDispose { bars?.show(SystemBars.Type.systemBars()) }
-    }
+    val keys = animateFloatAsState(if (hidden) 0f else 1f, tween(700), label = "keys")
+    val fade = Modifier.graphicsLayer { alpha = keys.value }
 
     RelaxFrame(title = "", onBack = onBackPress, accent = AMBER, background = Color(0xFF120A06)) {
         Column(
@@ -92,8 +87,17 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
             Modifier.fillMaxSize()
                 .pointerInput(Unit) {
                     awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val wake = hidden
                         touches++
+                        // первое касание только возвращает кнопки и не нажимает невидимую
+                        if (wake) {
+                            down.consume()
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                event.changes.forEach { it.consume() }
+                            } while (event.changes.any { it.pressed })
+                        }
                     }
                 }
                 .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout))
@@ -102,12 +106,13 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(fade, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PianoKey("${vm.land.flag} ${vm.land.title} ▾", vm.band == 0, Modifier.weight(1f)) {
                     if (vm.band == 0) lands = true else vm.switchBand(0)
                 }
                 PianoKey("${COUNTRY_FLAGS[vm.country].orEmpty()} Радиолюбители ▾", vm.band == 1, Modifier.weight(1f)) {
-                    if (vm.band == 1) hamLands = true else vm.switchBand(1)
+                    if (vm.band != 1) vm.switchBand(1)
+                    hamLands = true
                 }
             }
             if (vm.band == 0) {
@@ -121,10 +126,11 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     station = station?.name,
                     level = { MusicPulse.bands[(it * (MusicPulse.BAND_COUNT - 1)).toInt()] },
                     modifier = Modifier.fillMaxSize(),
-                    scanning = vm.scanning
+                    scanning = vm.scanning,
+                    flag = vm.land.flag
                 )
                     // «Избранное» — справа под «Радиолюбители», сердечко — справа над табло
-                    Box(Modifier.align(Alignment.TopEnd)) {
+                    Box(Modifier.align(Alignment.TopEnd).then(fade)) {
                         PianoKey("Избранное", favMenu, Modifier.width(88.dp).height(40.dp)) { favMenu = true }
                         DropdownMenu(favMenu, { favMenu = false }, Modifier.heightIn(max = 380.dp).widthIn(min = 240.dp)) {
                             val favs = vm.ordered.filter { it.url in vm.favorites }
@@ -139,12 +145,12 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     }
                     val liked = station != null && station.url in vm.favorites
                     if (station != null) PianoKey(
-                        if (liked) "♥" else "♡", liked, Modifier.align(Alignment.BottomEnd).width(52.dp).height(44.dp)
+                        if (liked) "♥" else "♡", liked, Modifier.align(Alignment.BottomEnd).then(fade).width(52.dp).height(44.dp)
                     ) { vm.favorite(station) }
                 }
                 val title = if (vm.playing && vm.song.isNotEmpty()) "♪ ${vm.song} · ${station?.name}" else station?.name
                 DigitalDial(station?.freq, vm.message.ifEmpty { title ?: "${vm.land.title}: нажмите ▶" }) { input = "" }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().then(fade), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PianoKey("SCAN", vm.scanning, Modifier.weight(1f), waves = vm.scanning, onClick = vm::scan)
                     Box(Modifier.weight(1.3f)) {
                         PianoKey("☰ Станции ▾", menu, Modifier.fillMaxWidth()) { menu = true }
@@ -162,7 +168,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     PianoKey(if (vm.playing && !vm.scanning) "■ СТОП" else "▶ ПУСК", vm.playing && !vm.scanning, Modifier.weight(1f), onClick = vm::toggle)
                 }
             } else {
-                HamBand(vm, ::open) { receiver = ""; badUrl = false }
+                HamBand(vm, ::open, fade) { receiver = ""; badUrl = false }
             }
         }
     }

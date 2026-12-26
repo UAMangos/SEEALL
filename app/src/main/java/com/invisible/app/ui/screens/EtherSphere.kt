@@ -19,11 +19,11 @@ import com.invisible.app.ui.components.frameSeconds
 import kotlin.math.*
 
 private const val ORB = """
-uniform float2 c; uniform float r; uniform float k; uniform float bass; uniform float t;
+uniform float2 c; uniform float3 tint; uniform float r; uniform float bass; uniform float t;
 half4 main(float2 p) {
     float2 q = (p - c) / r;
     float d = length(q);
-    half3 col = half3(mix(float3(1.0, 0.55, 0.12), float3(0.15, 0.95, 0.62), k));
+    half3 col = half3(tint);
     float z = sqrt(max(0.0, 1.0 - d * d));
     float body = step(d, 1.0);
     float rim = body * pow(1.0 - z, 2.5);
@@ -38,6 +38,16 @@ half4 main(float2 p) {
 """
 
 private const val DOTS = 420
+private const val STEPS = 72
+/** Цвета шара во время прослушивания, по 6 секунд на переход. */
+private val AIR_COLORS = listOf(Color(0xFF26F29E), Color(0xFF38E1FF), Color(0xFF7C8CFF), Color(0xFFD478FF), Color(0xFFFF5CA8), Color(0xFFFFC247))
+
+private fun airColor(t: Float): Color {
+    val x = t / 6f
+    val i = x.toInt()
+    val f = x - i
+    return lerp(AIR_COLORS[i % AIR_COLORS.size], AIR_COLORS[(i + 1) % AIR_COLORS.size], f * f * (3f - 2f * f))
+}
 private val AMBER_WAVE = Color(0xFFFFA726)
 private val GREEN_WAVE = Color(0xFF50FFAA)
 /** Пять спутников: цвет, наклон орбиты, скорость (рад/с; знак — направление). */
@@ -62,7 +72,8 @@ internal fun EtherSphere(
     modifier: Modifier = Modifier,
     scanning: Boolean = false,
     target: Offset? = null,
-    marks: List<Pair<Offset, String>> = emptyList()
+    marks: List<Pair<Offset, String>> = emptyList(),
+    flag: String? = null
 ) {
     val time = frameSeconds()
     val on by rememberUpdatedState(linked)
@@ -72,6 +83,8 @@ internal fun EtherSphere(
     val sound by rememberUpdatedState(level)
     val aimAt by rememberUpdatedState(target)
     val flags by rememberUpdatedState(marks)
+    val onAirFlag by rememberUpdatedState(flag)
+    val home by rememberUpdatedState(remember(flag) { flagPoint(flag) })
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
         Spacer(Modifier.fillMaxSize().padding(bottom = 18.dp).drawWithCache {
@@ -116,10 +129,11 @@ internal fun EtherSphere(
                 press = (press - dt * 0.8f).coerceAtLeast(0f)
                 dishPhase = (dishPhase + dt * (if (seek) 3.2f else 1.3f)) % TAU
                 k += ((if (on) 1f else 0f) - k) * (1f - exp(-dt * 4f))
-                val wave = lerp(AMBER_WAVE, GREEN_WAVE, k)
+                val air = airColor(t)
+                val wave = lerp(AMBER_WAVE, air, k)
                 val bass = sound(0f).coerceIn(0f, 1f)
 
-                shader.setFloatUniform("k", k)
+                shader.setFloatUniform("tint", wave.red, wave.green, wave.blue)
                 shader.setFloatUniform("bass", bass * k)
                 shader.setFloatUniform("t", t % 600f)
                 if (on && !was) burst = 1f // момент установления связи
@@ -147,10 +161,10 @@ internal fun EtherSphere(
 
                 val native = drawContext.canvas.nativeCanvas
                 dotPaint.strokeWidth = dot * 0.7f
-                dotPaint.color = 0x40FFC878
+                dotPaint.color = lerp(Color(0xFFFFC878), air, k).copy(alpha = 0.25f).toArgb()
                 native.drawPoints(back, 0, nb, dotPaint)
                 dotPaint.strokeWidth = dot
-                dotPaint.color = 0xCCFFD08A.toInt()
+                dotPaint.color = lerp(Color(0xFFFFD08A), lerp(air, Color.White, 0.35f), k).copy(alpha = 0.8f).toArgb()
                 native.drawPoints(front, 0, nf, dotPaint)
                 for (i in 1..3) {
                     val p = (t * (if (seek) 0.9f else 0.35f) + i / 3f) % 1f
@@ -197,8 +211,8 @@ internal fun EtherSphere(
 
                 // точка станции: своя для каждого названия
                 val h = (name?.hashCode() ?: 0) and 0x7fffffff
-                val tx = aimAt?.let { c.x + it.x * r } ?: (c.x + r * (-0.5f + (h % 100) / 100f))
-                val ty = aimAt?.let { c.y + it.y * r } ?: (c.y - r * (0.1f + (h / 100 % 50) / 100f))
+                val tx = (aimAt ?: home)?.let { c.x + it.x * r } ?: (c.x + r * (-0.5f + (h % 100) / 100f))
+                val ty = (aimAt ?: home)?.let { c.y + it.y * r } ?: (c.y - r * (0.1f + (h / 100 % 50) / 100f))
 
                 // услышанные страны и маяк текущего спота: направление от Киева
                 flagPaint.textSize = r * 0.14f
@@ -242,18 +256,50 @@ internal fun EtherSphere(
                 if (k > 0.02f) {
                     val mx = (tx + tip.x) / 2 + r * 0.75f
                     val my = (ty + tip.y) / 2
+                    // плавные импульсы бегут от глобуса вниз к тарелке
                     beam.rewind()
                     beam.moveTo(tx, ty)
-                    beam.quadraticTo(mx, my, tip.x, tip.y)
-                    drawPath(beam, GREEN_WAVE, alpha = 0.18f * k, style = Stroke(thick * 3))
-                    drawPath(beam, GREEN_WAVE, alpha = 0.85f * k, style = Stroke(thin))
-                    for (i in 0 until 4) {
-                        val u = (t * 0.6f + i / 4f) % 1f
+                    for (n in 1..STEPS) {
+                        val u = n / STEPS.toFloat()
+                        val v = 1f - u
+                        val x = v * v * tx + 2 * v * u * mx + u * u * tip.x
+                        val y = v * v * ty + 2 * v * u * my + u * u * tip.y
+                        val gx = v * (mx - tx) + u * (tip.x - mx) // касательная к дуге
+                        val gy = v * (my - ty) + u * (tip.y - my)
+                        val len = sqrt(gx * gx + gy * gy).coerceAtLeast(1f)
+                        var pulse = 0f
+                        for (i in 0 until 3) {
+                            val d = u - (t * 0.35f + i / 3f) % 1f
+                            pulse += exp(-d * d / 0.006f)
+                        }
+                        val shift = sin(u * 34f - t * 7f) * pulse * sin(u * PI.toFloat()) * r * 0.09f * (1f + bass)
+                        beam.lineTo(x - gy / len * shift, y + gx / len * shift)
+                    }
+                    drawPath(beam, wave, alpha = 0.2f * k, style = Stroke(thick * 3.5f, cap = StrokeCap.Round))
+                    drawPath(beam, wave, alpha = 0.9f * k, style = Stroke(thick, cap = StrokeCap.Round))
+                    for (i in 0 until 3) {
+                        val u = (t * 0.35f + i / 3f) % 1f
                         val v = 1f - u
                         val p = Offset(v * v * tx + 2 * v * u * mx + u * u * tip.x, v * v * ty + 2 * v * u * my + u * u * tip.y)
-                        drawCircle(Color(0xFFD8FFE9), dot * (1f + bass), p, alpha = k)
+                        val soft = sin(u * PI.toFloat()) * k
+                        drawCircle(wave, dot * 5f * (1f + bass), p, alpha = 0.25f * soft)
+                        drawCircle(Color.White, dot * 1.2f, p, alpha = 0.8f * soft)
                     }
-                    drawCircle(GREEN_WAVE, dot * 2.2f * (1f + bass), Offset(tx, ty), alpha = k)
+                    drawCircle(wave, dot * 2.2f * (1f + bass), Offset(tx, ty), alpha = k)
+                }
+
+                // флаг страны, которая сейчас в эфире: отсюда начинается волна
+                onAirFlag?.let { f ->
+                    if (k > 0.02f) {
+                        val at = Offset(tx, ty)
+                        drawCircle(wave, r * (0.13f + 0.02f * sin(t * 3f) + 0.03f * bass), at, alpha = 0.3f * k)
+                        drawCircle(Color(0xCC07131A), r * 0.11f, at, alpha = k)
+                        drawCircle(wave, r * 0.11f, at, alpha = k, style = Stroke(thin))
+                        flagPaint.textSize = r * (if (f.length > 4) 0.09f else 0.14f)
+                        flagPaint.alpha = (255 * k).toInt()
+                        native.drawText(f, tx, ty + r * 0.05f, flagPaint)
+                        flagPaint.alpha = 255
+                    }
                 }
 
                 // разноцветные волны летят из тарелки по эфиру

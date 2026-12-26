@@ -21,6 +21,10 @@ internal data class Kiwi(val country: String, val name: String, val url: String)
 
 internal const val MY_RECEIVERS = "Мои"
 internal val COUNTRIES = KiwiDirectory.REGIONS + listOf("США", MY_RECEIVERS)
+internal val COUNTRY_FLAGS = mapOf(
+    "Украина" to "🇺🇦", "Польша" to "🇵🇱", "Румыния" to "🇷🇴", "Литва/Латвия" to "🇱🇹🇱🇻",
+    "Финляндия" to "🇫🇮", "Германия" to "🇩🇪", "США" to "🇺🇸", MY_RECEIVERS to "📡"
+)
 
 /** Адреса из открытых каталогов и от пользователя; доступность проверяется при открытии списка. */
 internal val KIWIS = listOf(

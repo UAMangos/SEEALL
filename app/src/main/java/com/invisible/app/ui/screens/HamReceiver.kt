@@ -156,6 +156,8 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         khz = value.coerceIn(10.0, 30000.0)
         found = false
         dx = null
+        // у каждого режима своя последняя частота
+        forced?.let { prefs.edit().putFloat("ham_khz_$it", khz.toFloat()).apply() }
         stream?.tune(mode, khz)
     }
 
@@ -168,12 +170,20 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         return true
     }
 
+    /** LSB, USB и AM возвращаются каждый на свою частоту; «Авто» остаётся на текущей. */
     fun force(value: String?) {
+        if (value == forced) return
         forced = value
         list = emptyList() // SCAN соберёт новую очередь под выбранный режим
         cursor = 0
-        found = false
-        stream?.tune(mode, khz)
+        spot = ""
+        val start = when (value) {
+            "lsb" -> 7100f
+            "usb" -> 14200f
+            "am" -> 9500f
+            else -> null
+        }
+        apply(if (start == null) khz else prefs.getFloat("ham_khz_$value", start).toDouble())
     }
 
     private fun isUkraine(s: HamSpot) = findDx(s.label)?.country == "Украина"

@@ -85,6 +85,13 @@ internal fun findDx(label: String): Dx? {
     return Dx(call, row[1], row[2], x, y)
 }
 
+/** Место флага на шаре по направлению от Киева; null — страны нет в таблице. */
+internal fun flagPoint(flag: String?): androidx.compose.ui.geometry.Offset? {
+    val row = TABLE.firstOrNull { it[1] == flag?.take(4) } ?: return null
+    val (x, y) = fromKyiv(row[3].toDouble(), row[4].toDouble())
+    return androidx.compose.ui.geometry.Offset(x, y)
+}
+
 private fun fromKyiv(lat: Double, lon: Double): Pair<Float, Float> {
     val a = 50.45 * PI / 180
     val b = lat * PI / 180
