@@ -80,5 +80,6 @@ dependencies {
     implementation(libs.retrofit.converter.gson)
     implementation(libs.okhttp)
     implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0") // потоки .m3u8 (Япония, Китай, Корея, Англия)
     implementation("androidx.browser:browser:1.8.0")
 }

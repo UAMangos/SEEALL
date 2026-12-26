@@ -46,6 +46,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     var input by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf<String?>(null) }
     var onlyFav by remember { mutableStateOf(false) }
+    var lands by remember { mutableStateOf(false) }
     var receiver by remember { mutableStateOf<String?>(null) }
     var badUrl by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner) {
@@ -65,9 +66,10 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Украина онлайн", "Радиолюбители").forEachIndexed { i, name ->
-                    PianoKey(name, vm.band == i, Modifier.weight(1f)) { vm.switchBand(i) }
+                PianoKey("${vm.land.flag} ${vm.land.title} ▾", vm.band == 0, Modifier.weight(1f)) {
+                    if (vm.band == 0) lands = true else vm.switchBand(0)
                 }
+                PianoKey("Радиолюбители", vm.band == 1, Modifier.weight(1f)) { vm.switchBand(1) }
             }
             if (vm.band == 0) {
                 val station = vm.current
@@ -97,6 +99,23 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
         }
     }
 
+    if (lands) AlertDialog(
+        onDismissRequest = { lands = false },
+        title = { Text("Страна эфира") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                items(LANDS) { l ->
+                    Text(
+                        "${l.flag}  ${l.title}" + if (l == vm.land) "  ✓" else "",
+                        Modifier.fillMaxWidth().clickable { vm.chooseLand(l); lands = false; onlyFav = false; search = "" }
+                            .padding(vertical = 12.dp),
+                        fontSize = 18.sp
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton({ lands = false }) { Text("Закрыть") } }
+    )
     input?.let { text ->
         AlertDialog(
             onDismissRequest = { input = null },
@@ -121,12 +140,12 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
         val list = vm.stations.filter { it.name.contains(query, true) && (!onlyFav || it.url in vm.favorites) }
         AlertDialog(
             onDismissRequest = { search = null },
-            title = { Text("Станции") },
+            title = { Text("Станции · ${vm.land.title}") },
             text = {
                 Column {
                     OutlinedTextField(query, { search = it }, singleLine = true)
                     FilterChip(onlyFav, { onlyFav = !onlyFav }, { Text("Только избранное") })
-                    if (list.isEmpty()) Text("Пока пусто")
+                    if (list.isEmpty()) Text(vm.message.ifEmpty { "Пока пусто" })
                     LazyColumn(Modifier.heightIn(max = 320.dp)) {
                         items(list) { s ->
                             Text(s.name, Modifier.fillMaxWidth().clickable { vm.select(s); search = null }.padding(vertical = 10.dp))

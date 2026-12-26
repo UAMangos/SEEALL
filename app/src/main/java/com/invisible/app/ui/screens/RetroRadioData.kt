@@ -9,6 +9,14 @@ import org.json.JSONObject
 
 internal data class Station(val name: String, val url: String, val freq: Float)
 
+internal data class Land(val code: String, val flag: String, val title: String)
+
+/** Страны онлайн-эфира: код для Radio Browser. GB — вся Великобритания. */
+internal val LANDS = listOf(
+    Land("UA", "🇺🇦", "Украина"), Land("US", "🇺🇸", "США"), Land("GB", "🇬🇧", "Англия"), Land("IE", "🇮🇪", "Ирландия"),
+    Land("DE", "🇩🇪", "Германия"), Land("CN", "🇨🇳", "Китай"), Land("JP", "🇯🇵", "Япония"), Land("KR", "🇰🇷", "Корея")
+)
+
 internal data class Kiwi(val country: String, val name: String, val url: String)
 
 internal const val MY_RECEIVERS = "Мои"
@@ -52,13 +60,19 @@ internal class RadioStore(context: Context) {
         }.sortedBy { it.freq }
     }
 
-    fun cached(): List<Station> = runCatching { parse(prefs.getString("cache", "[]")!!) }.getOrDefault(emptyList())
+    private fun cacheKey(code: String) = if (code == "UA") "cache" else "cache_$code"
 
-    fun load(): List<Station>? {
+    var land: Land
+        get() = LANDS.firstOrNull { it.code == prefs.getString("land", "UA") } ?: LANDS.first()
+        set(value) = prefs.edit().putString("land", value.code).apply()
+
+    fun cached(code: String): List<Station> = runCatching { parse(prefs.getString(cacheKey(code), "[]")!!) }.getOrDefault(emptyList())
+
+    fun load(code: String): List<Station>? {
         for (host in listOf("de1", "de2", "all")) {
             val list = runCatching {
-                val json = get("https://$host.api.radio-browser.info/json/stations/search?countrycode=UA&hidebroken=true&order=clickcount&reverse=true&limit=150")
-                parse(json).also { if (it.isNotEmpty()) prefs.edit().putString("cache", json).apply() }
+                val json = get("https://$host.api.radio-browser.info/json/stations/search?countrycode=$code&hidebroken=true&order=clickcount&reverse=true&limit=150")
+                parse(json).also { if (it.isNotEmpty()) prefs.edit().putString(cacheKey(code), json).apply() }
             }.getOrNull()
             if (!list.isNullOrEmpty()) return list
         }

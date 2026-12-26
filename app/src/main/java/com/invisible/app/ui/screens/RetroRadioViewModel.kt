@@ -25,7 +25,9 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     val ham = HamReceiver(app, viewModelScope, synth)
 
     var band by mutableIntStateOf(0); private set
-    var stations by mutableStateOf(store.mine() + store.cached()); private set
+    var land by mutableStateOf(store.land); private set
+    var stations by mutableStateOf(store.mine() + store.cached(land.code)); private set
+    private var loadJob: Job? = null
     var current by mutableStateOf<Station?>(null); private set
     var favorites by mutableStateOf(store.favorites); private set
     var playing by mutableStateOf(false); private set
@@ -48,12 +50,30 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
                 if (!scanning) message = "Станция не отвечает, нажмите SCAN"
             }
         })
-        viewModelScope.launch {
+        load()
+    }
+
+    private fun load() {
+        loadJob?.cancel()
+        val code = land.code
+        loadJob = viewModelScope.launch {
             message = if (stations.isEmpty()) "Ищем станции…" else ""
-            val fresh = withContext(Dispatchers.IO) { store.load() }
+            val fresh = withContext(Dispatchers.IO) { store.load(code) }
+            ensureActive() // пока грузили, страну могли сменить
             if (fresh != null) stations = store.mine() + fresh
             message = if (stations.isEmpty()) "Нет связи со списком станций" else ""
         }
+    }
+
+    fun chooseLand(value: Land) {
+        if (value == land) return
+        stopScan()
+        player.stop()
+        current = null
+        land = value
+        store.land = value
+        stations = store.mine() + store.cached(value.code)
+        load()
     }
 
     private fun start(station: Station) {
