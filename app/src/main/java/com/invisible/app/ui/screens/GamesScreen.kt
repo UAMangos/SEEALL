@@ -162,6 +162,7 @@ fun GamesScreen(onBack: () -> Unit) {
         Tool.KEY -> goldKey
         Tool.SAUSAGE -> sausage
     }
+    val fridge = ImageBitmap.imageResource(R.drawable.monday_fridge)
     val jump = remember { Animatable(0f) }   // прыжок кота от касания
     var clock by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
@@ -290,6 +291,30 @@ fun GamesScreen(onBack: () -> Unit) {
         } else if (comment != null) {
             speak(comment, 1.3f)
         }
+    }
+
+    fun collect(thing: Lost, spot: Spot) {
+        flash = Offset(spot.x, spot.y)
+        trophy = thing
+        flashLife = 1f
+        idle = 0f
+        misses = 0
+        hidden.remove(thing)
+        sounds.found()
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (hidden.isEmpty()) {
+            flashLife = 0f
+            openDoors.remove(Door.FRIDGE)
+            nextAct("Замок: Вещи есть. Но дверь я закрыл. Нейросеть платит мне больше.")
+        }
+    }
+
+    fun take(tool: Tool) {
+        lying.remove(tool)
+        bag.add(tool)
+        misses = 0
+        say = "Взяли: " + tool.title + ". Нажмите на него внизу, а потом на место."
+        sounds.found()
     }
 
     /** Видна ли вещь: спрятанная внутри — только когда открыто, лежащая снаружи — пока её не закрыли дверцей. */
@@ -456,11 +481,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                     place.first == room && visible(place.second) && distance(place.second.x, place.second.y) < grab
                                 }
                                 if (tool != null) {
-                                    lying.remove(tool)
-                                    bag.add(tool)
-                                    misses = 0
-                                    say = "Взяли: " + tool.title + ". Нажмите на него внизу, а потом на место."
-                                    sounds.found()
+                                    take(tool)
                                     return@detectTapGestures
                                 }
                                 val hit = hidden.entries
@@ -469,19 +490,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                     ?.takeIf { distance(it.value.second.x, it.value.second.y) < grab }
                                 val door = Door.entries.firstOrNull { it.room == room && it.contains(p) }
                                 if (hit != null) {
-                                    val spot = hit.value.second
-                                    flash = Offset(spot.x, spot.y)
-                                    trophy = hit.key
-                                    flashLife = 1f
-                                    idle = 0f
-                                    misses = 0
-                                    hidden.remove(hit.key)
-                                    sounds.found()
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (hidden.isEmpty()) {
-                                        flashLife = 0f
-                                        nextAct("Замок: Вещи есть. Но дверь я закрыл. Нейросеть платит мне больше.")
-                                    }
+                                    collect(hit.key, hit.value.second)
                                 } else if (door != null) {
                                     // действие в сцене: не промах
                                     val needs = door.needs
@@ -515,7 +524,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                 fun DrawScope.things(inside: Boolean) {
                                     hidden.forEach { (thing, place) ->
                                         val spot = place.second
-                                        if (place.first == shownRoom && (spot.door != null) == inside && visible(spot)) {
+                                        if (place.first == shownRoom && (spot.door != null) == inside && spot.door != Door.FRIDGE && visible(spot)) {
                                             withTransform({
                                                 translate(spot.x, spot.y)
                                                 rotate(spot.angle, Offset.Zero)
@@ -529,7 +538,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                 fun DrawScope.tools(inside: Boolean) {
                                     lying.forEach { tool ->
                                         val (place, spot) = TOOL_SPOTS.getValue(tool)
-                                        if (place == shownRoom && (spot.door != null) == inside && visible(spot)) {
+                                        if (place == shownRoom && (spot.door != null) == inside && spot.door != Door.FRIDGE && visible(spot)) {
                                             withTransform({
                                                 translate(spot.x, spot.y)
                                                 rotate(spot.angle, Offset.Zero)
@@ -628,6 +637,40 @@ fun GamesScreen(onBack: () -> Unit) {
                     if (act == 4) CaptchaPanel({ penalty("Нейросеть: Слишком разумно. Люди так не отвечают.") }, ::win)
                 }
                 if (!running) RelaxButton(if (played) "Ещё раз" else "Начать", Color(0xFFFFD54A)) { start() }
+            }
+            // крупный план холодильника: вещи лежат на полках
+            if (running && Door.FRIDGE in openDoors) {
+                val inside = hidden.entries.filter { it.value.second.door == Door.FRIDGE }.map { it.key }
+                val hasSausage = Tool.SAUSAGE in lying
+                Box(
+                    Modifier.fillMaxSize().background(Color(0xCC05030A))
+                        .pointerInput(Unit) { detectTapGestures { openDoors.remove(Door.FRIDGE) } },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(
+                        Modifier.fillMaxWidth(0.94f).aspectRatio(372f / 390f)
+                            .pointerInput(Unit) {
+                                detectTapGestures { tap ->
+                                    val x = tap.x / size.width
+                                    val y = tap.y / size.height
+                                    val thing = hidden.entries.firstOrNull { it.value.second.door == Door.FRIDGE }
+                                    if (thing != null && hypot(x - 0.24f, y - 0.33f) < 0.13f) collect(thing.key, thing.value.second)
+                                    else if (Tool.SAUSAGE in lying && hypot(x - 0.70f, y - 0.53f) < 0.13f) take(Tool.SAUSAGE)
+                                }
+                            }
+                    ) {
+                        drawImage(fridge, dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt()),
+                            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(WARM, androidx.compose.ui.graphics.BlendMode.Modulate))
+                        inside.forEach { thing ->
+                            withTransform({ translate(size.width * 0.24f, size.height * 0.33f) }) { itemSprite(art(thing), size.width * 0.2f, WARM) }
+                        }
+                        if (hasSausage) withTransform({ translate(size.width * 0.70f, size.height * 0.53f) }) {
+                            itemSprite(sausage, size.width * 0.22f, WARM)
+                        }
+                    }
+                    Text("Нажми мимо картинки, чтобы закрыть", modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 140.dp),
+                        style = BodyStyle.copy(color = Color.White, fontSize = 14.sp))
+                }
             }
             val dim = Color(0xB3140B2E)
             val round = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)

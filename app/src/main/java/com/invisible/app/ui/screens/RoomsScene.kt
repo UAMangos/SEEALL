@@ -29,6 +29,7 @@ internal fun decoysIn(room: Room): List<Pair<Offset, Boolean>> = when (room) {
 
 /** Открытый тайник: тёплое нутро с мягким светом и полкой. */
 internal fun DrawScope.opened(door: Door) {
+    if (door == Door.FRIDGE) return   // холодильник показывается крупным планом
     val at = Offset(door.x, door.y)
     val size = Size(door.w, door.h)
     val round = CornerRadius(2f)
