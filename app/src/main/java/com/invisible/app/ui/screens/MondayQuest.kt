@@ -30,8 +30,8 @@ internal val ACT_GOALS = listOf(
 
 /** Записки с цифрами кода: комната и место. Порядковый номер показан точками. */
 internal val NOTES = listOf(
-    Room.HALL to (55f to 45f), Room.KITCHEN to (46f to 61f),
-    Room.BEDROOM to (49f to 46f), Room.KITCHEN to (68f to 96f)
+    Room.KITCHEN to (33f to 40f), Room.KITCHEN to (46f to 56f),
+    Room.KITCHEN to (90f to 70f), Room.KITCHEN to (68f to 96f)
 )
 
 /** Злая подсказка: где искать вещь. */

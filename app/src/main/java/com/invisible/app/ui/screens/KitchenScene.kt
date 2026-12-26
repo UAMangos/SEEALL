@@ -164,6 +164,23 @@ private val MAGNETS = listOf(Color(0xFFE5534B), Color(0xFFF2C14E), Color(0xFF4A7
 
 /** Задний план: стены, мебель и отвлекающие мелочи. Рисуется один раз в картинку. */
 internal fun DrawScope.kitchenBack() {
+    // кухня продолжается вверх и вниз до краёв экрана
+    shade(0xFF8D7456, 0xFFE6D5AF, -90f, -90f, 280f, 90f)
+    for (row in -11..-1) for (col in -1..13) {
+        val x = col * 8f + if (row % 2 == 0) 0f else 4f
+        drawRect(Color(0x22755B3C), Offset(x, row * 8f), Size(8f, 8f), style = Stroke(0.3f))
+        dot(Color(0x55A8875C), x + 4f, row * 8f + 4f, 0.7f)
+    }
+    // верхние шкафчики
+    for (i in 0..3) {
+        val x = 1f + i * 25f
+        box(INK, x - 0.6f, -34.6f, 24.2f, 29.2f, 2.4f)
+        shade(0xFF9CC9BD, 0xFF5E8A80, x, -34f, 23f, 28f, 2f)
+        drawRoundRect(Color(0x55FFFFFF), Offset(x + 2.5f, -31.5f), Size(18f, 23f), CornerRadius(1.5f), style = Stroke(0.6f))
+        ball(0xFFFFE7A0, 0xFFA87C28, x + if (i % 2 == 0) 19f else 4f, -12f, 1.3f)
+    }
+    shade(0xFFB07C4E, 0xFF4A2C18, -90f, 125f, 280f, 90f)
+    for (i in 0..10) line(Color(0x88382010), -90f, 131f + i * 7.5f, 190f, 131f + i * 7.5f, 0.5f)
     // стена с плиткой
     shade(0xFFE6D5AF, 0xFFCBB48C, 0f, 0f, KITCHEN_W, 82f)
     for (row in 0..10) for (col in 0..12) {

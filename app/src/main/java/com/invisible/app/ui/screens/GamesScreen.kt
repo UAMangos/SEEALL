@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -87,7 +88,7 @@ private val BOSS = listOf("Ты где? Совещание без тебя уж�
 /** Где кухня оказалась на экране: масштаб и сдвиг, чтобы вписать её без искажений. */
 private fun fit(size: Size): Pair<Float, Offset> {
     val scale = minOf(size.width / KITCHEN_W, size.height / KITCHEN_H)
-    return scale to Offset((size.width - KITCHEN_W * scale) / 2f, (size.height - KITCHEN_H * scale) / 2f)
+    return scale to Offset((size.width - KITCHEN_W * scale) / 2f, (size.height - KITCHEN_H * scale) * 0.62f)
 }
 
 private fun DrawScope.inScene(block: DrawScope.() -> Unit) {
@@ -178,19 +179,12 @@ fun GamesScreen(onBack: () -> Unit) {
         hidden.clear()
         openDoors.clear()
         room = Room.KITCHEN
-        // в каждой комнате по две вещи, какие именно — решает случай
-        Lost.entries.shuffled().forEachIndexed { i, thing ->
-            val place = Room.entries[i % Room.entries.size]
-            val spot = when (place) {
-                Room.KITCHEN -> SPOTS.getValue(thing).random()
-                Room.HALL -> HALL_SPOTS.getValue(thing)
-                Room.BEDROOM -> BEDROOM_SPOTS.getValue(thing)
-            }
-            hidden[thing] = place to spot
-        }
+        // все вещи на кухне: тайник для каждой выбирает случай
+        Lost.entries.forEach { hidden[it] = Room.KITCHEN to SPOTS.getValue(it).random() }
         // одна вещь всегда под замком и одна в темноте: без инструментов не обойтись
-        hidden.entries.firstOrNull { it.value.first == Room.HALL }?.key?.let { hidden[it] = Room.HALL to CASKET_SPOT }
-        hidden.entries.firstOrNull { it.value.first == Room.BEDROOM }?.key?.let { hidden[it] = Room.BEDROOM to UNDERBED_SPOT }
+        val (locked, dark) = Lost.entries.shuffled()
+        hidden[locked] = Room.KITCHEN to CASKET_SPOT
+        hidden[dark] = Room.KITCHEN to UNDERBED_SPOT
         lying.clear()
         lying.addAll(Tool.entries)
         bag.clear()
@@ -270,16 +264,11 @@ fun GamesScreen(onBack: () -> Unit) {
         if (spot.door != null) spot.door in openDoors
         else openDoors.none { it.room == room && it.contains(Offset(spot.x, spot.y)) }
 
-    /** Кот дошёл: вещь переезжает в другую комнату. */
+    /** Кот дошёл: вещь переезжает в другой тайник. */
     fun steal(thing: Lost) {
-        val place = Room.entries.filter { it != room }.random()
-        val spot = when (place) {
-            Room.KITCHEN -> SPOTS.getValue(thing).random()
-            Room.HALL -> HALL_SPOTS.getValue(thing)
-            Room.BEDROOM -> BEDROOM_SPOTS.getValue(thing)
-        }
-        hidden[thing] = place to spot
-        speak("Кот унёс вещь: " + place.title, 1.6f)
+        val old = hidden[thing]?.second
+        hidden[thing] = Room.KITCHEN to SPOTS.getValue(thing).filter { it !== old }.random()
+        speak("Кот перепрятал вещь: " + thing.title, 1.6f)
     }
 
     fun moveCat(dt: Float) {
@@ -374,39 +363,9 @@ fun GamesScreen(onBack: () -> Unit) {
 
     val seconds by remember { derivedStateOf { left.toInt() } }
 
-    RelaxFrame(title = "Утро понедельника", onBack = onBack, accent = Color(0xFFFFD54A)) {
-        Column(Modifier.fillMaxSize().displayCutoutPadding().padding(top = 80.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                Lost.entries.forEach { thing ->
-                    val done = played && thing !in hidden
-                    Canvas(Modifier.size(38.dp)) {
-                        drawCircle(if (done) Color(0xFF2E9E5B) else Color(0x33FFFFFF))
-                        withTransform({
-                            translate(size.width / 2f, size.height / 2f)
-                            scale(size.width / 15f, size.width / 15f, Offset.Zero)
-                        }) { lostThing(thing, Color.White) }
-                    }
-                }
-            }
-            Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Room.entries.forEach { r ->
-                    RelaxChip(r.title, r == room, Color(0xFF00F3FF)) {
-                        room = r
-                        catPrey = null
-                        catWait = maxOf(catWait, 6f)
-                    }
-                }
-            }
-            Text(
-                "⏱ $seconds",
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-                style = BodyStyle.copy(color = if (seconds < 10 && running) Color(0xFFFF8090) else Color.White, fontSize = 24.sp)
-            )
-            Text(ACT_GOALS[act - 1], style = BodyStyle.copy(color = Color(0xFF00F3FF), fontSize = 13.sp),
-                modifier = Modifier.padding(horizontal = 16.dp))
-            Text(say, style = BodyStyle.copy(color = Color(0xFFFFD54A), fontSize = 14.sp),
-                modifier = Modifier.padding(horizontal = 16.dp).height(44.dp).verticalScroll(rememberScrollState()))
-            Box(Modifier.weight(1f).fillMaxWidth().graphicsLayer { translationX = shake.value }, contentAlignment = Alignment.Center) {
+    RelaxFrame(title = "", onBack = onBack, accent = Color(0xFFFFD54A)) {
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().graphicsLayer { translationX = shake.value }, contentAlignment = Alignment.Center) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -517,14 +476,6 @@ fun GamesScreen(onBack: () -> Unit) {
                                 return image
                             }
                             val back = layer {
-                                // стена и пол до краёв экрана, координаты тайников не меняются
-                                val (wall, ground) = when (shownRoom) {
-                                    Room.KITCHEN -> Color(0xFFE6D5AF) to Color(0xFFB07C4E)
-                                    Room.HALL -> Color(0xFFBFAE93) to Color(0xFF7D5538)
-                                    Room.BEDROOM -> Color(0xFF8EA6C4) to Color(0xFF8F6A4A)
-                                }
-                                drawRect(wall, Offset(-200f, -200f), Size(500f, 282f))
-                                drawRect(ground, Offset(-200f, 82f), Size(500f, 300f))
                                 roomBack(shownRoom)
                             }
                             val front = layer { roomFront(shownRoom) }
@@ -587,7 +538,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                     // понедельник наступает: в последние 30 секунд комната краснеет
                                     if (running && left <= 30f) drawRect(
                                         Color(0xFFFF2A1A).copy(alpha = 0.1f + 0.07f * sin(left * 6f)),
-                                        Offset.Zero, Size(KITCHEN_W, KITCHEN_H)
+                                        Offset(-90f, -90f), Size(280f, 305f)
                                     )
                                     // подсказка: после паузы без находок блестит вещь или место, где она спрятана
                                     if (hintTime > 0f && act == 1) hidden.values.firstOrNull()?.takeIf { it.first == shownRoom }?.second?.let {
@@ -639,8 +590,35 @@ fun GamesScreen(onBack: () -> Unit) {
                 }
                 if (!running) RelaxButton(if (played) "Ещё раз" else "Начать", Color(0xFFFFD54A)) { start() }
             }
+            val dim = Color(0xB3140B2E)
+            val round = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
+            Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().displayCutoutPadding().padding(horizontal = 10.dp)) {
+                Text("⏱ $seconds", modifier = Modifier.align(Alignment.End).padding(top = 20.dp).background(dim, round).padding(horizontal = 16.dp, vertical = 6.dp),
+                    style = BodyStyle.copy(color = if (seconds < 30 && running) Color(0xFFFF8090) else Color.White, fontSize = 26.sp))
+                Column(Modifier.padding(top = 28.dp).fillMaxWidth().background(dim, round).padding(8.dp)) {
+                    Text(if (act == 1) "Найди на кухне:" else ACT_GOALS[act - 1], style = BodyStyle.copy(color = Color(0xFF00F3FF), fontSize = 14.sp))
+                    if (act == 1) Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                        Lost.entries.forEach { thing ->
+                            val done = played && thing !in hidden
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Canvas(Modifier.size(38.dp)) {
+                                    drawCircle(if (done) Color(0xFF2E9E5B) else Color(0x33FFFFFF))
+                                    withTransform({
+                                        translate(size.width / 2f, size.height / 2f)
+                                        scale(size.width / 15f, size.width / 15f, Offset.Zero)
+                                    }) { lostThing(thing, Color.White) }
+                                }
+                                Text(thing.title.substringBefore(" "), style = BodyStyle.copy(color = Color.White, fontSize = 10.sp))
+                            }
+                        }
+                    }
+                }
+            }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp).background(dim, round).padding(8.dp)) {
+                Text(say, style = BodyStyle.copy(color = Color(0xFFFFD54A), fontSize = 14.sp),
+                    modifier = Modifier.height(44.dp).verticalScroll(rememberScrollState()))
             Row(
-                Modifier.fillMaxWidth().height(46.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                Modifier.fillMaxWidth().height(46.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -649,6 +627,7 @@ fun GamesScreen(onBack: () -> Unit) {
                 bag.forEach { tool ->
                     RelaxChip(tool.title, held == tool, Color(0xFFFFD54A)) { held = if (held == tool) null else tool }
                 }
+            }
             }
         }
     }

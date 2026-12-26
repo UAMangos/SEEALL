@@ -14,14 +14,14 @@ internal enum class Tool(val title: String) { FLASHLIGHT("фонарик"), KEY(
 
 /** Где лежат инструменты в начале игры. */
 internal val TOOL_SPOTS: Map<Tool, Pair<Room, Spot>> = mapOf(
-    Tool.FLASHLIGHT to (Room.KITCHEN to Spot(58f, 97f, -20f, Color(0xFFE5534B))),
-    Tool.KEY to (Room.BEDROOM to Spot(90f, 119f, 30f, Color(0xFFFFD54A))),
+    Tool.FLASHLIGHT to (Room.KITCHEN to Spot(94f, 108f, -20f, Color(0xFFE5534B))),
+    Tool.KEY to (Room.KITCHEN to Spot(96f, 29f, 30f, Color(0xFFFFD54A))),
     Tool.SAUSAGE to (Room.KITCHEN to Spot(14f, 70f, 8f, Color(0xFFB4503F), Door.FRIDGE))
 )
 
 /** Тайники, для которых нужен инструмент. */
-internal val CASKET_SPOT = Spot(16f, 80f, 20f, Color(0xFFD9C7A3), Door.CASKET)
-internal val UNDERBED_SPOT = Spot(38f, 106f, 75f, Color(0xFFB9A489), Door.UNDERBED)
+internal val CASKET_SPOT = Spot(56f, 70f, 20f, Color(0xFFD9C7A3), Door.CASKET)
+internal val UNDERBED_SPOT = Spot(38f, 96f, 75f, Color(0xFFB9A489), Door.UNDERBED)
 
 /** Инструмент в своих координатах: центр в (0, 0), размер около 9 единиц. */
 internal fun DrawScope.toolThing(tool: Tool, color: Color) {
