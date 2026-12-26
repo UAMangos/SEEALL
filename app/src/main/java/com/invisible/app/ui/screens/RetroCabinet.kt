@@ -102,7 +102,7 @@ internal fun RadioTop(onAir: Boolean, scanning: Boolean, modifier: Modifier = Mo
 
 /** Объёмная клавиша: медный торец, тень, выпуклый верх с бликом; при нажатии утапливается. */
 @Composable
-internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modifier, waves: Boolean = false, onClick: () -> Unit) {
+internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modifier, waves: Boolean = false, green: Boolean = false, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     Box(
@@ -112,7 +112,8 @@ internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modi
             val corner = CornerRadius(16.dp.toPx())
             val body = Size(size.width, size.height - depth)
             val face = Brush.verticalGradient(
-                if (selected) listOf(Color(0xFFFFF0C2), Color(0xFFFFB637), Color(0xFFE07B12))
+                if (green) listOf(Color(0xFFDCFFE9), Color(0xFF45E58A), Color(0xFF12A152))
+                else if (selected) listOf(Color(0xFFFFF0C2), Color(0xFFFFB637), Color(0xFFE07B12))
                 else listOf(Color(0xFFFFFFFF), Color(0xFFF0DFB8), Color(0xFFC39F66)),
                 top, top + body.height
             )

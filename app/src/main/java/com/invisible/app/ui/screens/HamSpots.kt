@@ -10,13 +10,23 @@ internal data class HamSpot(val khz: Double, val label: String)
 
 private val PHONE = listOf(3600.0..3800.0, 7050.0..7200.0, 14100.0..14350.0)
 
-/** Вызывные участки SSB с шагом 5 кГц; дополняют споты кластера. */
-internal val CALL_SPOTS = listOf(3650..3780, 7050..7190, 14130..14330)
-    .flatMap { r -> (r step 5).map { HamSpot(it.toDouble(), "вызывные") } }
+/** Участки поиска каждого режима, кГц, по порядку; шаг SCAN — 5 кГц. */
+private val RANGES = mapOf(
+    "lsb" to listOf(3600..3800, 7050..7200),
+    "usb" to listOf(14100..14350),
+    "am" to listOf(5900..6200, 7200..7450, 9400..9900, 11600..12100, 15100..15800)
+)
 
-/** Вещательные КВ-диапазоны (49, 41, 31, 25, 19 м): там слышна речь в AM. */
-internal val AM_SPOTS = listOf(5900..6200, 7200..7450, 9400..9900, 11600..12100, 15100..15800)
-    .flatMap { r -> (r step 5).map { HamSpot(it.toDouble(), "AM-вещание") } }
+internal fun inRange(mode: String, khz: Double) = RANGES.getValue(mode).any { khz >= it.first && khz <= it.last }
+
+internal fun rangeStart(mode: String) = RANGES.getValue(mode).first().first.toDouble()
+
+/** Следующая частота вверх; после конца последнего участка — снова с начала. */
+internal fun nextStep(mode: String, from: Double): Double =
+    RANGES.getValue(mode).flatMap { it step 5 }.firstOrNull { it > from }?.toDouble() ?: rangeStart(mode)
+
+/** Режим для частоты, введённой вручную. */
+internal fun modeFor(khz: Double) = if (inRange("am", khz) && !inRange("lsb", khz)) "am" else sideband(khz)
 
 /** Свежие голосовые споты HamQTH; сервис просит спрашивать не чаще раза в 15 с. */
 internal class HamSpots {

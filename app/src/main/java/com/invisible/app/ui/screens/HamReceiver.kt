@@ -21,9 +21,8 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
     private val spots = HamSpots()
     val waterfall = Waterfall()
 
-    var khz by mutableDoubleStateOf(3690.0); private set
-    var forced by mutableStateOf<String?>(null); private set
-    val mode get() = forced ?: sideband(khz)
+    var khz by mutableDoubleStateOf(3600.0); private set
+    var mode by mutableStateOf("lsb"); private set
     var server by mutableStateOf<Kiwi?>(null); private set
     var status by mutableStateOf("Выберите приёмник или нажмите ▶"); private set
     var on by mutableStateOf(false); private set
@@ -37,13 +36,12 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
     private var found by mutableStateOf(false)
     private val prefs = context.getSharedPreferences("retro_radio", Context.MODE_PRIVATE)
     var saved by mutableStateOf(prefs.getStringSet("ham_fav", emptySet())!!.toSet()); private set
+    init { khz = prefs.getFloat("ham_khz_lsb", 3600f).toDouble() }
     private val key get() = String.format(java.util.Locale.US, "%.1f", khz)
     val liked get() = key in saved
     /** Сердечко видно после найденного голоса и на уже сохранённых частотах. */
     val canLike get() = found || liked
     private val noise = NoiseFloor()
-    private var cursor = 0
-    private var list = emptyList<HamSpot>()
 
     fun like() {
         saved = if (liked) saved - key else saved + key
@@ -157,36 +155,27 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         found = false
         dx = null
         // у каждого режима своя последняя частота
-        forced?.let { prefs.edit().putFloat("ham_khz_$it", khz.toFloat()).apply() }
+        prefs.edit().putFloat("ham_khz_$mode", khz.toFloat()).apply()
         stream?.tune(mode, khz)
     }
 
     fun enter(text: String): Boolean {
         val value = text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it in 10.0..30000.0 } ?: return false
         stopScan()
+        mode = modeFor(value)
         apply(value)
         spot = ""
         synth.click()
         return true
     }
 
-    /** LSB, USB и AM возвращаются каждый на свою частоту; «Авто» остаётся на текущей. */
-    fun force(value: String?) {
-        if (value == forced) return
-        forced = value
-        list = emptyList() // SCAN соберёт новую очередь под выбранный режим
-        cursor = 0
+    /** Каждый режим возвращается на свою последнюю частоту, в первый раз — в начало участка. */
+    fun force(value: String) {
+        if (value == mode) return
+        mode = value
         spot = ""
-        val start = when (value) {
-            "lsb" -> 7100f
-            "usb" -> 14200f
-            "am" -> 9500f
-            else -> null
-        }
-        apply(if (start == null) khz else prefs.getFloat("ham_khz_$value", start).toDouble())
+        apply(prefs.getFloat("ham_khz_$value", rangeStart(value).toFloat()).toDouble())
     }
-
-    private fun isUkraine(s: HamSpot) = findDx(s.label)?.country == "Украина"
 
     private fun stopScan() {
         scanJob?.cancel()
@@ -230,42 +219,31 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         }
     }
 
-    /** Споты кластера, затем вызывные частоты; останавливается только на живом голосе. */
+    /** Идёт вверх по участкам режима и останавливается на живом голосе; следующий запуск продолжает. */
     fun scan(receivers: List<Kiwi>) {
         if (scanning) return stopScan()
         // выключенное радио всегда начинает с украинского приёмника
         if (!on) (receivers.firstOrNull { it.country == "Украина" } ?: receivers.firstOrNull())?.let { connect(it, receivers) }
         if (!on) return
+        // после найденного голоса — дальше, иначе начиная с частоты на табло
+        var from = if (found) khz else khz - 1.0
         found = false
         scanning = true
         scanJob = scope.launch {
-            // каждый новый SCAN сначала обходит украинские позывные, потом идёт дальше по общей очереди
-            val wanted0 = forced
-            val first = ArrayDeque(
-                if (wanted0 == "am") emptyList() else withContext(Dispatchers.IO) { spots.load() }
-                    .filter { isUkraine(it) && (wanted0 == null || sideband(it.khz) == wanted0) && kotlin.math.abs(it.khz - khz) > 1.0 }
-            )
+            // споты нужны только для подписи: чей позывной рядом с частотой
+            val cluster = withContext(Dispatchers.IO) { spots.load() }
             while (true) {
                 while (!live) delay(200)
-                if (first.isEmpty() && cursor >= list.size) {
-                    val wanted = forced
-                    val fresh = if (wanted == "am") AM_SPOTS else {
-                        val cluster = withContext(Dispatchers.IO) { spots.load() }
-                        (cluster.sortedByDescending { isUkraine(it) } + CALL_SPOTS.filter { c -> cluster.none { kotlin.math.abs(it.khz - c.khz) < 2.0 } })
-                            .filter { wanted == null || sideband(it.khz) == wanted }
-                    }
-                    if (wanted != forced) continue // режим сменили, пока грузились споты
-                    list = fresh
-                    cursor = 0
-                }
-                if (forced != wanted0) first.clear() // режим сменили во время поиска
-                val urgent = first.firstOrNull()
-                val s = urgent ?: list.getOrNull(cursor) ?: continue
-                spot = if (urgent != null) "${s.label} · сначала Украина" else "${s.label} · ${cursor + 1} из ${list.size}"
-                apply(s.khz)
-                dx = findDx(s.label)
-                val voice = listen() ?: continue
-                if (urgent != null) first.removeFirst() else cursor++
+                val band = mode
+                val target = nextStep(band, from)
+                val call = cluster.firstOrNull { kotlin.math.abs(it.khz - target) <= 2.0 }?.label.orEmpty()
+                apply(target)
+                dx = findDx(call)
+                spot = call.ifEmpty { "Поиск ${band.uppercase()}" }
+                val voice = listen()
+                if (band != mode) { from = khz - 1.0; continue } // режим сменили во время поиска
+                if (voice == null) continue
+                from = target
                 if (voice) break
             }
             scanning = false
