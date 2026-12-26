@@ -29,7 +29,6 @@ fun GamesHubScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            RelaxButton("⏰ Утро понедельника", Color(0xFFFFD54A), Modifier.fillMaxWidth()) { onOpen("games_monday") }
             Column(
                 Modifier.fillMaxWidth().clip(shape)
                     .background(Brush.verticalGradient(listOf(Color(0xFF241252), Color(0xFF0A0722))))
