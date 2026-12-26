@@ -106,6 +106,15 @@ internal fun EtherSphere(
             val front = FloatArray(DOTS * 2)
             val back = FloatArray(DOTS * 2)
             val beam = Path()
+            // стили линий создаются один раз на размер, а не в каждом кадре
+            val thinLine = Stroke(thin)
+            val thickLine = Stroke(thick)
+            val bassLine = Stroke(thick * 2)
+            val pressLine = Stroke(thick * 1.6f)
+            val scanGlow = Stroke(thick * 4)
+            val beamGlow = Stroke(thick * 3.5f, cap = StrokeCap.Round)
+            val beamCore = Stroke(thick, cap = StrokeCap.Round)
+            val waveLines = Array(8) { Stroke(thick * (0.8f + it / 7f), cap = StrokeCap.Round) }
             var k = 0f
             var last = 0f
             var burst = 0f
@@ -168,7 +177,7 @@ internal fun EtherSphere(
                 native.drawPoints(front, 0, nf, dotPaint)
                 for (i in 1..3) {
                     val p = (t * (if (seek) 0.9f else 0.35f) + i / 3f) % 1f
-                    drawCircle(wave, r * p, c, alpha = 0.35f * (1f - p), style = Stroke(thin))
+                    drawCircle(wave, r * p, c, alpha = 0.35f * (1f - p), style = thinLine)
                 }
 
                 // пять разноцветных спутников: дальняя сторона орбиты тусклее и мельче
@@ -179,7 +188,7 @@ internal fun EtherSphere(
                     val ry = r * (0.30f + o * 0.015f)
                     val dir = if (SAT_SPEED[o] > 0f) 1f else -1f
                     rotate(SAT_TILT[o], c) {
-                        drawOval(color, Offset(c.x - rx, c.y - ry), Size(rx * 2, ry * 2), alpha = 0.14f, style = Stroke(thin))
+                        drawOval(color, Offset(c.x - rx, c.y - ry), Size(rx * 2, ry * 2), alpha = 0.14f, style = thinLine)
                         for (i in 17 downTo 0) {
                             val a = phase[o] - dir * i * 0.035f
                             val x = rx * cos(a)
@@ -205,9 +214,9 @@ internal fun EtherSphere(
                 }
                 // вспышка и ударные волны при связи
                 if (burst > 0f) for (i in 0..2) drawCircle(
-                    GREEN_WAVE, r * (1f + (1f - burst) * (0.5f + i * 0.18f)), c, alpha = burst * (0.7f - i * 0.2f), style = Stroke(thick)
+                    GREEN_WAVE, r * (1f + (1f - burst) * (0.5f + i * 0.18f)), c, alpha = burst * (0.7f - i * 0.2f), style = thickLine
                 )
-                if (k > 0.02f && bass > 0.55f) drawCircle(GREEN_WAVE, r * (1.04f + bass * 0.1f), c, alpha = (bass - 0.55f) * k, style = Stroke(thick * 2))
+                if (k > 0.02f && bass > 0.55f) drawCircle(GREEN_WAVE, r * (1.04f + bass * 0.1f), c, alpha = (bass - 0.55f) * k, style = bassLine)
 
                 // точка станции: своя для каждого названия
                 val h = (name?.hashCode() ?: 0) and 0x7fffffff
@@ -221,12 +230,12 @@ internal fun EtherSphere(
                     native.drawText(flag, c.x + at.x * r, c.y + at.y * r + r * 0.05f, flagPaint)
                 }
                 if (aimAt != null) {
-                    drawCircle(wave, dot * (3f + 2f * abs(sin(t * 3f))), Offset(tx, ty), style = Stroke(thick))
+                    drawCircle(wave, dot * (3f + 2f * abs(sin(t * 3f))), Offset(tx, ty), style = thickLine)
                 }
 
                 // залп по нажатию SCAN: три цветных кольца от глобуса
                 if (press > 0f) for (i in 0..2) drawCircle(
-                    SAT_COLORS[i], r * (0.6f + (1f - press) * (1f + i * 0.2f)), c, alpha = press * 0.8f, style = Stroke(thick * 1.6f)
+                    SAT_COLORS[i], r * (0.6f + (1f - press) * (1f + i * 0.2f)), c, alpha = press * 0.8f, style = pressLine
                 )
                 // поиск волн: луч-обруч пробегает по шару
                 if (hunting > 0.01f) {
@@ -234,8 +243,8 @@ internal fun EtherSphere(
                     val w = sqrt((r * r - y * y).coerceAtLeast(0f))
                     val ring = Offset(c.x - w, c.y + y - w * 0.16f)
                     val oval = Size(w * 2, w * 0.32f)
-                    drawOval(SAT_COLORS[0], ring, oval, alpha = 0.25f * hunting, style = Stroke(thick * 4))
-                    drawOval(Color.White, ring, oval, alpha = 0.8f * hunting, style = Stroke(thin))
+                    drawOval(SAT_COLORS[0], ring, oval, alpha = 0.25f * hunting, style = scanGlow)
+                    drawOval(Color.White, ring, oval, alpha = 0.8f * hunting, style = thinLine)
                 }
 
                 // основание тарелки
@@ -275,8 +284,8 @@ internal fun EtherSphere(
                         val shift = sin(u * 34f - t * 7f) * pulse * sin(u * PI.toFloat()) * r * 0.09f * (1f + bass)
                         beam.lineTo(x - gy / len * shift, y + gx / len * shift)
                     }
-                    drawPath(beam, wave, alpha = 0.2f * k, style = Stroke(thick * 3.5f, cap = StrokeCap.Round))
-                    drawPath(beam, wave, alpha = 0.9f * k, style = Stroke(thick, cap = StrokeCap.Round))
+                    drawPath(beam, wave, alpha = 0.2f * k, style = beamGlow)
+                    drawPath(beam, wave, alpha = 0.9f * k, style = beamCore)
                     for (i in 0 until 3) {
                         val u = (t * 0.35f + i / 3f) % 1f
                         val v = 1f - u
@@ -294,7 +303,7 @@ internal fun EtherSphere(
                         val at = Offset(tx, ty)
                         drawCircle(wave, r * (0.13f + 0.02f * sin(t * 3f) + 0.03f * bass), at, alpha = 0.3f * k)
                         drawCircle(Color(0xCC07131A), r * 0.11f, at, alpha = k)
-                        drawCircle(wave, r * 0.11f, at, alpha = k, style = Stroke(thin))
+                        drawCircle(wave, r * 0.11f, at, alpha = k, style = thinLine)
                         flagPaint.textSize = r * (if (f.length > 4) 0.09f else 0.14f)
                         flagPaint.alpha = (255 * k).toInt()
                         native.drawText(f, tx, ty + r * 0.05f, flagPaint)
@@ -308,7 +317,7 @@ internal fun EtherSphere(
                     val w = r * (0.2f + p * 1.9f)
                     drawArc(
                         SAT_COLORS[i], tilt - 90f - 38f, 76f, false, Offset(tip.x - w, tip.y - w), Size(w * 2, w * 2),
-                        alpha = (1f - p) * 0.85f * hunting, style = Stroke(thick * (1.8f - p), cap = StrokeCap.Round)
+                        alpha = (1f - p) * 0.85f * hunting, style = waveLines[((1f - p) * 7f + 0.5f).toInt()]
                     )
                 }
 
