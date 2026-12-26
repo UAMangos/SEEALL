@@ -3,11 +3,12 @@ package com.invisible.app.ui.screens
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -61,75 +62,6 @@ internal val SPOTS: Map<Lost, List<Spot>> = mapOf(
     )
 )
 
-private val sockPath = Path().apply {
-    moveTo(-2.2f, -4.5f); lineTo(1.6f, -4.5f); lineTo(1.6f, 0.6f)
-    quadraticTo(5.4f, 1.6f, 4.6f, 3.8f); quadraticTo(3.6f, 5.6f, 0.2f, 4.4f)
-    quadraticTo(-2.2f, 3.4f, -2.2f, 1f); close()
-}
-
-private val INK = Color(0xFF2B2330)
-
-/** Вещь в своих координатах: центр в (0, 0), размер около 9 единиц. */
-internal fun DrawScope.lostThing(thing: Lost, color: Color) {
-    val edge = INK.copy(alpha = 0.45f)
-    when (thing) {
-        Lost.KEYS -> {
-            drawCircle(color, 2f, Offset(-2.5f, -1.5f), style = Stroke(0.8f))
-            for (dy in 0..1) {
-                val from = Offset(-1f, -0.5f + dy * 0.8f)
-                val to = Offset(4f, 1f + dy * 2.6f)
-                drawLine(color, from, to, 1f, StrokeCap.Round)
-                drawLine(color, to, Offset(to.x - 1f, to.y + 1.2f), 0.8f, StrokeCap.Round)
-            }
-            drawCircle(edge, 1f, Offset(-3.8f, 0.8f))
-        }
-        Lost.PASSPORT -> {
-            drawRoundRect(color, Offset(-3.2f, -4.3f), Size(6.4f, 8.6f), CornerRadius(0.8f))
-            drawRoundRect(edge, Offset(-3.2f, -4.3f), Size(6.4f, 8.6f), CornerRadius(0.8f), style = Stroke(0.35f))
-            drawCircle(Color(0x99E8C873), 1.5f, Offset(0f, -0.6f), style = Stroke(0.4f))
-            drawLine(Color(0x99E8C873), Offset(-1.8f, 2.4f), Offset(1.8f, 2.4f), 0.5f)
-        }
-        Lost.SOCK -> {
-            drawPath(sockPath, color)
-            drawPath(sockPath, edge, style = Stroke(0.35f))
-            drawLine(Color(0xAAF4EBDD), Offset(-2.2f, -3f), Offset(1.6f, -3f), 0.7f)
-            drawLine(Color(0xAAF4EBDD), Offset(-2.2f, -1.4f), Offset(1.6f, -1.4f), 0.7f)
-        }
-        Lost.PHONE -> {
-            drawRoundRect(color, Offset(-2.6f, -4.8f), Size(5.2f, 9.6f), CornerRadius(1.1f))
-            drawRoundRect(edge, Offset(-1.9f, -3.8f), Size(3.8f, 7.2f), CornerRadius(0.4f))
-            drawCircle(Color(0x66FFFFFF), 0.45f, Offset(0f, -4.3f))
-        }
-        Lost.SPOON -> {
-            drawOval(color, Offset(-1.8f, -5f), Size(3.6f, 4.4f))
-            drawOval(edge, Offset(-1f, -4.2f), Size(2f, 2.8f), style = Stroke(0.3f))
-            drawLine(color, Offset(0f, -1f), Offset(0f, 5f), 1.1f, StrokeCap.Round)
-        }
-        Lost.GLASSES -> {
-            drawCircle(color, 2.1f, Offset(-2.6f, 0f), style = Stroke(0.7f))
-            drawCircle(color, 2.1f, Offset(2.6f, 0f), style = Stroke(0.7f))
-            drawLine(color, Offset(-0.5f, -0.4f), Offset(0.5f, -0.4f), 0.7f)
-            drawLine(color, Offset(-4.7f, -0.3f), Offset(-5.8f, -2f), 0.6f, StrokeCap.Round)
-            drawLine(color, Offset(4.7f, -0.3f), Offset(5.8f, -2f), 0.6f, StrokeCap.Round)
-        }
-    }
-}
-
-/** Обманка: чужой носок в горошек или старый ржавый ключ. */
-internal fun DrawScope.decoy(at: Offset, isKey: Boolean) {
-    withTransform({ translate(at.x, at.y); rotate(if (isKey) 25f else -30f, Offset.Zero) }) {
-        if (isKey) {
-            val rust = Color(0xFF8B5E3C)
-            drawCircle(rust, 1.6f, Offset(-2.6f, 0f), style = Stroke(0.9f))
-            drawLine(rust, Offset(-1f, 0f), Offset(4f, 0f), 1f, StrokeCap.Round)
-            drawLine(rust, Offset(3.4f, 0f), Offset(3.4f, 1.6f), 0.9f)
-        } else {
-            drawPath(sockPath, Color(0xFF9C7FB8))
-            for (i in 0..2) drawCircle(Color.White, 0.55f, Offset(-0.4f, -3f + i * 2.2f))
-        }
-    }
-}
-
 internal fun DrawScope.box(color: Color, x: Float, y: Float, w: Float, h: Float, r: Float = 0f) =
     drawRoundRect(color, Offset(x, y), Size(w, h), CornerRadius(r))
 
@@ -171,4 +103,18 @@ internal fun DrawScope.catSprite(picture: ImageBitmap, at: Offset, width: Float,
         translate(-width / 2f, -height)
         scale(k, k, Offset.Zero)
     }) { drawImage(picture, filterQuality = FilterQuality.Medium) }
+}
+
+/** Тёплый утренний оттенок, чтобы вещи не выбивались из картинки. */
+internal val WARM = Color(0xFFFFEBD2)
+
+/** Вещь-картинка с центром в (0, 0); [length] — длинная сторона в единицах сцены. */
+internal fun DrawScope.itemSprite(picture: ImageBitmap, length: Float, tint: Color = Color.White) {
+    val k = length / maxOf(picture.width, picture.height)
+    withTransform({
+        scale(k, k, Offset.Zero)
+        translate(-picture.width / 2f, -picture.height / 2f)
+    }) {
+        drawImage(picture, colorFilter = ColorFilter.tint(tint, BlendMode.Modulate), filterQuality = FilterQuality.Medium)
+    }
 }

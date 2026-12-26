@@ -140,6 +140,28 @@ fun GamesScreen(onBack: () -> Unit) {
     PuzzleFullScreen()
     val kitchen = ImageBitmap.imageResource(R.drawable.monday_kitchen)
     val catPicture = ImageBitmap.imageResource(R.drawable.monday_cat)
+    val keys = ImageBitmap.imageResource(R.drawable.item_keys)
+    val passport = ImageBitmap.imageResource(R.drawable.item_passport)
+    val sock = ImageBitmap.imageResource(R.drawable.item_sock)
+    val phone = ImageBitmap.imageResource(R.drawable.item_phone)
+    val spoon = ImageBitmap.imageResource(R.drawable.item_spoon)
+    val glasses = ImageBitmap.imageResource(R.drawable.item_glasses)
+    val flashlight = ImageBitmap.imageResource(R.drawable.item_flashlight)
+    val goldKey = ImageBitmap.imageResource(R.drawable.item_key)
+    val sausage = ImageBitmap.imageResource(R.drawable.item_sausage)
+    fun art(thing: Lost) = when (thing) {
+        Lost.KEYS -> keys
+        Lost.PASSPORT -> passport
+        Lost.SOCK -> sock
+        Lost.PHONE -> phone
+        Lost.SPOON -> spoon
+        Lost.GLASSES -> glasses
+    }
+    fun toolArt(tool: Tool) = when (tool) {
+        Tool.FLASHLIGHT -> flashlight
+        Tool.KEY -> goldKey
+        Tool.SAUSAGE -> sausage
+    }
     val jump = remember { Animatable(0f) }   // прыжок кота от касания
     var clock by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
@@ -499,7 +521,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                                 rotate(spot.angle, Offset.Zero)
                                             }) {
                                                 softSpot(Color.Black.copy(alpha = 0.45f), 0.8f, 1.2f, 6f)
-                                                lostThing(thing, spot.color)
+                                                itemSprite(art(thing), 8.5f, WARM)
                                             }
                                         }
                                     }
@@ -511,14 +533,19 @@ fun GamesScreen(onBack: () -> Unit) {
                                             withTransform({
                                                 translate(spot.x, spot.y)
                                                 rotate(spot.angle, Offset.Zero)
-                                            }) { toolThing(tool, spot.color) }
+                                            }) { itemSprite(toolArt(tool), 8.5f, WARM) }
                                         }
                                     }
                                 }
                                 inScene {
                                     Door.entries.forEach { if (it !in openDoors) closedMark(it) }
                                     things(false)
-                                    decoysIn(shownRoom).forEach { decoy(it.first, it.second) }
+                                    // обманки: чужой сиреневый носок и ржавый ключ
+                                    decoysIn(shownRoom).forEach { (at, isKey) ->
+                                        withTransform({ translate(at.x, at.y); rotate(if (isKey) 25f else -30f, Offset.Zero) }) {
+                                            itemSprite(if (isKey) goldKey else sock, 8.5f, Color(if (isKey) 0xFFB07850 else 0xFFB08ADB))
+                                        }
+                                    }
                                     tools(false)
                                 }
                                 inScene {
@@ -534,7 +561,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                     things(true)
                                     tools(true)
                                     if (catFed && shownRoom == Room.KITCHEN) {
-                                        withTransform({ translate(37f, 144f) }) { toolThing(Tool.SAUSAGE, Color(0xFFB4503F)) }
+                                        withTransform({ translate(37f, 144f) }) { itemSprite(sausage, 9f, WARM) }
                                     }
                                     if (act == 2) NOTES.forEachIndexed { i, (place, at) ->
                                         if (place == shownRoom && found and (1 shl i) == 0) {
@@ -582,7 +609,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                                 translate(at.x, at.y)
                                                 rotate(360f * t, Offset.Zero)
                                                 scale(1f + 1.6f * sin(t * PI.toFloat()), 1f + 1.6f * sin(t * PI.toFloat()), Offset.Zero)
-                                            }) { lostThing(thing, Color(0xFFFFD54A)) }
+                                            }) { itemSprite(art(thing), 9f) }
                                         }
                                     }
                                 }
@@ -618,7 +645,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                     withTransform({
                                         translate(size.width / 2f, size.height / 2f)
                                         scale(size.width / 15f, size.width / 15f, Offset.Zero)
-                                    }) { lostThing(thing, Color.White) }
+                                    }) { itemSprite(art(thing), 11f) }
                                 }
                                 Text(thing.title.substringBefore(" "), style = BodyStyle.copy(color = Color.White, fontSize = 10.sp))
                             }
