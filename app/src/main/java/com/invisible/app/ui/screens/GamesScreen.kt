@@ -23,7 +23,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -37,6 +36,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.invisible.app.audio.AudioEngine
+import com.invisible.app.R
+import androidx.compose.ui.res.imageResource
 import com.invisible.app.ui.theme.BodyStyle
 import kotlin.math.PI
 import kotlin.math.hypot
@@ -79,6 +80,9 @@ private const val HINT_AFTER = 15f
 private const val PENALTY = 5f
 private const val CAT_PAUSE = 14f
 private const val CAT_SPEED = 14f
+private const val CAT_W = 24f
+private val CAT_HOME = Offset(24f, 134f)
+private val CAT_LINES = listOf("Кот: мяу. Это значит «ищи сам».", "Кот: я ничего не брал. Почти.", "Кот: колбаса есть? Тогда поговорим.")
 
 private val WIFE = listOf("Ты ключи ищешь или смысл жизни?", "Я же говорила: клади на место!", "Носок в холодильнике не смотрел?",
     "Мусор заодно вынеси.", "Паспорт там, где твоя совесть.", "Соседский робот уже на работе. А ты?", "С Новым 2027 годом. Старый ты.", "Не шуми, ребёнка разбудишь. И кота.")
@@ -87,8 +91,8 @@ private val BOSS = listOf("Ты где? Совещание без тебя уж�
 
 /** Где кухня оказалась на экране: масштаб и сдвиг, чтобы вписать её без искажений. */
 private fun fit(size: Size): Pair<Float, Offset> {
-    val scale = minOf(size.width / KITCHEN_W, size.height / KITCHEN_H)
-    return scale to Offset((size.width - KITCHEN_W * scale) / 2f, (size.height - KITCHEN_H * scale) * 0.62f)
+    val scale = maxOf(size.width / KITCHEN_W, size.height / KITCHEN_H)   // картинка закрывает весь экран
+    return scale to Offset((size.width - KITCHEN_W * scale) / 2f, (size.height - KITCHEN_H * scale) / 2f)
 }
 
 private fun DrawScope.inScene(block: DrawScope.() -> Unit) {
@@ -134,6 +138,13 @@ fun GamesScreen(onBack: () -> Unit) {
     val shake = remember { Animatable(0f) }
     var trophy by remember { mutableStateOf<Lost?>(null) }   // только что найденная вещь
     PuzzleFullScreen()
+    val kitchen = ImageBitmap.imageResource(R.drawable.monday_kitchen)
+    val catPicture = ImageBitmap.imageResource(R.drawable.monday_cat)
+    val jump = remember { Animatable(0f) }   // прыжок кота от касания
+    var clock by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        while (true) withFrameNanos { clock = it % 1_000_000_000_000L / 1e9f }
+    }
     var tapAt by remember { mutableStateOf(Offset.Zero) }
     val ripple = remember { Animatable(1f) }   // круги от касания
     val doorAge = remember { mutableStateMapOf<Door, Float>() }   // секунды после открытия
@@ -397,6 +408,15 @@ fun GamesScreen(onBack: () -> Unit) {
                                     catWait = CAT_PAUSE
                                     return@detectTapGestures
                                 }
+                                if (catPrey == null && distance(CAT_HOME.x, CAT_HOME.y) < CAT_W / 2f) {
+                                    say = CAT_LINES.random()
+                                    beep(700f, 1100f, 250)
+                                    scope.launch {
+                                        jump.animateTo(9f, androidx.compose.animation.core.tween(160))
+                                        jump.animateTo(0f, spring(dampingRatio = 0.35f))
+                                    }
+                                    return@detectTapGestures
+                                }
                                 if (act == 2) {
                                     val note = NOTES.indices.firstOrNull {
                                         NOTES[it].first == room && distance(NOTES[it].second.first, NOTES[it].second.second) < grab
@@ -468,19 +488,8 @@ fun GamesScreen(onBack: () -> Unit) {
                         .drawWithCache {
                             // комната рисуется в две картинки один раз и заново только при смене комнаты
                             val shownRoom = room
-                            fun layer(draw: DrawScope.() -> Unit): ImageBitmap {
-                                val image = ImageBitmap(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
-                                CanvasDrawScope().draw(this, layoutDirection, androidx.compose.ui.graphics.Canvas(image), size) {
-                                    inScene(draw)
-                                }
-                                return image
-                            }
-                            val back = layer {
-                                roomBack(shownRoom)
-                            }
-                            val front = layer { roomFront(shownRoom) }
                             onDrawBehind {
-                                drawImage(back)
+                                inScene { kitchenPicture(kitchen) }
                                 fun DrawScope.things(inside: Boolean) {
                                     hidden.forEach { (thing, place) ->
                                         val spot = place.second
@@ -488,7 +497,10 @@ fun GamesScreen(onBack: () -> Unit) {
                                             withTransform({
                                                 translate(spot.x, spot.y)
                                                 rotate(spot.angle, Offset.Zero)
-                                            }) { lostThing(thing, spot.color) }
+                                            }) {
+                                                softSpot(Color.Black.copy(alpha = 0.45f), 0.8f, 1.2f, 6f)
+                                                lostThing(thing, spot.color)
+                                            }
                                         }
                                     }
                                 }
@@ -504,14 +516,13 @@ fun GamesScreen(onBack: () -> Unit) {
                                     }
                                 }
                                 inScene {
-                                    if (shownRoom == Room.KITCHEN) kitchenBehind(GAME_SECONDS - left, left)
+                                    Door.entries.forEach { if (it !in openDoors) closedMark(it) }
                                     things(false)
                                     decoysIn(shownRoom).forEach { decoy(it.first, it.second) }
                                     tools(false)
                                 }
-                                drawImage(front)
                                 inScene {
-                                    if (shownRoom == Room.KITCHEN) kitchenAlive(GAME_SECONDS - left)
+                                    kitchenAlive(clock)
                                     openDoors.forEach {
                                         if (it.room == shownRoom) {
                                             // пружинка: выскакивает, чуть проскакивает и успокаивается
@@ -523,8 +534,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                     things(true)
                                     tools(true)
                                     if (catFed && shownRoom == Room.KITCHEN) {
-                                        cat(Offset(82f, 112f), GAME_SECONDS - left, true, gaze)
-                                        withTransform({ translate(92f, 116f) }) { toolThing(Tool.SAUSAGE, Color(0xFFB4503F)) }
+                                        withTransform({ translate(37f, 144f) }) { toolThing(Tool.SAUSAGE, Color(0xFFB4503F)) }
                                     }
                                     if (act == 2) NOTES.forEachIndexed { i, (place, at) ->
                                         if (place == shownRoom && found and (1 shl i) == 0) {
@@ -534,11 +544,13 @@ fun GamesScreen(onBack: () -> Unit) {
                                         }
                                     }
                                     // left меняется каждый кадр и двигает лапы
-                                    if (catPrey != null) cat(catAt, left, false, gaze, misses > 0)
+                                    // кот: дома дышит и подпрыгивает, на охоте скачет к вещи
+                                    if (catPrey != null) catSprite(catPicture, catAt, CAT_W * 0.8f, 0f, kotlin.math.abs(sin(left * 9f)) * 4f)
+                                    else catSprite(catPicture, CAT_HOME, CAT_W, sin(clock * 2.2f), jump.value)
                                     // понедельник наступает: в последние 30 секунд комната краснеет
                                     if (running && left <= 30f) drawRect(
                                         Color(0xFFFF2A1A).copy(alpha = 0.1f + 0.07f * sin(left * 6f)),
-                                        Offset(-90f, -90f), Size(280f, 305f)
+                                        Offset.Zero, Size(KITCHEN_W, KITCHEN_H)
                                     )
                                     // подсказка: после паузы без находок блестит вещь или место, где она спрятана
                                     if (hintTime > 0f && act == 1) hidden.values.firstOrNull()?.takeIf { it.first == shownRoom }?.second?.let {
