@@ -96,54 +96,6 @@ internal fun RadioTop(onAir: Boolean, scanning: Boolean, modifier: Modifier = Mo
     })
 }
 
-/** Крутящаяся ручка настройки: каждые 24° — одна станция. */
-@Composable
-internal fun TuningKnob(onStep: (Int) -> Unit, onDone: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
-    var angle by remember { mutableFloatStateOf(0f) }
-    val step by rememberUpdatedState(onStep)
-    val done by rememberUpdatedState(onDone)
-    Spacer(Modifier.size(132.dp).pointerInput(Unit) {
-        var last = 0f
-        var acc = 0f
-        var moved = false
-        fun angleOf(p: Offset) = Math.toDegrees(atan2(p.y - size.height / 2f, p.x - size.width / 2f).toDouble()).toFloat()
-        detectDragGestures(
-            onDragStart = { last = angleOf(it); acc = 0f; moved = false },
-            onDragEnd = { if (moved) done() },
-            onDragCancel = { if (moved) done() }
-        ) { change, _ ->
-            change.consume()
-            val now = angleOf(change.position)
-            val delta = (now - last + 540f) % 360f - 180f
-            last = now
-            angle += delta
-            acc += delta
-            while (abs(acc) >= 24f) {
-                val s = if (acc > 0) 1 else -1
-                acc -= s * 24f
-                moved = true
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                step(s)
-            }
-        }
-    }.drawWithCache {
-        val c = Offset(size.width / 2, size.height / 2)
-        val r = size.minDimension * 0.46f
-        val side = Brush.sweepGradient(CHROME + CHROME + CHROME.first(), c)
-        val face = Brush.radialGradient(listOf(Color(0xFF6A5A50), Color(0xFF1A100B)), c - Offset(r * 0.3f, r * 0.35f), r * 1.2f)
-        onDrawBehind {
-            drawCircle(Color(0x99000000), r, c + Offset(6f, 11f))
-            drawCircle(side, r, c)
-            rotate(angle, c) {
-                for (i in 0 until 36) rotate(i * 10f, c) { drawLine(Color(0x99000000), c - Offset(0f, r), c - Offset(0f, r * 0.86f), 4f) }
-            }
-            drawCircle(face, r * 0.76f, c)
-            rotate(angle, c) { drawCircle(Color(0xFFFFB74D), r * 0.08f, c - Offset(0f, r * 0.54f)) }
-        }
-    })
-}
-
 /** Объёмная клавиша: боковая грань, тень, блик; утапливается при нажатии и когда выбрана. */
 @Composable
 internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modifier, waves: Boolean = false, onClick: () -> Unit) {
@@ -153,7 +105,7 @@ internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modi
     Box(
         modifier.height(58.dp).clickable(source, null, onClick = onClick).drawWithCache {
             val depth = 9.dp.toPx()
-            val top = if (down) depth * 0.75f else 0f
+            val top = if (pressed) depth * 0.75f else if (selected) depth * 0.4f else 0f
             val corner = CornerRadius(14.dp.toPx())
             val body = Size(size.width, size.height - depth)
             val face = Brush.verticalGradient(

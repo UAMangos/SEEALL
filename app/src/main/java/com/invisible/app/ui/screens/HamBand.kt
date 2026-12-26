@@ -13,9 +13,10 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,21 +37,31 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
         busy = ham.scanning || (ham.on && !ham.live),
         station = ham.server?.name,
         level = { ham.waterfall.levels.let { l -> l[(it * (l.size - 1)).toInt()] } },
-        modifier = Modifier.weight(2.4f),
+        modifier = Modifier.weight(1f),
         scanning = ham.scanning,
         target = ham.dx?.let { Offset(it.x, it.y) },
         marks = ham.heard.map { Offset(it.x, it.y) to it.flag }
     )
+    // размеры текста заданы в dp: крупный системный шрифт не выталкивает цифры из циферблата
+    val density = LocalDensity.current
+    val digits = with(density) { 27.dp.toSp() }
+    val small = with(density) { 11.dp.toSp() }
     Column(
-        Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF07131A))
-            .clickable { keypad = ""; bad = false }.padding(10.dp),
+        Modifier.height(92.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF07131A))
+            .clickable { keypad = ""; bad = false }.padding(horizontal = 10.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(String.format(Locale.US, "%.1f кГц  %s", ham.khz, ham.mode.uppercase()), color = GLOW, fontSize = 30.sp, fontFamily = FontFamily.Monospace)
-        Text(ham.dx?.let { "${it.flag} ${it.country} · ${ham.spot}" } ?: ham.spot.ifEmpty { "нажмите, чтобы ввести частоту" }, color = Color(0xAAFFFFFF), fontSize = 12.sp)
-        Spacer(Modifier.padding(top = 8.dp).fillMaxWidth().weight(1f).drawWithCache {
+        Text(
+            String.format(Locale.US, "%.1f кГц %s", ham.khz, ham.mode.uppercase()),
+            color = GLOW, fontSize = digits, lineHeight = digits, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false
+        )
+        Text(
+            ham.dx?.let { "${it.flag} ${it.country} · ${ham.spot}" } ?: ham.spot.ifEmpty { "нажмите, чтобы ввести частоту" },
+            color = Color(0xAAFFFFFF), fontSize = small, lineHeight = small, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.padding(vertical = 3.dp).fillMaxWidth().weight(1f).drawWithCache {
             val image = ham.waterfall.bitmap.asImageBitmap()
-            val top = size.height * 0.35f
+            val top = size.height * 0.45f
             val fall = IntSize(size.width.toInt(), (size.height - top).toInt())
             val bar = size.width / Spectrum.BINS
             onDrawBehind {
@@ -63,19 +74,20 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
                 drawImage(image, dstOffset = androidx.compose.ui.unit.IntOffset(0, top.toInt()), dstSize = fall)
             }
         })
-        Text("звук 0–3 кГц" + if (ham.live) " · сигнал ${ham.dbm} дБм" else "", color = Color(0x88FFFFFF), fontSize = 11.sp)
+        Text(
+            ham.status + if (ham.live) " · ${ham.dbm} дБм" else "",
+            color = GLOW, fontSize = small, lineHeight = small, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
     }
-    Text(ham.status, color = GLOW, fontSize = 13.sp, textAlign = TextAlign.Center)
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(null, "lsb", "usb", "am").forEach { m -> PianoKey(m?.uppercase() ?: "Авто", ham.forced == m, Modifier.height(42.dp).weight(1f)) { ham.force(m) } }
-        if (ham.canLike) PianoKey(if (ham.liked) "♥" else "♡", ham.liked, Modifier.height(42.dp).weight(1f)) { ham.like() }
+        listOf(null, "lsb", "usb", "am").forEach { m -> PianoKey(m?.uppercase() ?: "Авто", ham.forced == m, Modifier.height(44.dp).weight(1f)) { ham.force(m) } }
+        if (ham.canLike) PianoKey(if (ham.liked) "♥" else "♡", ham.liked, Modifier.height(44.dp).weight(1f)) { ham.like() }
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PianoKey("SCAN", ham.scanning, Modifier.weight(1f), waves = ham.scanning) { ham.scan(vm.allReceivers) }
-        TuningKnob(ham::knob, {})
+        PianoKey("Приёмники", false, Modifier.weight(1.3f)) { list = true }
         PianoKey(if (ham.on) "■ СТОП" else "▶ ПУСК", ham.on, Modifier.weight(1f)) { ham.toggle(vm.allReceivers) }
     }
-    PianoKey("Приёмники", false, Modifier.fillMaxWidth()) { list = true }
 
     if (list) AlertDialog(
         onDismissRequest = { list = false },

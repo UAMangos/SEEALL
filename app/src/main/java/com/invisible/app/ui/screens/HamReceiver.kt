@@ -159,12 +159,6 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         stream?.tune(mode, khz)
     }
 
-    fun knob(step: Int) {
-        stopScan()
-        apply(((khz * 2).roundToInt() + step) / 2.0)
-        spot = ""
-    }
-
     fun enter(text: String): Boolean {
         val value = text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it in 10.0..30000.0 } ?: return false
         stopScan()
@@ -181,6 +175,8 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         found = false
         stream?.tune(mode, khz)
     }
+
+    private fun isUkraine(s: HamSpot) = findDx(s.label)?.country == "Украина"
 
     private fun stopScan() {
         scanJob?.cancel()
@@ -227,30 +223,39 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
     /** Споты кластера, затем вызывные частоты; останавливается только на живом голосе. */
     fun scan(receivers: List<Kiwi>) {
         if (scanning) return stopScan()
-        if (!on) toggle(receivers)
+        // выключенное радио всегда начинает с украинского приёмника
+        if (!on) (receivers.firstOrNull { it.country == "Украина" } ?: receivers.firstOrNull())?.let { connect(it, receivers) }
         if (!on) return
         found = false
         scanning = true
         scanJob = scope.launch {
+            // каждый новый SCAN сначала обходит украинские позывные, потом идёт дальше по общей очереди
+            val wanted0 = forced
+            val first = ArrayDeque(
+                if (wanted0 == "am") emptyList() else withContext(Dispatchers.IO) { spots.load() }
+                    .filter { isUkraine(it) && (wanted0 == null || sideband(it.khz) == wanted0) && kotlin.math.abs(it.khz - khz) > 1.0 }
+            )
             while (true) {
                 while (!live) delay(200)
-                if (cursor >= list.size) {
+                if (first.isEmpty() && cursor >= list.size) {
                     val wanted = forced
                     val fresh = if (wanted == "am") AM_SPOTS else {
                         val cluster = withContext(Dispatchers.IO) { spots.load() }
-                        (cluster + CALL_SPOTS.filter { c -> cluster.none { kotlin.math.abs(it.khz - c.khz) < 2.0 } })
+                        (cluster.sortedByDescending { isUkraine(it) } + CALL_SPOTS.filter { c -> cluster.none { kotlin.math.abs(it.khz - c.khz) < 2.0 } })
                             .filter { wanted == null || sideband(it.khz) == wanted }
                     }
                     if (wanted != forced) continue // режим сменили, пока грузились споты
                     list = fresh
                     cursor = 0
                 }
-                val s = list[cursor]
-                spot = "${s.label} · ${cursor + 1} из ${list.size}"
+                if (forced != wanted0) first.clear() // режим сменили во время поиска
+                val urgent = first.firstOrNull()
+                val s = urgent ?: list.getOrNull(cursor) ?: continue
+                spot = if (urgent != null) "${s.label} · сначала Украина" else "${s.label} · ${cursor + 1} из ${list.size}"
                 apply(s.khz)
                 dx = findDx(s.label)
                 val voice = listen() ?: continue
-                cursor++
+                if (urgent != null) first.removeFirst() else cursor++
                 if (voice) break
             }
             scanning = false

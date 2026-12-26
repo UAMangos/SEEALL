@@ -145,25 +145,6 @@ internal fun EtherSphere(
                     if (y * ts + z * tc > 0f) { front[nf++] = sx; front[nf++] = sy } else { back[nb++] = sx; back[nb++] = sy }
                 }
 
-                fun equator(near: Boolean) {
-                    for (i in 0 until 120) {
-                        val a = i * (2f * PI.toFloat() / 120) + t * 0.3f
-                        val x = sin(a)
-                        val z = cos(a)
-                        if ((z > 0f) != near) continue
-                        val live = sound(abs(i - 60) / 60f).coerceIn(0f, 1f)
-                        val idle = abs(sin(i * 0.4f + t * 5f)) * 0.12f
-                        val out = 1.13f + 0.015f + 0.2f * (live * k + idle * (1f - k))
-                        drawLine(
-                            wave,
-                            Offset(c.x + x * r * 1.13f, c.y + z * ts * r * 1.13f),
-                            Offset(c.x + x * r * out, c.y + z * ts * r * out),
-                            thick, StrokeCap.Round, alpha = if (near) 0.95f else 0.25f
-                        )
-                    }
-                }
-
-                equator(false)
                 val native = drawContext.canvas.nativeCanvas
                 dotPaint.strokeWidth = dot * 0.7f
                 dotPaint.color = 0x40FFC878
@@ -175,7 +156,6 @@ internal fun EtherSphere(
                     val p = (t * (if (seek) 0.9f else 0.35f) + i / 3f) % 1f
                     drawCircle(wave, r * p, c, alpha = 0.35f * (1f - p), style = Stroke(thin))
                 }
-                equator(true)
 
                 // пять разноцветных спутников: дальняя сторона орбиты тусклее и мельче
                 for (o in SAT_COLORS.indices) {
