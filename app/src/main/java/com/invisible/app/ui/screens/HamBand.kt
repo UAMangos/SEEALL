@@ -80,8 +80,8 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
         )
     }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(null, "lsb", "usb", "am").forEach { m -> PianoKey(m?.uppercase() ?: "Авто", ham.forced == m, Modifier.height(44.dp).weight(1f)) { ham.force(m) } }
-        if (ham.canLike) PianoKey(if (ham.liked) "♥" else "♡", ham.liked, Modifier.height(44.dp).weight(1f)) { ham.like() }
+        listOf(null, "lsb", "usb", "am").forEach { m -> PianoKey(m?.uppercase() ?: "Авто", ham.forced == m, Modifier.height(40.dp).weight(1f)) { ham.force(m) } }
+        if (ham.canLike) PianoKey(if (ham.liked) "♥" else "♡", ham.liked, Modifier.height(40.dp).weight(1f)) { ham.like() }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PianoKey("SCAN", ham.scanning, Modifier.weight(1f), waves = ham.scanning) { ham.scan(vm.allReceivers) }

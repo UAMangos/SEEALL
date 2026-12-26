@@ -158,8 +158,9 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun scan() {
+        // повторное нажатие во время поиска не останавливает и не ставит на паузу
+        if (scanning || stations.isEmpty()) return
         stopScan()
-        if (stations.isEmpty()) return
         scanning = true
         synth.play(0, 0.5f)
         scanJob = viewModelScope.launch {
@@ -169,16 +170,21 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
             while (!found && tries++ < minOf(20, stations.size)) {
                 start(neighbor(1)!!)
                 delay(350)
-                found = withTimeoutOrNull(5000) {
-                    while (player.playbackState != Player.STATE_READY && player.playerError == null) delay(100)
-                    player.playerError == null
+                // станция годится, только если звук реально пошёл и не оборвался
+                found = withTimeoutOrNull(6000) {
+                    while (!player.isPlaying && player.playerError == null) {
+                        if (!player.playWhenReady) player.play()
+                        delay(100)
+                    }
+                    delay(1200)
+                    player.playerError == null && player.isPlaying
                 } == true
                 if (!found) markDead()
             }
             synth.stop()
             player.volume = 1f
             scanning = false
-            if (found) synth.click() else { player.stop(); message = "Ничего не найдено, проверьте сеть" }
+            if (found) { player.play(); synth.click() } else { player.stop(); message = "Ничего не найдено, проверьте сеть" }
         }
     }
 

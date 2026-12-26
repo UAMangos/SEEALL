@@ -31,6 +31,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import com.invisible.app.ui.components.frameSeconds
 import kotlin.math.*
 
@@ -96,37 +100,44 @@ internal fun RadioTop(onAir: Boolean, scanning: Boolean, modifier: Modifier = Mo
     })
 }
 
-/** Объёмная клавиша: боковая грань, тень, блик; утапливается при нажатии и когда выбрана. */
+/** Объёмная клавиша: медный торец, тень, выпуклый верх с бликом; при нажатии утапливается. */
 @Composable
 internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modifier, waves: Boolean = false, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val down = pressed || selected
     Box(
-        modifier.height(58.dp).clickable(source, null, onClick = onClick).drawWithCache {
+        modifier.height(50.dp).clickable(source, null, onClick = onClick).drawWithCache {
             val depth = 9.dp.toPx()
-            val top = if (pressed) depth * 0.75f else if (selected) depth * 0.4f else 0f
-            val corner = CornerRadius(14.dp.toPx())
+            val top = if (pressed) depth * 0.8f else if (selected) depth * 0.35f else 0f
+            val corner = CornerRadius(16.dp.toPx())
             val body = Size(size.width, size.height - depth)
             val face = Brush.verticalGradient(
-                if (selected) listOf(Color(0xFFFFE0A3), Color(0xFFFFB74D), Color(0xFFD9822B))
-                else listOf(Color(0xFFFFF8E8), Color(0xFFE8D9B8), Color(0xFFBFA77E)),
+                if (selected) listOf(Color(0xFFFFF0C2), Color(0xFFFFB637), Color(0xFFE07B12))
+                else listOf(Color(0xFFFFFFFF), Color(0xFFF0DFB8), Color(0xFFC39F66)),
                 top, top + body.height
             )
-            val side = Brush.verticalGradient(listOf(Color(0xFF8A6A42), Color(0xFF2A1408)), body.height * 0.6f, size.height)
+            // торец светлый, чтобы объём читался на тёмном корпусе
+            val side = Brush.verticalGradient(listOf(Color(0xFFE39A48), Color(0xFF7A3C10)), body.height * 0.5f, size.height)
+            val gloss = Brush.verticalGradient(listOf(Color(0xCCFFFFFF), Color(0x11FFFFFF)), top, top + body.height * 0.5f)
             val rim = Stroke(1.5.dp.toPx())
+            val lip = 3.dp.toPx()
             onDrawBehind {
-                drawRoundRect(Color(0x80000000), Offset(2f, depth + 4f), body, corner)
+                drawRoundRect(Color(0xB0000000), Offset(0f, depth + lip), body, corner)
                 drawRoundRect(side, Offset(0f, depth), body, corner)
+                drawRoundRect(Color(0xFF2A1204), Offset(0f, depth), body, corner, style = rim)
                 drawRoundRect(face, Offset(0f, top), body, corner)
-                drawRoundRect(Color(0x70FFFFFF), Offset(8f, top + 4f), Size(size.width - 16f, body.height * 0.28f), corner)
-                drawRoundRect(Color(0x99FFFFFF), Offset(1f, top + 1f), Size(size.width - 2f, body.height - 2f), corner, style = rim)
+                drawRoundRect(gloss, Offset(lip * 2, top + lip * 0.7f), Size(size.width - lip * 4, body.height * 0.42f), corner)
+                drawRoundRect(Color(0xFFFFF6DC), Offset(1f, top + 1f), Size(size.width - 2f, body.height - 2f), corner, style = rim)
             }
-        }.padding(start = 6.dp, end = 6.dp, top = if (down) 5.dp else 0.dp, bottom = if (down) 3.dp else 8.dp),
+        }.padding(
+            start = 6.dp, end = 6.dp,
+            top = if (pressed) 7.dp else if (selected) 3.dp else 0.dp,
+            bottom = if (pressed) 2.dp else if (selected) 6.dp else 9.dp
+        ),
         contentAlignment = Alignment.Center
     ) {
         if (waves) KeyWaves(Modifier.matchParentSize())
-        Text(text, color = Color(0xFF2A1408), fontSize = 13.sp, lineHeight = 15.sp, textAlign = TextAlign.Center)
+        Text(text, color = Color(0xFF2A1408), fontSize = 12.sp, lineHeight = 14.sp, textAlign = TextAlign.Center)
     }
 }
 
@@ -154,21 +165,62 @@ private fun KeyWaves(modifier: Modifier) {
     })
 }
 
-/** Компактное цифровое табло: частота и название в одну строку. */
+// семь сегментов a..g для цифр 0–9, по биту на сегмент
+private val SEGMENTS = intArrayOf(0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F)
+// концы сегментов на сетке 1×2: x1, y1, x2, y2
+private val SEG_LINES = floatArrayOf(
+    0f, 0f, 1f, 0f, 1f, 0f, 1f, 1f, 1f, 1f, 1f, 2f, 0f, 2f, 1f, 2f,
+    0f, 1f, 0f, 2f, 0f, 0f, 0f, 1f, 0f, 1f, 1f, 1f
+)
+private val MARQUEE = listOf(Color(0xFFFFD36B), Color(0xFFFF6FA8), Color(0xFF9D8CFF), Color(0xFF45E0FF), Color(0xFF7CFFB0), Color(0xFFFFD36B))
+
+/** Табло: светящиеся сегментные цифры и разноцветная бегущая строка. */
 @Composable
 internal fun DigitalDial(freq: Float?, label: String, onClick: () -> Unit) {
+    val text = freq?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "---.-"
+    val size = with(LocalDensity.current) { 16.dp.toSp() }
     Row(
-        Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF06140F))
-            .border(2.dp, Brush.verticalGradient(listOf(Color(0xFF05070A), Color(0xFFB87333))), RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xFF02080D), Color(0xFF0B2030))))
+            .border(2.dp, Brush.horizontalGradient(MARQUEE), RoundedCornerShape(14.dp))
             .clickable(onClick = onClick).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Spacer(Modifier.width(96.dp).height(30.dp).drawBehind {
+            val h = this.size.height / 2
+            val w = h * 0.85f
+            val gap = 7.dp.toPx()
+            val dot = 7.dp.toPx()
+            val thick = 3.dp.toPx()
+            var x = this.size.width - 2.dp.toPx()
+            for (n in text.length - 1 downTo 0) { // справа налево: цифры стоят на своих местах
+                val ch = text[n]
+                if (ch == '.') {
+                    x -= dot
+                    drawCircle(Color(0xFF45E0FF), thick * 0.8f, Offset(x + dot * 0.3f, h * 2))
+                    continue
+                }
+                x -= w
+                val mask = if (ch in '0'..'9') SEGMENTS[ch - '0'] else 0x40
+                for (s in 0 until 7) {
+                    val a = Offset(x + SEG_LINES[s * 4] * w, SEG_LINES[s * 4 + 1] * h)
+                    val b = Offset(x + SEG_LINES[s * 4 + 2] * w, SEG_LINES[s * 4 + 3] * h)
+                    if (mask and (1 shl s) == 0) drawLine(Color(0x1845E0FF), a, b, thick, StrokeCap.Round)
+                    else {
+                        drawLine(Color(0x4045E0FF), a, b, thick * 2.4f, StrokeCap.Round)
+                        drawLine(Color(0xFF8CF3FF), a, b, thick, StrokeCap.Round)
+                    }
+                }
+                x -= gap
+            }
+        })
         Text(
-            freq?.let { String.format(java.util.Locale.US, "%5.1f", it) } ?: "---.-",
-            color = Color(0xFF50FFAA), fontSize = 26.sp, fontFamily = FontFamily.Monospace
+            label, Modifier.weight(1f).basicMarquee(iterations = Int.MAX_VALUE), maxLines = 1,
+            style = TextStyle(
+                brush = Brush.horizontalGradient(MARQUEE), fontSize = size, fontWeight = FontWeight.Bold,
+                fontStyle = FontStyle.Italic, letterSpacing = 1.sp, shadow = Shadow(Color(0xAAFF9D2E), blurRadius = 10f)
+            )
         )
-        Text(label, Modifier.weight(1f).basicMarquee(iterations = Int.MAX_VALUE), color = Color(0xFFFFC46B), fontSize = 13.sp,
-            maxLines = 1, textAlign = TextAlign.End)
     }
 }

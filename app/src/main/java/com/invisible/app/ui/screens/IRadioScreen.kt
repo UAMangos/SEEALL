@@ -57,10 +57,12 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
         runCatching { CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url)) }
     }
 
-    RelaxFrame(title = "IRadio", onBack = onBackPress, accent = AMBER, background = Color(0xFF120A06)) {
+    PuzzleFullScreen()
+
+    RelaxFrame(title = "", onBack = onBackPress, accent = AMBER, background = Color(0xFF120A06)) {
         Column(
-            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 76.dp)
-                .padding(8.dp).woodCabinet().padding(14.dp),
+            Modifier.fillMaxSize().displayCutoutPadding().padding(top = 76.dp)
+                .padding(4.dp).woodCabinet().padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -74,14 +76,21 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                 val station = vm.current
                 val linked = vm.linked && !vm.scanning
                 RadioPulse(linked, vm.audioSession)
+                Box(Modifier.weight(1f)) {
                 EtherSphere(
                     linked = linked,
                     busy = vm.scanning || (vm.playing && !vm.linked),
                     station = station?.name,
                     level = { MusicPulse.bands[(it * (MusicPulse.BAND_COUNT - 1)).toInt()] },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     scanning = vm.scanning
                 )
+                    // сердечко — прямо под кнопкой «Радиолюбители»
+                    val liked = station != null && station.url in vm.favorites
+                    Box(Modifier.align(Alignment.TopEnd).fillMaxWidth(0.5f), contentAlignment = Alignment.TopCenter) {
+                        PianoKey(if (liked) "♥" else "♡", liked, Modifier.width(60.dp).height(44.dp)) { station?.let(vm::favorite) }
+                    }
+                }
                 val title = if (vm.playing && vm.song.isNotEmpty()) "♪ ${vm.song} · ${station?.name}" else station?.name
                 DigitalDial(station?.freq, vm.message.ifEmpty { title ?: "${vm.land.title}: нажмите ▶" }) { input = "" }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -101,8 +110,6 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     }
                     PianoKey(if (vm.playing) "■ СТОП" else "▶ ПУСК", vm.playing, Modifier.weight(1f), onClick = vm::toggle)
                 }
-                val liked = station != null && station.url in vm.favorites
-                PianoKey(if (liked) "♥ в избранном" else "♡ в избранное", liked, Modifier.fillMaxWidth()) { station?.let(vm::favorite) }
             } else {
                 HamBand(vm, ::open) { receiver = ""; badUrl = false }
             }
