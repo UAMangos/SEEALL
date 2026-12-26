@@ -31,6 +31,21 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
     var dbm by mutableIntStateOf(-127); private set
     var scanning by mutableStateOf(false); private set
     var spot by mutableStateOf(""); private set
+    private var found by mutableStateOf(false)
+    private val prefs = context.getSharedPreferences("retro_radio", Context.MODE_PRIVATE)
+    var saved by mutableStateOf(prefs.getStringSet("ham_fav", emptySet())!!.toSet()); private set
+    private val key get() = String.format(java.util.Locale.US, "%.1f", khz)
+    val liked get() = key in saved
+    /** Сердечко видно после найденного голоса и на уже сохранённых частотах. */
+    val canLike get() = found || liked
+    private val noise = NoiseFloor()
+    private var cursor = 0
+    private var list = emptyList<HamSpot>()
+
+    fun like() {
+        saved = if (liked) saved - key else saved + key
+        prefs.edit().putStringSet("ham_fav", saved).apply()
+    }
 
     private var stream: KiwiStream? = null
     private var queue = ArrayDeque<Kiwi>()
@@ -136,6 +151,7 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
 
     private fun apply(value: Double) {
         khz = value.coerceIn(10.0, 30000.0)
+        found = false
         stream?.tune(mode, khz)
     }
 
@@ -163,30 +179,72 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         scanJob?.cancel()
         scanJob = null
         scanning = false
+        stream?.tap = null
     }
 
-    /** Переходит по живым спотам каждые 7 секунд, пока SCAN не нажат снова. */
+    /** Замеры одной частоты; заполняется из потока звука. */
+    private class Probe(rate: Int) {
+        private val voice = VoiceDetector(rate)
+        var peak = -127; private set
+        var min = 0; private set
+
+        @Synchronized fun push(pcm: ShortArray, count: Int, dbm: Int) {
+            voice.push(pcm, count)
+            peak = maxOf(peak, dbm)
+            min = minOf(min, dbm)
+        }
+        @Synchronized fun seconds() = voice.seconds
+        @Synchronized fun isSpeech() = voice.isSpeech()
+    }
+
+    /** null — приёмник сменился или звук пропал, частоту надо проверить заново. */
+    private suspend fun listen(): Boolean? {
+        delay(600) // сеть и буфер сервера: сначала ещё идёт звук прежней частоты
+        val source = stream ?: return null
+        val probe = Probe(source.rate)
+        source.tap = probe::push
+        try {
+            delay(400)
+            if (source !== stream || probe.seconds() == 0f) return null
+            val strong = noise.passes(khz, probe.peak)
+            noise.add(khz, probe.min)
+            if (!strong) return false
+            var waited = 0
+            while (probe.seconds() < 1.5f && waited < 20) { delay(100); waited++ }
+            return if (source === stream) probe.isSpeech() else null
+        } finally {
+            source.tap = null
+        }
+    }
+
+    /** Споты кластера, затем вызывные частоты; останавливается только на живом голосе. */
     fun scan(receivers: List<Kiwi>) {
         if (scanning) return stopScan()
         if (!on) toggle(receivers)
         if (!on) return
         forced = null
+        found = false
         scanning = true
         scanJob = scope.launch {
-            var list = emptyList<HamSpot>()
-            var i = 0
             while (true) {
-                if (i >= list.size) {
-                    list = withContext(Dispatchers.IO) { spots.load() }
-                    i = 0
+                if (cursor >= list.size) {
+                    val fresh = withContext(Dispatchers.IO) { spots.load() }
+                    list = fresh + CALL_SPOTS.filter { c -> fresh.none { kotlin.math.abs(it.khz - c.khz) < 2.0 } }
+                    cursor = 0
                 }
                 while (!live) delay(200)
-                val s = list[i++]
-                spot = "${s.label} · $i из ${list.size}"
+                val s = list[cursor]
+                spot = "${s.label} · ${cursor + 1} из ${list.size}"
                 apply(s.khz)
-                synth.click()
-                delay(7000)
+                val voice = listen() ?: continue
+                cursor++
+                if (voice) break
             }
+            scanning = false
+            scanJob = null
+            found = true
+            spot = "Найден голос · $spot"
+            synth.click()
         }
     }
 }

@@ -10,8 +10,9 @@ internal data class HamSpot(val khz: Double, val label: String)
 
 private val PHONE = listOf(3600.0..3800.0, 7050.0..7200.0, 14100.0..14350.0)
 
-internal val PRESET_SPOTS = listOf(3650, 3675, 3690, 3705, 3720, 7055, 7080, 7095, 7110, 7120, 14150, 14175, 14195, 14200, 14220)
-    .map { HamSpot(it.toDouble(), "пресет") }
+/** Вызывные участки SSB с шагом 5 кГц; дополняют споты кластера. */
+internal val CALL_SPOTS = listOf(3650..3780, 7050..7190, 14130..14330)
+    .flatMap { r -> (r step 5).map { HamSpot(it.toDouble(), "вызывные") } }
 
 /** Свежие голосовые споты HamQTH; сервис просит спрашивать не чаще раза в 15 с. */
 internal class HamSpots {
@@ -19,7 +20,7 @@ internal class HamSpots {
     private var cache = emptyList<HamSpot>()
     private var loaded = 0L
 
-    /** Вызывать с Dispatchers.IO. Нет сети или спотов — отдаёт пресеты. */
+    /** Вызывать с Dispatchers.IO. Нет сети или спотов — пустой список. */
     fun load(): List<HamSpot> {
         val now = SystemClock.elapsedRealtime()
         if (cache.isNotEmpty() && now - loaded < 60_000) return cache
@@ -38,6 +39,6 @@ internal class HamSpots {
         }.getOrDefault(emptyList())
         loaded = now
         cache = fresh
-        return fresh.ifEmpty { PRESET_SPOTS }
+        return fresh
     }
 }

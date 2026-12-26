@@ -65,6 +65,7 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (
     Text(ham.status, color = GLOW, fontSize = 13.sp, textAlign = TextAlign.Center)
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(null, "lsb", "usb", "am").forEach { m -> RelaxChip(m?.uppercase() ?: "Авто", ham.forced == m, accent) { ham.force(m) } }
+        if (ham.canLike) RelaxChip(if (ham.liked) "♥" else "♡", ham.liked, accent) { ham.like() }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PianoKey("SCAN", ham.scanning, Modifier.weight(1f)) { ham.scan(vm.allReceivers) }
@@ -107,9 +108,16 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (
             onDismissRequest = { keypad = null },
             title = { Text("Частота, кГц") },
             text = {
-                OutlinedTextField(text, { keypad = it; bad = false }, singleLine = true, isError = bad,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    placeholder = { Text("7080.5") }, supportingText = { if (bad) Text("От 10 до 30000 кГц") })
+                Column {
+                    OutlinedTextField(text, { keypad = it; bad = false }, singleLine = true, isError = bad,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        placeholder = { Text("7080.5") }, supportingText = { if (bad) Text("От 10 до 30000 кГц") })
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ham.saved.sortedBy { it.toDoubleOrNull() }.forEach { f ->
+                            TextButton({ ham.enter(f); keypad = null }) { Text("♥ $f") }
+                        }
+                    }
+                }
             },
             confirmButton = { TextButton({ if (ham.enter(text)) keypad = null else bad = true }) { Text("Настроить") } }
         )

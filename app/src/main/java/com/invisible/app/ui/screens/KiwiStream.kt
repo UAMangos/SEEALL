@@ -65,6 +65,9 @@ internal class KiwiStream(
     @Volatile private var closed = false
     @Volatile var lastAudio = 0L; private set
     val opened = SystemClock.elapsedRealtime()
+    /** Отвод звука для SCAN: PCM, число отсчётов, S-метр. Вызывается из потока OkHttp. */
+    @Volatile var tap: ((ShortArray, Int, Int) -> Unit)? = null
+    @Volatile var rate = 12000; private set
     private val socket: WebSocket
 
     init {
@@ -122,6 +125,7 @@ internal class KiwiStream(
     }
 
     private fun open(rate: Int) = synchronized(lock) {
+        this.rate = rate
         if (closed || track != null) return@synchronized
         track = runCatching {
             AudioTrack.Builder()
@@ -150,6 +154,8 @@ internal class KiwiStream(
         }
         synchronized(lock) { if (!closed) track?.write(pcm, 0, count, AudioTrack.WRITE_NON_BLOCKING) }
         spectrum.push(pcm, count) { waterfall.push(spectrum.levels) }
+        val meter = (((frame[8].toInt() and 0xFF) shl 8) or (frame[9].toInt() and 0xFF)) / 10 - 127
+        tap?.invoke(pcm, count, meter)
         val now = SystemClock.elapsedRealtime()
         lastAudio = now
         if (now - lastKeepalive > 1000) {
@@ -158,8 +164,7 @@ internal class KiwiStream(
         }
         if (now - lastReport > 500) {
             lastReport = now
-            val meter = ((frame[8].toInt() and 0xFF) shl 8) or (frame[9].toInt() and 0xFF)
-            onAudio(this, meter / 10 - 127)
+            onAudio(this, meter)
         }
     }
 
