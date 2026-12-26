@@ -59,14 +59,21 @@ internal fun DrawScope.cat(at: Offset, time: Float, asleep: Boolean, gaze: Offse
     withTransform({ translate(at.x, at.y) }) {
         drawOval(Color(0x55000000), Offset(-9f, 4f), Size(19f, 3.5f))
         val wag = if (asleep) 0f else sin(time * 5f) * 2f
-        val tailEnd = if (asleep) Offset(4f, 5f) else Offset(-12f + wag, -8f)
+        val tailEnd = if (asleep) Offset(4f + sin(time * 1.5f) * 2.5f, 5f) else Offset(-12f + wag, -8f)
         drawLine(fur, Offset(-7f, 0f), tailEnd, 2.4f, StrokeCap.Round)
         if (!asleep) for (i in 0..3) {
             val step = sin(time * 9f + i * 1.6f) * 1.6f
             val x = -5f + i * 3.2f
             drawLine(dark, Offset(x, 2f), Offset(x + step, 6f), 1.8f, StrokeCap.Round)
         }
-        drawOval(fur, Offset(-8f, -4f), Size(14f, if (asleep) 9f else 8f))
+        val breath = if (asleep) sin(time * 2.2f) * 0.6f else 0f
+        drawOval(fur, Offset(-8f, -4f - breath), Size(14f, if (asleep) 9f + breath else 8f))
+        // спящий кот выдыхает пузырьки сна
+        if (asleep) for (i in 0..2) {
+            val k = (time * 0.4f + i / 3f) % 1f
+            drawCircle(Color.White.copy(alpha = 0.8f * (1f - k)), 0.6f + k * 1.4f,
+                Offset(8f + k * 6f, -5f - k * 12f), style = androidx.compose.ui.graphics.drawscope.Stroke(0.4f))
+        }
         for (i in 0..2) drawLine(dark, Offset(-4f + i * 3f, -3.6f), Offset(-3f + i * 3f, -0.5f), 1f, StrokeCap.Round)
         val head = if (asleep) Offset(5f, 1f) else Offset(7f, -4f)
         for (side in intArrayOf(-1, 1)) {

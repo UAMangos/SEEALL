@@ -133,6 +133,7 @@ fun GamesScreen(onBack: () -> Unit) {
     val shake = remember { Animatable(0f) }
     var trophy by remember { mutableStateOf<Lost?>(null) }   // только что найденная вещь
     PuzzleFullScreen()
+    val doorAge = remember { mutableStateMapOf<Door, Float>() }   // секунды после открытия
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -329,6 +330,7 @@ fun GamesScreen(onBack: () -> Unit) {
             last = now
             left -= dt
             idle += dt
+            openDoors.forEach { val age = doorAge[it] ?: 0f; if (age < 1f) doorAge[it] = age + dt }
             event -= dt
             moveCat(dt)
             if (hintTime > 0f) hintTime -= dt
@@ -484,6 +486,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                             held = null
                                         }
                                         openDoors.add(door)
+                                        doorAge[door] = 0f
                                         say = door.action
                                         sounds.miss()
                                     } else if (!door.once) {
@@ -551,11 +554,18 @@ fun GamesScreen(onBack: () -> Unit) {
                                 drawImage(front)
                                 inScene {
                                     if (shownRoom == Room.KITCHEN) kitchenAlive(GAME_SECONDS - left)
-                                    openDoors.forEach { if (it.room == shownRoom) opened(it) }
+                                    openDoors.forEach {
+                                        if (it.room == shownRoom) {
+                                            // пружинка: выскакивает, чуть проскакивает и успокаивается
+                                            val t = doorAge[it] ?: 1f
+                                            val k = if (t >= 1f) 1f else 1f - kotlin.math.exp(-7f * t) * kotlin.math.cos(16f * t)
+                                            withTransform({ scale(k, 0.85f + 0.15f * k, Offset(it.x + it.w / 2f, it.y + it.h / 2f)) }) { opened(it) }
+                                        }
+                                    }
                                     things(true)
                                     tools(true)
                                     if (catFed && shownRoom == Room.KITCHEN) {
-                                        cat(Offset(82f, 112f), 0f, true, gaze)
+                                        cat(Offset(82f, 112f), GAME_SECONDS - left, true, gaze)
                                         withTransform({ translate(92f, 116f) }) { toolThing(Tool.SAUSAGE, Color(0xFFB4503F)) }
                                     }
                                     if (act == 2) NOTES.forEachIndexed { i, (place, at) ->
