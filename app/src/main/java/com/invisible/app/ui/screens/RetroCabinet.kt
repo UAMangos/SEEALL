@@ -41,16 +41,18 @@ import kotlin.math.*
 private val CHROME = listOf(Color(0xFFF5F5F5), Color(0xFF8A8A8A), Color(0xFFE0E0E0), Color(0xFF4A4A4A))
 
 /** Корпус из тёмного шлифованного металла с объёмной кромкой. */
-internal fun Modifier.woodCabinet(): Modifier = drawWithCache {
+internal fun Modifier.woodCabinet(shown: () -> Float = { 1f }): Modifier = drawWithCache {
     val metal = Brush.linearGradient(listOf(Color(0xFF39414D), Color(0xFF12161D), Color(0xFF2A313C), Color(0xFF07090D)))
     val edge = Brush.verticalGradient(listOf(Color(0xFFDDE8F5), Color(0xFF39414D), Color(0xFFB87333)))
     val corner = CornerRadius(34.dp.toPx())
     val bevel = Stroke(4.dp.toPx())
     onDrawBehind {
-        drawRoundRect(metal, cornerRadius = corner)
+        val a = shown()
+        if (a <= 0f) return@onDrawBehind
+        drawRoundRect(metal, cornerRadius = corner, alpha = a)
         var y = 8f
-        while (y < size.height) { drawLine(Color(0x0DFFFFFF), Offset(14f, y), Offset(size.width - 14f, y), 1f); y += 5f }
-        drawRoundRect(edge, cornerRadius = corner, style = bevel)
+        while (y < size.height) { drawLine(Color(0x0DFFFFFF), Offset(14f, y), Offset(size.width - 14f, y), 1f, alpha = a); y += 5f }
+        drawRoundRect(edge, cornerRadius = corner, style = bevel, alpha = a)
     }
 }
 
@@ -142,6 +144,35 @@ internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modi
     }
 }
 
+/** Небольшая круглая объёмная кнопка-сердечко. */
+@Composable
+internal fun HeartKey(liked: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    Box(
+        modifier.size(40.dp).clickable(source, null, onClick = onClick).drawWithCache {
+            val depth = 4.dp.toPx()
+            val r = (size.minDimension - depth) / 2
+            val top = if (pressed) depth * 0.8f else 0f
+            val center = Offset(size.width / 2, r + top)
+            val face = Brush.verticalGradient(
+                if (liked) listOf(Color(0xFFFFF0C2), Color(0xFFFFB637), Color(0xFFE07B12))
+                else listOf(Color(0xFFFFFFFF), Color(0xFFF0DFB8), Color(0xFFC39F66)),
+                top, top + r * 2
+            )
+            val rim = Stroke(1.5.dp.toPx())
+            onDrawBehind {
+                drawCircle(Color(0xFF7A3C10), r, Offset(size.width / 2, r + depth))
+                drawCircle(face, r, center)
+                drawCircle(Color(0xFFFFF6DC), r - 1f, center, style = rim)
+            }
+        }.padding(bottom = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(if (liked) "♥" else "♡", color = Color(0xFF2A1408), fontSize = 18.sp)
+    }
+}
+
 /** Радиоволны по бокам надписи, пока идёт поиск. */
 @Composable
 private fun KeyWaves(modifier: Modifier) {
@@ -177,11 +208,11 @@ private val MARQUEE = listOf(Color(0xFFFFD36B), Color(0xFFFF6FA8), Color(0xFF9D8
 
 /** Табло: светящиеся сегментные цифры и разноцветная бегущая строка. */
 @Composable
-internal fun DigitalDial(freq: Float?, label: String, onClick: () -> Unit) {
+internal fun DigitalDial(freq: Float?, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val text = freq?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "---.-"
     val size = with(LocalDensity.current) { 16.dp.toSp() }
     Row(
-        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp))
+        modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp))
             .background(Brush.verticalGradient(listOf(Color(0xFF02080D), Color(0xFF0B2030))))
             .border(2.dp, Brush.horizontalGradient(MARQUEE), RoundedCornerShape(14.dp))
             .clickable(onClick = onClick).padding(horizontal = 12.dp),

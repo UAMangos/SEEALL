@@ -69,7 +69,10 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     // пока станция звучит, через 10 секунд покоя кнопки плавно гаснут; касание возвращает их
     var touches by remember { mutableIntStateOf(0) }
     var hidden by remember { mutableStateOf(false) }
-    val listening = if (vm.band == 0) vm.playing && vm.linked && !vm.scanning else vm.ham.live && !vm.ham.scanning
+    val listening = if (vm.band == 0) vm.playing && vm.linked && !vm.scanning else vm.ham.live
+    // пока приёмник включён, вверху и в списке — страна, которая в эфире сейчас
+    val airCountry = vm.ham.server?.country?.takeIf { vm.ham.on } ?: vm.country
+    val airFlag = vm.ham.dx?.flag?.takeIf { vm.ham.on } ?: COUNTRY_FLAGS[airCountry].orEmpty()
     val dialog = lands || hamLands || menu || favMenu || input != null || receiver != null
     LaunchedEffect(listening, touches, dialog) {
         hidden = false
@@ -80,6 +83,9 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     }
     val keys = animateFloatAsState(if (hidden) 0f else 1f, tween(700), label = "keys")
     val fade = Modifier.graphicsLayer { alpha = keys.value }
+    // табло съезжает вниз на место погасших кнопок: у радио один ряд, у радиолюбителей два
+    val drop = if (vm.band == 0) 68.dp else 120.dp
+    val slide = Modifier.graphicsLayer { translationY = (1f - keys.value) * drop.toPx() }
 
     RelaxFrame(title = "", onBack = onBackPress, accent = AMBER, background = Color(0xFF120A06)) {
         Column(
@@ -102,7 +108,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                 }
                 .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout))
                 .padding(top = 76.dp)
-                .padding(4.dp).woodCabinet().padding(12.dp),
+                .padding(4.dp).woodCabinet { keys.value }.padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -110,7 +116,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                 PianoKey("${vm.land.flag} ${vm.land.title} ▾", vm.band == 0, Modifier.weight(1f)) {
                     if (vm.band == 0) lands = true else vm.switchBand(0)
                 }
-                PianoKey("${COUNTRY_FLAGS[vm.country].orEmpty()} Радиолюбители ▾", vm.band == 1, Modifier.weight(1f)) {
+                PianoKey("$airFlag Радиолюбители ▾", vm.band == 1, Modifier.weight(1f)) {
                     if (vm.band != 1) vm.switchBand(1)
                     hamLands = true
                 }
@@ -144,12 +150,10 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                         }
                     }
                     val liked = station != null && station.url in vm.favorites
-                    if (station != null) PianoKey(
-                        if (liked) "♥" else "♡", liked, Modifier.align(Alignment.BottomEnd).then(fade).width(52.dp).height(44.dp)
-                    ) { vm.favorite(station) }
+                    if (station != null) HeartKey(liked, Modifier.align(Alignment.BottomEnd).then(fade)) { vm.favorite(station) }
                 }
                 val title = if (vm.playing && vm.song.isNotEmpty()) "♪ ${vm.song} · ${station?.name}" else station?.name
-                DigitalDial(station?.freq, vm.message.ifEmpty { title ?: "${vm.land.title}: нажмите ▶" }) { input = "" }
+                DigitalDial(station?.freq, vm.message.ifEmpty { title ?: "${vm.land.title}: нажмите ▶" }, slide) { input = "" }
                 Row(Modifier.fillMaxWidth().then(fade), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PianoKey("SCAN", vm.scanning, Modifier.weight(1f), waves = vm.scanning, onClick = vm::scan)
                     Box(Modifier.weight(1.3f)) {
@@ -168,7 +172,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     PianoKey(if (vm.playing && !vm.scanning) "■ СТОП" else "▶ ПУСК", vm.playing && !vm.scanning, Modifier.weight(1f), onClick = vm::toggle)
                 }
             } else {
-                HamBand(vm, ::open, fade) { receiver = ""; badUrl = false }
+                HamBand(vm, ::open, fade, slide) { receiver = ""; badUrl = false }
             }
         }
     }
@@ -197,7 +201,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 items(COUNTRIES) { c ->
                     Text(
-                        "${COUNTRY_FLAGS[c].orEmpty()}  $c" + if (c == vm.country) "  ✓" else "",
+                        "${COUNTRY_FLAGS[c].orEmpty()}  $c" + if (c == airCountry) "  ✓" else "",
                         Modifier.fillMaxWidth().clickable { vm.chooseCountry(c); hamLands = false }.padding(vertical = 12.dp),
                         fontSize = 18.sp
                     )

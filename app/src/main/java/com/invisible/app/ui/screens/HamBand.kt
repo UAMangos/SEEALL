@@ -26,7 +26,7 @@ import java.util.Locale
 private val GLOW = Color(0xFFFFC46B)
 
 @Composable
-internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit, fade: Modifier, onAdd: () -> Unit) {
+internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit, fade: Modifier, slide: Modifier, onAdd: () -> Unit) {
     val ham = vm.ham
     var keypad by remember { mutableStateOf<String?>(null) }
     var bad by remember { mutableStateOf(false) }
@@ -49,7 +49,7 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
     val digits = with(density) { 27.dp.toSp() }
     val small = with(density) { 11.dp.toSp() }
     Column(
-        Modifier.height(92.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF07131A))
+        slide.height(92.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF07131A))
             .clickable { keypad = ""; bad = false }.padding(horizontal = 10.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
