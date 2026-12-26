@@ -179,41 +179,41 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
                         NeonTile("Мой телефон", "память · батарея", 0, phaseState, 0.00f, side, { drumAmount(0, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("device") }
-                        NeonTile("Wi-Fi", "сети · радар", 1, phaseState, 0.20f, side, { drumAmount(0, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("wifi") }
+                        NeonTile("Погода", "небо · что надеть", 5, phaseState, 0.90f, side, { drumAmount(0, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("weather") }
                     }
                     Row(
                         modifier = Modifier.drumBend(1, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
+                        NeonTile("Wi-Fi", "сети · радар", 1, phaseState, 0.20f, side, { drumAmount(1, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("wifi") }
                         NeonTile("Bluetooth", "устройства рядом", 2, phaseState, 0.40f, side, { drumAmount(1, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("bluetooth") }
-                        NeonTile("GPS", "координаты · сонар", 3, phaseState, 0.60f, side, { drumAmount(1, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("gps") }
                     }
                     Row(
                         modifier = Modifier.drumBend(2, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
                         NeonTile("SOTA", "сигнал · дистанция", 4, phaseState, 0.80f, side, { drumAmount(2, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("cellular") }
-                        NeonTile("Погода", "небо · что надеть", 5, phaseState, 0.90f, side, { drumAmount(2, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("weather") }
+                        NeonTile("GPS", "координаты · сонар", 3, phaseState, 0.60f, side, { drumAmount(2, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("gps") }
                     }
                     Row(
                         modifier = Modifier.drumBend(3, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
                         NeonTile("Compass", "азимут · север", COMPASS_KIND, phaseState, 0.30f, side, { drumAmount(3, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("compass") }
-                        NeonTile("IRadio", "эфир · станции", IRADIO_KIND, phaseState, 0.70f, side, { drumAmount(3, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("iradio") }
+                        NeonTile("Планета", "атлас · города мира", ATLAS_KIND, phaseState, 0.50f, side, { drumAmount(3, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("atlas") }
                     }
                     Row(
                         modifier = Modifier.drumBend(4, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
-                        NeonTile("Планета", "атлас · города мира", ATLAS_KIND, phaseState, 0.50f, side, { drumAmount(4, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("atlas") }
+                        NeonTile("IRadio", "эфир · станции", IRADIO_KIND, phaseState, 0.70f, side, { drumAmount(4, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("iradio") }
                         NeonTile("Relax", "отдых · факты · загадки", RELAX_KIND, phaseState, 0.10f, side, { drumAmount(4, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("relax") }
                     }
                     Row(
                         modifier = Modifier.drumBend(5, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
-                        NeonTile("Игры", "найди вещи на время", GAMES_KIND, phaseState, 0.60f, side, { drumAmount(5, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("games") }
+                        NeonTile("TV", "скоро в эфире", TV_KIND, phaseState, 0.60f, side, { drumAmount(5, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("tv") }
                     }
                 }
             }
@@ -435,8 +435,8 @@ private const val ATLAS_KIND = 8
 /** Индекс значка плитки Relax (лотос) в drawTileIcon. */
 private const val RELAX_KIND = 9
 
-/** Индекс значка плитки «Игры» (джойстик) в drawTileIcon. */
-private const val GAMES_KIND = 10
+/** Индекс значка плитки TV (телевизор) в drawTileIcon. */
+private const val TV_KIND = 10
 
 /** Время последнего принятого нажатия на любую плитку. */
 private var lastTileTap = 0L
@@ -518,7 +518,7 @@ private fun NeonTile(
                             IRADIO_KIND -> 5
                             ATLAS_KIND -> 2
                             RELAX_KIND -> 5
-                            GAMES_KIND -> 1
+                            TV_KIND -> 1
                             else -> kind
                         }
                     )
@@ -1015,10 +1015,16 @@ private fun DrawScope.drawTileIcon(kind: Int, color: Color, c: Offset, s: Float,
                 cap = cap
             )
         }
-        GAMES_KIND -> { // Игры: джойстик
-            drawCircle(color, s * 0.2f, Offset(c.x, c.y - s * 0.4f), style = Stroke(sw))
-            drawLine(color, Offset(c.x, c.y - s * 0.2f), Offset(c.x, c.y + s * 0.3f), sw, cap = cap)
-            drawLine(color, Offset(c.x - s * 0.6f, c.y + s * 0.45f), Offset(c.x + s * 0.6f, c.y + s * 0.45f), sw * 1.6f, cap = cap)
+        TV_KIND -> { // TV: телевизор с антеннами
+            val top = c.y - s * 0.28f
+            drawLine(color, Offset(c.x, top), Offset(c.x - s * 0.4f, c.y - s * 0.7f), sw, cap = cap)
+            drawLine(color, Offset(c.x, top), Offset(c.x + s * 0.4f, c.y - s * 0.7f), sw, cap = cap)
+            drawRoundRect(color, Offset(c.x - s * 0.75f, top), Size(s * 1.5f, s * 0.95f), CornerRadius(s * 0.18f), style = Stroke(sw))
+            drawRoundRect(color, Offset(c.x - s * 0.58f, top + s * 0.16f), Size(s * 0.88f, s * 0.63f), CornerRadius(s * 0.1f), style = Stroke(sw * 0.6f))
+            drawCircle(color, sw * 0.9f, Offset(c.x + s * 0.53f, c.y))
+            drawCircle(color, sw * 0.9f, Offset(c.x + s * 0.53f, c.y + s * 0.28f))
+            drawLine(color, Offset(c.x - s * 0.4f, top + s * 0.95f), Offset(c.x - s * 0.52f, top + s * 1.14f), sw, cap = cap)
+            drawLine(color, Offset(c.x + s * 0.4f, top + s * 0.95f), Offset(c.x + s * 0.52f, top + s * 1.14f), sw, cap = cap)
         }
         else -> { // вышка
             val top = Offset(c.x, c.y - s * 0.55f)

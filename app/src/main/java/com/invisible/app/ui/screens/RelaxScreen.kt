@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,6 +21,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -40,12 +42,14 @@ private val RELAX_SECTIONS = listOf(
     RelaxSection("Мудрость", "цитаты · факты · загадки · смешное", "relax_wisdom", NeonAmber),
     RelaxSection("Рисуем", "ведите пальцем — линии оживают", "relax_mandala", neonColor(0.83f)),
     RelaxSection("Морзянка", "текст в точки и тире · фонарик", "relax_morse", Color(0xFF7CFF6B)),
-    RelaxSection("Вокал", "проверка голоса · ваша песня", "relax_vocal", Color(0xFFB66CFF))
+    RelaxSection("Вокал", "проверка голоса · ваша песня", "relax_vocal", Color(0xFFB66CFF)),
+    RelaxSection("15шки", "соберите числа по порядку", "games_puzzles", Color(0xFFFFD54A))
 )
 
 @Composable
 fun RelaxScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
     val time = rememberRelaxTime()
+    val path = remember { Path() }
     Box(Modifier.fillMaxSize()) {
         NeonBackground()
         Column(
@@ -55,7 +59,7 @@ fun RelaxScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
             Back3DButton(onClick = onBack, color = NeonCyan)
             // все разделы помещаются на одном экране: на низких экранах карточки сжимаются
             RELAX_SECTIONS.forEach { s ->
-                RelaxCard(s, Modifier.weight(1f, fill = false), time = { time.value }) { onOpen(s.route) }
+                RelaxCard(s, Modifier.weight(1f, fill = false), path, time = { time.value }) { onOpen(s.route) }
             }
         }
     }
@@ -63,7 +67,7 @@ fun RelaxScreen(onBack: () -> Unit, onOpen: (String) -> Unit = {}) {
 
 /** Компактная карточка раздела со своим живым значком. Время читается только в draw-фазе. */
 @Composable
-private fun RelaxCard(section: RelaxSection, modifier: Modifier, time: () -> Float, onClick: () -> Unit) {
+private fun RelaxCard(section: RelaxSection, modifier: Modifier, path: Path, time: () -> Float, onClick: () -> Unit) {
     val shape = RoundedCornerShape(20.dp)
     val accent = section.accent
     Box(
@@ -82,6 +86,9 @@ private fun RelaxCard(section: RelaxSection, modifier: Modifier, time: () -> Flo
                 "relax_wisdom" -> bookIcon(c, r, accent, time())
                 "relax_mandala" -> paletteIcon(c, r, accent, time())
                 "relax_morse" -> telegraphIcon(c, r, accent, time())
+                "games_puzzles" -> inset(size.width * 0.85f - size.height / 2, 0f, size.width * 0.15f - size.height / 2, 0f) {
+                    fifteenIcon(time(), path)
+                }
                 else -> {
                     val t = time()
                     for (i in 0..28) {
