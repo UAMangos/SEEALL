@@ -56,6 +56,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     var lands by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var favMenu by remember { mutableStateOf(false) }
+    var hamLands by remember { mutableStateOf(false) }
     var receiver by remember { mutableStateOf<String?>(null) }
     var badUrl by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner) {
@@ -105,7 +106,9 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                 PianoKey("${vm.land.flag} ${vm.land.title} ▾", vm.band == 0, Modifier.weight(1f)) {
                     if (vm.band == 0) lands = true else vm.switchBand(0)
                 }
-                PianoKey("Радиолюбители", vm.band == 1, Modifier.weight(1f)) { vm.switchBand(1) }
+                PianoKey("${COUNTRY_FLAGS[vm.country].orEmpty()} Радиолюбители ▾", vm.band == 1, Modifier.weight(1f)) {
+                    if (vm.band == 1) hamLands = true else vm.switchBand(1)
+                }
             }
             if (vm.band == 0) {
                 val station = vm.current
@@ -180,6 +183,22 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
             }
         },
         confirmButton = { PianoKey("Закрыть", false, Modifier.widthIn(min = 120.dp)) { lands = false } }
+    )
+    if (hamLands) AlertDialog(
+        onDismissRequest = { hamLands = false },
+        title = { Text("Страна приёмника") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                items(COUNTRIES) { c ->
+                    Text(
+                        "${COUNTRY_FLAGS[c].orEmpty()}  $c" + if (c == vm.country) "  ✓" else "",
+                        Modifier.fillMaxWidth().clickable { vm.chooseCountry(c); hamLands = false }.padding(vertical = 12.dp),
+                        fontSize = 18.sp
+                    )
+                }
+            }
+        },
+        confirmButton = { PianoKey("Закрыть", false, Modifier.widthIn(min = 120.dp)) { hamLands = false } }
     )
     input?.let { text ->
         AlertDialog(

@@ -240,7 +240,7 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     private fun probe() {
         probeJob?.cancel()
         probeJob = viewModelScope.launch {
-            for (k in allReceivers) {
+            for (k in preferred) {
                 if (ham.on) break
                 val s = withContext(Dispatchers.IO) { store.status(k) }
                 kiwi = kiwi + (k to s)
@@ -272,7 +272,13 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     fun chooseCountry(value: String) {
         country = value
         refreshKiwi()
+        val first = receivers.firstOrNull() ?: return
+        // играющее радио сразу переходит на приёмник этой страны, выключенное запоминает его
+        if (ham.on) ham.connect(first, preferred) else { ham.prefer(first); probe() }
     }
+
+    /** Все приёмники, выбранная страна первой: с неё начинают ▶ и SCAN. */
+    val preferred get() = allReceivers.sortedByDescending { it.country == country }
 
     fun refreshKiwi() {
         receivers.forEach { k ->
