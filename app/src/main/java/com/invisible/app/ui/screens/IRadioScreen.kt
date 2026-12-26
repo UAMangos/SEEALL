@@ -33,6 +33,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.invisible.app.audio.MusicPulse
 import com.invisible.app.ui.theme.BodyStyle
 import kotlin.math.sin
 
@@ -70,7 +71,15 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
             }
             if (vm.band == 0) {
                 val station = vm.current
-                RadioTop(vm.playing, vm.scanning, Modifier.weight(1f))
+                val linked = vm.linked && !vm.scanning
+                RadioPulse(linked, vm.audioSession)
+                EtherSphere(
+                    linked = linked,
+                    busy = vm.scanning || (vm.playing && !vm.linked),
+                    station = station?.name,
+                    level = { MusicPulse.bands[(it * (MusicPulse.BAND_COUNT - 1)).toInt()] },
+                    modifier = Modifier.weight(1f)
+                )
                 GlassDial(station?.freq, vm.message.ifEmpty { station?.let { "%.1f · %s".format(it.freq, it.name) } ?: "Нажмите SCAN" }) { input = "" }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PianoKey("SCAN", vm.scanning, Modifier.weight(1f), vm::scan)

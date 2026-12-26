@@ -30,6 +30,8 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     var favorites by mutableStateOf(store.favorites); private set
     var playing by mutableStateOf(false); private set
     var scanning by mutableStateOf(false); private set
+    var linked by mutableStateOf(false); private set
+    val audioSession get() = player.audioSessionId
     var message by mutableStateOf(""); private set
     var kiwi by mutableStateOf(mapOf<Kiwi, String>()); private set
 
@@ -39,6 +41,7 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
                 playing = p.playWhenReady && (p.playbackState == Player.STATE_BUFFERING || p.playbackState == Player.STATE_READY)
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                linked = isPlaying
                 if (isPlaying) message = ""
             }
             override fun onPlayerError(error: PlaybackException) {

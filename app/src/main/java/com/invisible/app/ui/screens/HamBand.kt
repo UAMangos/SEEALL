@@ -31,6 +31,13 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (
     var bad by remember { mutableStateOf(false) }
     var list by remember { mutableStateOf(false) }
 
+    EtherSphere(
+        linked = ham.live,
+        busy = ham.scanning || (ham.on && !ham.live),
+        station = ham.server?.name,
+        level = { ham.waterfall.levels.let { l -> l[(it * (l.size - 1)).toInt()] } },
+        modifier = Modifier.weight(1.6f)
+    )
     Column(
         Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF07131A))
             .clickable { keypad = ""; bad = false }.padding(10.dp),
