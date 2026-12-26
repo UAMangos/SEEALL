@@ -133,6 +133,8 @@ fun GamesScreen(onBack: () -> Unit) {
     val shake = remember { Animatable(0f) }
     var trophy by remember { mutableStateOf<Lost?>(null) }   // только что найденная вещь
     PuzzleFullScreen()
+    var tapAt by remember { mutableStateOf(Offset.Zero) }
+    val ripple = remember { Animatable(1f) }   // круги от касания
     val doorAge = remember { mutableStateMapOf<Door, Float>() }   // секунды после открытия
     val scope = rememberCoroutineScope()
 
@@ -414,6 +416,11 @@ fun GamesScreen(onBack: () -> Unit) {
                                 val (scale, origin) = fit(Size(size.width.toFloat(), size.height.toFloat()))
                                 val p = (tap - origin) / scale
                                 gaze = p
+                                tapAt = p
+                                scope.launch {
+                                    ripple.snapTo(0f)
+                                    ripple.animateTo(1f, androidx.compose.animation.core.tween(450))
+                                }
                                 // область касания не меньше 22 dp, даже если вещь мелкая
                                 val grab = maxOf(5.5f, 22.dp.toPx() / scale)
                                 fun distance(x: Float, y: Float) = hypot(p.x - x, p.y - y)
@@ -592,6 +599,10 @@ fun GamesScreen(onBack: () -> Unit) {
                                             drawCircle(Color.White.copy(alpha = 0.3f * glow), 3f + 2f * glow, Offset(it.x, it.y))
                                         }
                                     }
+                                    val r = ripple.value
+                                    if (r < 1f) for (i in 0..1) drawCircle(
+                                        Color.White.copy(alpha = 0.6f * (1f - r)), 1f + r * (5f + i * 3f), tapAt, style = Stroke(0.5f)
+                                    )
                                     if (flashLife > 0f) {
                                         val t = (1f - flashLife).coerceIn(0f, 1f)
                                         val a = flashLife.coerceIn(0f, 1f)

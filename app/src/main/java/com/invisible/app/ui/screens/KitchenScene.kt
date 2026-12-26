@@ -396,6 +396,18 @@ internal fun DrawScope.kitchenBehind(time: Float, left: Float) {
 
 /** Живые детали поверх мебели: рыбка, пар и пылинки. */
 internal fun DrawScope.kitchenAlive(time: Float) {
+    // тёплое солнце медленно «дышит», по столу и полу ходят блики
+    val warm = 0.5f + 0.5f * sin(time * 0.6f)
+    glow(Color(0xFFFFC46B).copy(alpha = 0.10f + 0.10f * warm), 50f, 22f, 34f)
+    glow(Color(0xFFFFE2A8).copy(alpha = 0.12f + 0.08f * warm), 52f + sin(time * 0.25f) * 4f, 84f, 20f, 4f)
+    glow(Color(0xFFFFD48A).copy(alpha = 0.10f + 0.08f * warm), 58f + sin(time * 0.25f) * 6f, 115f, 24f, 8f)
+    // блики на стекле и холодильнике пробегают раз в несколько секунд
+    val sweep = (time % 6f) / 1.2f
+    if (sweep < 1f) {
+        val a = sin(sweep * PI.toFloat()) * 0.7f
+        line(Color.White.copy(alpha = a), 40f + sweep * 18f, 30f, 45f + sweep * 18f, 11f, 1.2f)
+        line(Color.White.copy(alpha = a * 0.6f), 6f + sweep * 18f, 44f, 10f + sweep * 18f, 26f, 1f)
+    }
     // рыбка плавает туда и обратно
     val fx = 88.5f + sin(time * 0.7f) * 5f
     val fy = 47f + sin(time * 1.9f) * 0.8f
