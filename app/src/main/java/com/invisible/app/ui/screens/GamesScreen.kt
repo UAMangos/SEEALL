@@ -131,6 +131,8 @@ fun GamesScreen(onBack: () -> Unit) {
     var found by remember { mutableIntStateOf(0) }   // биты найденных записок
     var hintTime by remember { mutableFloatStateOf(0f) }
     val shake = remember { Animatable(0f) }
+    var trophy by remember { mutableStateOf<Lost?>(null) }   // только что найденная вещь
+    PuzzleFullScreen()
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -201,6 +203,7 @@ fun GamesScreen(onBack: () -> Unit) {
         idle = 0f
         misses = 0
         flashLife = 0f
+        trophy = null
         played = true
         running = true
         speak("Жена: $STORY Вставай, человек!", 1.3f)
@@ -329,7 +332,7 @@ fun GamesScreen(onBack: () -> Unit) {
             event -= dt
             moveCat(dt)
             if (hintTime > 0f) hintTime -= dt
-            if (flashLife > 0f) flashLife -= dt * 1.6f
+            if (flashLife > 0f) flashLife -= dt * 1.1f
             val pause = (idle / 15f).toInt()       // каждые 15 секунд без успехов
             if (pause < joked) joked = pause
             if (left <= 30f) {
@@ -368,24 +371,16 @@ fun GamesScreen(onBack: () -> Unit) {
     val seconds by remember { derivedStateOf { left.toInt() } }
 
     RelaxFrame(title = "Утро понедельника", onBack = onBack, accent = Color(0xFFFFD54A)) {
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 72.dp)) {
-            Lost.entries.chunked(3).forEach { row ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    row.forEach { thing ->
-                        val done = played && thing !in hidden
-                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Canvas(Modifier.size(22.dp)) {
-                                withTransform({
-                                    translate(size.width / 2f, size.height / 2f)
-                                    scale(size.width / 12f, size.width / 12f, Offset.Zero)
-                                }) { lostThing(thing, if (done) Color(0xFF5CE08A) else Color.White) }
-                            }
-                            Text(
-                                thing.title,
-                                style = BodyStyle.copy(color = if (done) Color(0xFF5CE08A) else Color.White, fontSize = 11.sp),
-                                modifier = Modifier.padding(start = 4.dp)
-                            )
-                        }
+        Column(Modifier.fillMaxSize().displayCutoutPadding().padding(top = 80.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                Lost.entries.forEach { thing ->
+                    val done = played && thing !in hidden
+                    Canvas(Modifier.size(38.dp)) {
+                        drawCircle(if (done) Color(0xFF2E9E5B) else Color(0x33FFFFFF))
+                        withTransform({
+                            translate(size.width / 2f, size.height / 2f)
+                            scale(size.width / 15f, size.width / 15f, Offset.Zero)
+                        }) { lostThing(thing, Color.White) }
                     }
                 }
             }
@@ -406,8 +401,8 @@ fun GamesScreen(onBack: () -> Unit) {
             Text(ACT_GOALS[act - 1], style = BodyStyle.copy(color = Color(0xFF00F3FF), fontSize = 13.sp),
                 modifier = Modifier.padding(horizontal = 16.dp))
             Text(say, style = BodyStyle.copy(color = Color(0xFFFFD54A), fontSize = 14.sp),
-                modifier = Modifier.padding(horizontal = 16.dp).height(72.dp).verticalScroll(rememberScrollState()))
-            Box(Modifier.weight(1f).fillMaxWidth().padding(8.dp).graphicsLayer { translationX = shake.value }, contentAlignment = Alignment.Center) {
+                modifier = Modifier.padding(horizontal = 16.dp).height(44.dp).verticalScroll(rememberScrollState()))
+            Box(Modifier.weight(1f).fillMaxWidth().graphicsLayer { translationX = shake.value }, contentAlignment = Alignment.Center) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -466,6 +461,7 @@ fun GamesScreen(onBack: () -> Unit) {
                                 if (hit != null) {
                                     val spot = hit.value.second
                                     flash = Offset(spot.x, spot.y)
+                                    trophy = hit.key
                                     flashLife = 1f
                                     idle = 0f
                                     misses = 0
@@ -510,7 +506,17 @@ fun GamesScreen(onBack: () -> Unit) {
                                 }
                                 return image
                             }
-                            val back = layer { roomBack(shownRoom) }
+                            val back = layer {
+                                // стена и пол до краёв экрана, координаты тайников не меняются
+                                val (wall, ground) = when (shownRoom) {
+                                    Room.KITCHEN -> Color(0xFFE6D5AF) to Color(0xFFB07C4E)
+                                    Room.HALL -> Color(0xFFBFAE93) to Color(0xFF7D5538)
+                                    Room.BEDROOM -> Color(0xFF8EA6C4) to Color(0xFF8F6A4A)
+                                }
+                                drawRect(wall, Offset(-200f, -200f), Size(500f, 282f))
+                                drawRect(ground, Offset(-200f, 82f), Size(500f, 300f))
+                                roomBack(shownRoom)
+                            }
                             val front = layer { roomFront(shownRoom) }
                             onDrawBehind {
                                 drawImage(back)
@@ -577,8 +583,23 @@ fun GamesScreen(onBack: () -> Unit) {
                                         }
                                     }
                                     if (flashLife > 0f) {
-                                        drawCircle(Color(0xFFFFD54A).copy(alpha = flashLife.coerceIn(0f, 1f)),
-                                            3f + (1f - flashLife) * 12f, flash, style = Stroke(1.2f))
+                                        val t = (1f - flashLife).coerceIn(0f, 1f)
+                                        val a = flashLife.coerceIn(0f, 1f)
+                                        val at = Offset(flash.x, flash.y - 22f * t * (2f - t))
+                                        drawCircle(Color(0xFFFFD54A).copy(alpha = a), 3f + t * 14f, flash, style = Stroke(1.2f))
+                                        for (i in 0..9) {
+                                            val angle = i * 0.628f + t * 2f
+                                            drawCircle(Color(0xFFFFF2B0).copy(alpha = a), 0.4f + a,
+                                                at + Offset(kotlin.math.cos(angle), sin(angle)) * (4f + 16f * t))
+                                        }
+                                        // найденная вещь взлетает и крутится
+                                        trophy?.let { thing ->
+                                            withTransform({
+                                                translate(at.x, at.y)
+                                                rotate(360f * t, Offset.Zero)
+                                                scale(1f + 1.6f * sin(t * PI.toFloat()), 1f + 1.6f * sin(t * PI.toFloat()), Offset.Zero)
+                                            }) { lostThing(thing, Color(0xFFFFD54A)) }
+                                        }
                                     }
                                 }
                             }
