@@ -1,6 +1,14 @@
 package com.invisible.app.ui.screens
 
+import android.app.Activity
 import android.net.Uri
+import android.view.WindowInsetsController
+import android.view.WindowInsets as SystemBars
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalView
+import kotlinx.coroutines.delay
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -39,6 +47,7 @@ import kotlin.math.sin
 
 private val AMBER = Color(0xFFFFA726)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     val vm: RetroRadioViewModel = viewModel()
@@ -57,11 +66,32 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
         runCatching { CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url)) }
     }
 
-    PuzzleFullScreen()
+    // системные панели видны после любого касания и прячутся через 10 секунд покоя
+    val view = LocalView.current
+    val bars = remember(view) { (view.context as? Activity)?.window?.insetsController }
+    var touches by remember { mutableIntStateOf(0) }
+    LaunchedEffect(touches) {
+        bars?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.show(SystemBars.Type.systemBars())
+        delay(10_000)
+        bars?.hide(SystemBars.Type.systemBars())
+    }
+    DisposableEffect(bars) {
+        onDispose { bars?.show(SystemBars.Type.systemBars()) }
+    }
 
     RelaxFrame(title = "", onBack = onBackPress, accent = AMBER, background = Color(0xFF120A06)) {
         Column(
-            Modifier.fillMaxSize().displayCutoutPadding().padding(top = 76.dp)
+            // отступы считаются как при видимых панелях, поэтому экран не прыгает
+            Modifier.fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        touches++
+                    }
+                }
+                .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout))
+                .padding(top = 76.dp)
                 .padding(4.dp).woodCabinet().padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -108,7 +138,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                             }
                         }
                     }
-                    PianoKey(if (vm.playing) "■ СТОП" else "▶ ПУСК", vm.playing, Modifier.weight(1f), onClick = vm::toggle)
+                    PianoKey(if (vm.playing && !vm.scanning) "■ СТОП" else "▶ ПУСК", vm.playing && !vm.scanning, Modifier.weight(1f), onClick = vm::toggle)
                 }
             } else {
                 HamBand(vm, ::open) { receiver = ""; badUrl = false }

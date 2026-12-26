@@ -153,14 +153,15 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     fun tuned() { current?.let(::select) }
 
     fun toggle() {
+        if (scanning) return // поиск сам остановится на станции
         stopScan()
         if (playing) player.stop() else current?.let(::start) ?: step(1)
     }
 
     fun scan() {
-        // повторное нажатие во время поиска не останавливает и не ставит на паузу
-        if (scanning || stations.isEmpty()) return
+        // повторное нажатие во время поиска — сразу к следующей станции
         stopScan()
+        if (stations.isEmpty()) return
         scanning = true
         synth.play(0, 0.5f)
         scanJob = viewModelScope.launch {
