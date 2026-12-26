@@ -94,6 +94,13 @@ internal class RadioStore(context: Context) {
         return station
     }
 
+    /** Не открывшиеся станции: «время|адрес». Через 3 дня даём им новый шанс. */
+    var dead: Map<String, Long>
+        get() = prefs.getStringSet("dead", emptySet())!!
+            .mapNotNull { e -> e.substringBefore('|').toLongOrNull()?.let { e.substringAfter('|') to it } }
+            .filter { System.currentTimeMillis() - it.second < 3 * 86_400_000L }.toMap()
+        set(value) = prefs.edit().putStringSet("dead", value.map { "${it.value}|${it.key}" }.toSet()).apply()
+
     var favorites: Set<String>
         get() = prefs.getStringSet("fav", emptySet())!!.toSet()
         set(value) = prefs.edit().putStringSet("fav", value).apply()

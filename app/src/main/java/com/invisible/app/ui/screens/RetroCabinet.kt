@@ -189,7 +189,7 @@ internal fun DigitalDial(freq: Float?, label: String, onClick: () -> Unit) {
             freq?.let { String.format(java.util.Locale.US, "%5.1f", it) } ?: "---.-",
             color = Color(0xFF50FFAA), fontSize = 26.sp, fontFamily = FontFamily.Monospace
         )
-        Text(label, Modifier.weight(1f), color = Color(0xFFFFC46B), fontSize = 13.sp, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+        Text(label, Modifier.weight(1f).basicMarquee(iterations = Int.MAX_VALUE), color = Color(0xFFFFC46B), fontSize = 13.sp,
+            maxLines = 1, textAlign = TextAlign.End)
     }
 }

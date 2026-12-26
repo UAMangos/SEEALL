@@ -31,6 +31,9 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
     var dbm by mutableIntStateOf(-127); private set
     var scanning by mutableStateOf(false); private set
     var spot by mutableStateOf(""); private set
+    /** Страна позывного текущего спота и услышанные за этот сеанс. */
+    var dx by mutableStateOf<Dx?>(null); private set
+    var heard by mutableStateOf(listOf<Dx>()); private set
     private var found by mutableStateOf(false)
     private val prefs = context.getSharedPreferences("retro_radio", Context.MODE_PRIVATE)
     var saved by mutableStateOf(prefs.getStringSet("ham_fav", emptySet())!!.toSet()); private set
@@ -152,6 +155,7 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
     private fun apply(value: Double) {
         khz = value.coerceIn(10.0, 30000.0)
         found = false
+        dx = null
         stream?.tune(mode, khz)
     }
 
@@ -244,6 +248,7 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
                 val s = list[cursor]
                 spot = "${s.label} · ${cursor + 1} из ${list.size}"
                 apply(s.khz)
+                dx = findDx(s.label)
                 val voice = listen() ?: continue
                 cursor++
                 if (voice) break
@@ -251,6 +256,7 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
             scanning = false
             scanJob = null
             found = true
+            dx?.let { d -> heard = (heard.filter { it.country != d.country } + d).takeLast(8) }
             spot = "Найден голос · $spot"
             synth.click()
         }

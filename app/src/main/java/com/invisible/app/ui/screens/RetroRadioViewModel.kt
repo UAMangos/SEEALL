@@ -1,12 +1,15 @@
 package com.invisible.app.ui.screens
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -30,6 +33,12 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     private var loadJob: Job? = null
     var current by mutableStateOf<Station?>(null); private set
     var favorites by mutableStateOf(store.favorites); private set
+    var dead by mutableStateOf(store.dead); private set
+    /** Название песни из ICY-метаданных потока. */
+    var song by mutableStateOf(""); private set
+    /** Для списков: не открывшиеся станции в конце. */
+    val ordered get() = stations.sortedBy { it.url in dead }
+    private val network = app.getSystemService(ConnectivityManager::class.java)
     var playing by mutableStateOf(false); private set
     var scanning by mutableStateOf(false); private set
     var linked by mutableStateOf(false); private set
@@ -44,9 +53,16 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 linked = isPlaying
+                val url = current?.url
+                if (isPlaying && url != null && url in dead) { dead = dead - url; store.dead = dead }
                 if (isPlaying) message = ""
             }
+            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                val raw = mediaMetadata.title?.toString()?.trim().orEmpty()
+                song = if (land.code == "UA") fixCyrillic(raw) else raw
+            }
             override fun onPlayerError(error: PlaybackException) {
+                markDead()
                 if (!scanning) message = "Станция не отвечает, нажмите SCAN"
             }
         })
@@ -78,6 +94,7 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun start(station: Station) {
         current = station
+        song = ""
         player.stop()
         player.setMediaItem(MediaItem.fromUri(station.url))
         player.prepare()
@@ -97,8 +114,32 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
         synth.click()
     }
 
-    private fun neighbor(step: Int): Station? =
-        if (stations.isEmpty()) null else stations[(stations.indexOf(current) + step).mod(stations.size)]
+    /** Соседняя по шкале, не открывшиеся пропускаются. */
+    private fun neighbor(step: Int): Station? {
+        if (stations.isEmpty()) return null
+        val from = stations.indexOf(current)
+        for (i in 1..stations.size) {
+            val s = stations[(from + step * i).mod(stations.size)]
+            if (s.url !in dead) return s
+        }
+        return stations[(from + step).mod(stations.size)]
+    }
+
+    /** Без интернета виновата не станция, такие ошибки не запоминаем. */
+    private fun markDead() {
+        val url = current?.url ?: return
+        val caps = network.getNetworkCapabilities(network.activeNetwork)
+        if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) return
+        dead = dead + (url to System.currentTimeMillis())
+        store.dead = dead
+    }
+
+    /** Старые станции шлют названия в windows-1251, а плеер читает их как латиницу. */
+    private fun fixCyrillic(text: String): String {
+        val letters = text.count { it.isLetter() }
+        if (letters == 0 || text.count { it in 'À'..'ÿ' } * 2 < letters || text.any { it.code > 255 }) return text
+        return String(text.toByteArray(Charsets.ISO_8859_1), charset("windows-1251"))
+    }
 
     fun step(step: Int) { neighbor(step)?.let(::select) }
 
@@ -132,6 +173,7 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
                     while (player.playbackState != Player.STATE_READY && player.playerError == null) delay(100)
                     player.playerError == null
                 } == true
+                if (!found) markDead()
             }
             synth.stop()
             player.volume = 1f

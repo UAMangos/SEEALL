@@ -83,15 +83,16 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     level = { MusicPulse.bands[(it * (MusicPulse.BAND_COUNT - 1)).toInt()] },
                     modifier = Modifier.weight(1f)
                 )
-                DigitalDial(station?.freq, vm.message.ifEmpty { station?.name ?: "${vm.land.title}: нажмите ▶" }) { input = "" }
+                val title = if (vm.playing && vm.song.isNotEmpty()) "♪ ${vm.song} · ${station?.name}" else station?.name
+                DigitalDial(station?.freq, vm.message.ifEmpty { title ?: "${vm.land.title}: нажмите ▶" }) { input = "" }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PianoKey("SCAN", vm.scanning, Modifier.weight(1f), vm::scan)
                     Box(Modifier.weight(1.3f)) {
                         PianoKey("☰ Станции ▾", menu, Modifier.fillMaxWidth()) { menu = true }
                         DropdownMenu(menu, { menu = false }, Modifier.heightIn(max = 380.dp).widthIn(min = 260.dp)) {
                             if (vm.stations.isEmpty()) DropdownMenuItem({ Text(vm.message.ifEmpty { "Пока пусто" }) }, { menu = false })
-                            vm.stations.forEach { s ->
-                                val mark = if (s == station) "▶ " else if (s.url in vm.favorites) "♥ " else ""
+                            vm.ordered.forEach { s ->
+                                val mark = if (s.url in vm.dead) "✕ " else if (s == station) "▶ " else if (s.url in vm.favorites) "♥ " else ""
                                 DropdownMenuItem(
                                     { Text(mark + s.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     { vm.select(s); menu = false }
@@ -150,7 +151,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
         )
     }
     search?.let { query ->
-        val list = vm.stations.filter { it.name.contains(query, true) && (!onlyFav || it.url in vm.favorites) }
+        val list = vm.ordered.filter { it.name.contains(query, true) && (!onlyFav || it.url in vm.favorites) }
         AlertDialog(
             onDismissRequest = { search = null },
             title = { Text("Станции · ${vm.land.title}") },
@@ -161,7 +162,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     if (list.isEmpty()) Text(vm.message.ifEmpty { "Пока пусто" })
                     LazyColumn(Modifier.heightIn(max = 320.dp)) {
                         items(list) { s ->
-                            Text(s.name, Modifier.fillMaxWidth().clickable { vm.select(s); search = null }.padding(vertical = 10.dp))
+                            Text((if (s.url in vm.dead) "✕ " else "") + s.name, Modifier.fillMaxWidth().clickable { vm.select(s); search = null }.padding(vertical = 10.dp))
                         }
                     }
                 }

@@ -36,7 +36,9 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (
         busy = ham.scanning || (ham.on && !ham.live),
         station = ham.server?.name,
         level = { ham.waterfall.levels.let { l -> l[(it * (l.size - 1)).toInt()] } },
-        modifier = Modifier.weight(2.4f)
+        modifier = Modifier.weight(2.4f),
+        target = ham.dx?.let { Offset(it.x, it.y) },
+        marks = ham.heard.map { Offset(it.x, it.y) to it.flag }
     )
     Column(
         Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF07131A))
@@ -44,7 +46,7 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(String.format(Locale.US, "%.1f кГц  %s", ham.khz, ham.mode.uppercase()), color = GLOW, fontSize = 30.sp, fontFamily = FontFamily.Monospace)
-        Text(ham.spot.ifEmpty { "нажмите, чтобы ввести частоту" }, color = Color(0xAAFFFFFF), fontSize = 12.sp)
+        Text(ham.dx?.let { "${it.flag} ${it.country} · ${ham.spot}" } ?: ham.spot.ifEmpty { "нажмите, чтобы ввести частоту" }, color = Color(0xAAFFFFFF), fontSize = 12.sp)
         Spacer(Modifier.padding(top = 8.dp).fillMaxWidth().weight(1f).drawWithCache {
             val image = ham.waterfall.bitmap.asImageBitmap()
             val top = size.height * 0.35f

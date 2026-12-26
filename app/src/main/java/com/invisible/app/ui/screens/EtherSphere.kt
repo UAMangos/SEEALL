@@ -53,13 +53,17 @@ internal fun EtherSphere(
     busy: Boolean,
     station: String?,
     level: (Float) -> Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    target: Offset? = null,
+    marks: List<Pair<Offset, String>> = emptyList()
 ) {
     val time = frameSeconds()
     val on by rememberUpdatedState(linked)
     val seek by rememberUpdatedState(busy)
     val name by rememberUpdatedState(station)
     val sound by rememberUpdatedState(level)
+    val aimAt by rememberUpdatedState(target)
+    val flags by rememberUpdatedState(marks)
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
         Spacer(Modifier.fillMaxSize().padding(bottom = 18.dp).drawWithCache {
@@ -180,8 +184,18 @@ internal fun EtherSphere(
 
                 // точка станции: своя для каждого названия
                 val h = (name?.hashCode() ?: 0) and 0x7fffffff
-                val tx = c.x + r * (-0.5f + (h % 100) / 100f)
-                val ty = c.y - r * (0.1f + (h / 100 % 50) / 100f)
+                val tx = aimAt?.let { c.x + it.x * r } ?: (c.x + r * (-0.5f + (h % 100) / 100f))
+                val ty = aimAt?.let { c.y + it.y * r } ?: (c.y - r * (0.1f + (h / 100 % 50) / 100f))
+
+                // услышанные страны и маяк текущего спота: направление от Киева
+                flagPaint.textSize = r * 0.14f
+                for (i in flags.indices) {
+                    val (at, flag) = flags[i]
+                    native.drawText(flag, c.x + at.x * r, c.y + at.y * r + r * 0.05f, flagPaint)
+                }
+                if (aimAt != null) {
+                    drawCircle(wave, dot * (3f + 2f * abs(sin(t * 3f))), Offset(tx, ty), style = Stroke(thick))
+                }
 
                 // основание тарелки
                 for (i in 0..2) {
@@ -231,6 +245,10 @@ internal fun EtherSphere(
             color = if (linked) GREEN_WAVE else AMBER_WAVE, fontSize = 13.sp
         )
     }
+}
+
+private val flagPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+    textAlign = android.graphics.Paint.Align.CENTER
 }
 
 private val dotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
