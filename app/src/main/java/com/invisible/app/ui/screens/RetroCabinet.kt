@@ -146,15 +146,15 @@ internal fun TuningKnob(onStep: (Int) -> Unit, onDone: () -> Unit) {
 
 /** Объёмная клавиша: боковая грань, тень, блик; утапливается при нажатии и когда выбрана. */
 @Composable
-internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modifier, waves: Boolean = false, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val down = pressed || selected
     Box(
         modifier.height(58.dp).clickable(source, null, onClick = onClick).drawWithCache {
-            val depth = 7.dp.toPx()
-            val top = if (down) depth * 0.7f else 0f
-            val corner = CornerRadius(12.dp.toPx())
+            val depth = 9.dp.toPx()
+            val top = if (down) depth * 0.75f else 0f
+            val corner = CornerRadius(14.dp.toPx())
             val body = Size(size.width, size.height - depth)
             val face = Brush.verticalGradient(
                 if (selected) listOf(Color(0xFFFFE0A3), Color(0xFFFFB74D), Color(0xFFD9822B))
@@ -170,9 +170,36 @@ internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modi
                 drawRoundRect(Color(0x70FFFFFF), Offset(8f, top + 4f), Size(size.width - 16f, body.height * 0.28f), corner)
                 drawRoundRect(Color(0x99FFFFFF), Offset(1f, top + 1f), Size(size.width - 2f, body.height - 2f), corner, style = rim)
             }
-        }.padding(top = if (down) 4.dp else 0.dp, bottom = if (down) 2.dp else 6.dp),
+        }.padding(start = 6.dp, end = 6.dp, top = if (down) 5.dp else 0.dp, bottom = if (down) 3.dp else 8.dp),
         contentAlignment = Alignment.Center
-    ) { Text(text, color = Color(0xFF2A1408), fontSize = 13.sp, lineHeight = 15.sp, textAlign = TextAlign.Center) }
+    ) {
+        if (waves) KeyWaves(Modifier.matchParentSize())
+        Text(text, color = Color(0xFF2A1408), fontSize = 13.sp, lineHeight = 15.sp, textAlign = TextAlign.Center)
+    }
+}
+
+/** Радиоволны по бокам надписи, пока идёт поиск. */
+@Composable
+private fun KeyWaves(modifier: Modifier) {
+    val time = frameSeconds()
+    Spacer(modifier.drawWithCache {
+        val line = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
+        val near = 22.dp.toPx()
+        val c = Offset(size.width / 2, size.height / 2)
+        val far = maxOf(size.width / 2, near)
+        onDrawBehind {
+            for (i in 0..2) {
+                val p = (time.value * 0.9f + i / 3f) % 1f
+                val w = near + (far - near) * p
+                val h = size.height * (0.3f + 0.3f * p)
+                val box = Size(w * 2, h * 2)
+                val at = Offset(c.x - w, c.y - h)
+                val color = Color(0xFF8A2E00)
+                drawArc(color, -40f, 80f, false, at, box, alpha = 1f - p, style = line)
+                drawArc(color, 140f, 80f, false, at, box, alpha = 1f - p, style = line)
+            }
+        }
+    })
 }
 
 /** Компактное цифровое табло: частота и название в одну строку. */

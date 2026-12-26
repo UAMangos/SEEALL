@@ -25,7 +25,7 @@ import java.util.Locale
 private val GLOW = Color(0xFFFFC46B)
 
 @Composable
-internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (String) -> Unit, onAdd: () -> Unit) {
+internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit, onAdd: () -> Unit) {
     val ham = vm.ham
     var keypad by remember { mutableStateOf<String?>(null) }
     var bad by remember { mutableStateOf(false) }
@@ -37,6 +37,7 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (
         station = ham.server?.name,
         level = { ham.waterfall.levels.let { l -> l[(it * (l.size - 1)).toInt()] } },
         modifier = Modifier.weight(2.4f),
+        scanning = ham.scanning,
         target = ham.dx?.let { Offset(it.x, it.y) },
         marks = ham.heard.map { Offset(it.x, it.y) to it.flag }
     )
@@ -70,7 +71,7 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (
         if (ham.canLike) PianoKey(if (ham.liked) "♥" else "♡", ham.liked, Modifier.height(42.dp).weight(1f)) { ham.like() }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PianoKey("SCAN", ham.scanning, Modifier.weight(1f)) { ham.scan(vm.allReceivers) }
+        PianoKey("SCAN", ham.scanning, Modifier.weight(1f), waves = ham.scanning) { ham.scan(vm.allReceivers) }
         TuningKnob(ham::knob, {})
         PianoKey(if (ham.on) "■ СТОП" else "▶ ПУСК", ham.on, Modifier.weight(1f)) { ham.toggle(vm.allReceivers) }
     }
@@ -80,25 +81,25 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (
         onDismissRequest = { list = false },
         containerColor = Color(0xFF12161D),
         title = { Text("Приёмники") },
-        confirmButton = { TextButton({ list = false }) { Text("Закрыть") } },
+        confirmButton = { PianoKey("Закрыть", false, Modifier.widthIn(min = 120.dp)) { list = false } },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    COUNTRIES.forEach { c -> RelaxChip(c, vm.country == c, accent) { vm.chooseCountry(c) } }
+                    COUNTRIES.forEach { c -> PianoKey(c, vm.country == c, Modifier.height(46.dp).widthIn(min = 96.dp)) { vm.chooseCountry(c) } }
                 }
                 if (vm.receivers.isEmpty()) Text("Своих приёмников пока нет", style = BodyStyle.copy(color = Color.White))
                 vm.receivers.forEach { k ->
                     val mark = if (ham.on && ham.server?.url == k.url) "● " else ""
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RelaxButton("$mark${k.name}\n${vm.kiwi[k] ?: ""}", accent, Modifier.weight(1f)) { ham.connect(k, vm.allReceivers); list = false }
-                        if (k.country == MY_RECEIVERS) RelaxChip("✕", false, accent) { vm.removeReceiver(k) }
+                        PianoKey("$mark${k.name}\n${vm.kiwi[k] ?: ""}", false, Modifier.height(66.dp).weight(1f)) { ham.connect(k, vm.allReceivers); list = false }
+                        if (k.country == MY_RECEIVERS) PianoKey("✕", false, Modifier.width(52.dp)) { vm.removeReceiver(k) }
                     }
                 }
-                RelaxButton(if (vm.updatingNodes) "Обновляем…" else "Обновить список узлов", accent, onClick = vm::updateNodes)
+                PianoKey(if (vm.updatingNodes) "Обновляем…" else "Обновить список узлов", vm.updatingNodes, Modifier.fillMaxWidth(), onClick = vm::updateNodes)
                 if (vm.nodesInfo.isNotEmpty()) Text(vm.nodesInfo, color = GLOW, fontSize = 12.sp)
-                RelaxButton("Добавить свой приемник (URL)", accent, onClick = onAdd)
-                RelaxChip("Все приёмники KiwiSDR", false, accent) { open("http://rx.kiwisdr.com") }
-                RelaxChip("Каталог WebSDR в браузере", false, accent) { open("http://websdr.org") }
+                PianoKey("Добавить свой приемник (URL)", false, Modifier.fillMaxWidth(), onClick = onAdd)
+                PianoKey("Все приёмники KiwiSDR", false, Modifier.fillMaxWidth()) { open("http://rx.kiwisdr.com") }
+                PianoKey("Каталог WebSDR в браузере", false, Modifier.fillMaxWidth()) { open("http://websdr.org") }
                 Text("Каталог узлов: зеркало AetherSDR", color = Color(0x99FFFFFF), fontSize = 12.sp)
                 Text("Споты: HamQTH.com", Modifier.clickable { open("https://www.hamqth.com") }, color = Color(0x99FFFFFF), fontSize = 12.sp)
             }
@@ -116,12 +117,12 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (
                         placeholder = { Text("7080.5") }, supportingText = { if (bad) Text("От 10 до 30000 кГц") })
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ham.saved.sortedBy { it.toDoubleOrNull() }.forEach { f ->
-                            TextButton({ ham.enter(f); keypad = null }) { Text("♥ $f") }
+                            PianoKey("♥ $f", false, Modifier.height(46.dp).widthIn(min = 88.dp)) { ham.enter(f); keypad = null }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton({ if (ham.enter(text)) keypad = null else bad = true }) { Text("Настроить") } }
+            confirmButton = { PianoKey("Настроить", false, Modifier.widthIn(min = 120.dp)) { if (ham.enter(text)) keypad = null else bad = true } }
         )
     }
 }

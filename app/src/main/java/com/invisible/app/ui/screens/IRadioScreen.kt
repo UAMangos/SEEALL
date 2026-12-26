@@ -44,8 +44,6 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     val vm: RetroRadioViewModel = viewModel()
     val context = LocalContext.current
     var input by remember { mutableStateOf<String?>(null) }
-    var search by remember { mutableStateOf<String?>(null) }
-    var onlyFav by remember { mutableStateOf(false) }
     var lands by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var receiver by remember { mutableStateOf<String?>(null) }
@@ -81,12 +79,13 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     busy = vm.scanning || (vm.playing && !vm.linked),
                     station = station?.name,
                     level = { MusicPulse.bands[(it * (MusicPulse.BAND_COUNT - 1)).toInt()] },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    scanning = vm.scanning
                 )
                 val title = if (vm.playing && vm.song.isNotEmpty()) "♪ ${vm.song} · ${station?.name}" else station?.name
                 DigitalDial(station?.freq, vm.message.ifEmpty { title ?: "${vm.land.title}: нажмите ▶" }) { input = "" }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PianoKey("SCAN", vm.scanning, Modifier.weight(1f), vm::scan)
+                    PianoKey("SCAN", vm.scanning, Modifier.weight(1f), waves = vm.scanning, onClick = vm::scan)
                     Box(Modifier.weight(1.3f)) {
                         PianoKey("☰ Станции ▾", menu, Modifier.fillMaxWidth()) { menu = true }
                         DropdownMenu(menu, { menu = false }, Modifier.heightIn(max = 380.dp).widthIn(min = 260.dp)) {
@@ -100,15 +99,12 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                             }
                         }
                     }
-                    PianoKey(if (vm.playing) "■ СТОП" else "▶ ПУСК", vm.playing, Modifier.weight(1f), vm::toggle)
+                    PianoKey(if (vm.playing) "■ СТОП" else "▶ ПУСК", vm.playing, Modifier.weight(1f), onClick = vm::toggle)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val liked = station != null && station.url in vm.favorites
-                    PianoKey(if (liked) "♥ в избранном" else "♡ в избранное", liked, Modifier.weight(1f)) { station?.let(vm::favorite) }
-                    PianoKey("Поиск", false, Modifier.weight(1f)) { onlyFav = false; search = "" }
-                }
+                val liked = station != null && station.url in vm.favorites
+                PianoKey(if (liked) "♥ в избранном" else "♡ в избранное", liked, Modifier.fillMaxWidth()) { station?.let(vm::favorite) }
             } else {
-                HamBand(vm, AMBER, ::open) { receiver = ""; badUrl = false }
+                HamBand(vm, ::open) { receiver = ""; badUrl = false }
             }
         }
     }
@@ -128,14 +124,14 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                 }
             }
         },
-        confirmButton = { TextButton({ lands = false }) { Text("Закрыть") } }
+        confirmButton = { PianoKey("Закрыть", false, Modifier.widthIn(min = 120.dp)) { lands = false } }
     )
     input?.let { text ->
         AlertDialog(
             onDismissRequest = { input = null },
             title = { Text("Частота или ссылка") },
             text = { OutlinedTextField(text, { input = it }, singleLine = true, placeholder = { Text("101.5 или https://…") }) },
-            confirmButton = { TextButton({ vm.enter(text); input = null }) { Text("Включить") } }
+            confirmButton = { PianoKey("Включить", false, Modifier.widthIn(min = 120.dp)) { vm.enter(text); input = null } }
         )
     }
     receiver?.let { text ->
@@ -147,27 +143,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     placeholder = { Text("host:8073 или http://…") },
                     supportingText = { if (badUrl) Text("Проверьте адрес") })
             },
-            confirmButton = { TextButton({ if (vm.addReceiver(text)) receiver = null else badUrl = true }) { Text("Сохранить") } }
-        )
-    }
-    search?.let { query ->
-        val list = vm.ordered.filter { it.name.contains(query, true) && (!onlyFav || it.url in vm.favorites) }
-        AlertDialog(
-            onDismissRequest = { search = null },
-            title = { Text("Станции · ${vm.land.title}") },
-            text = {
-                Column {
-                    OutlinedTextField(query, { search = it }, singleLine = true)
-                    FilterChip(onlyFav, { onlyFav = !onlyFav }, { Text("Только избранное") })
-                    if (list.isEmpty()) Text(vm.message.ifEmpty { "Пока пусто" })
-                    LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                        items(list) { s ->
-                            Text((if (s.url in vm.dead) "✕ " else "") + s.name, Modifier.fillMaxWidth().clickable { vm.select(s); search = null }.padding(vertical = 10.dp))
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton({ search = null }) { Text("Закрыть") } }
+            confirmButton = { PianoKey("Сохранить", false, Modifier.widthIn(min = 120.dp)) { if (vm.addReceiver(text)) receiver = null else badUrl = true } }
         )
     }
 }

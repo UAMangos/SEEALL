@@ -40,6 +40,12 @@ half4 main(float2 p) {
 private const val DOTS = 420
 private val AMBER_WAVE = Color(0xFFFFA726)
 private val GREEN_WAVE = Color(0xFF50FFAA)
+/** Пять спутников: цвет, наклон орбиты, скорость (рад/с; знак — направление). */
+private val SAT_COLORS = arrayOf(Color(0xFF38E1FF), Color(0xFFFF5CA8), Color(0xFFB6FF4D), Color(0xFFB18CFF), Color(0xFFFFD447))
+private val SAT_TILT = floatArrayOf(24f, -32f, 58f, -58f, 4f)
+private val SAT_SPEED = floatArrayOf(0.75f, -0.6f, 0.5f, -0.42f, 0.34f)
+private const val TAU = (2 * PI).toFloat()
+
 private val METAL = listOf(Color(0xFF5A3A22), Color(0xFFF3E0BB), Color(0xFF8A6A42), Color(0xFFE8C88C), Color(0xFF5A3A22))
 
 /**
@@ -54,6 +60,7 @@ internal fun EtherSphere(
     station: String?,
     level: (Float) -> Float,
     modifier: Modifier = Modifier,
+    scanning: Boolean = false,
     target: Offset? = null,
     marks: List<Pair<Offset, String>> = emptyList()
 ) {
@@ -61,14 +68,15 @@ internal fun EtherSphere(
     val on by rememberUpdatedState(linked)
     val seek by rememberUpdatedState(busy)
     val name by rememberUpdatedState(station)
+    val hunt by rememberUpdatedState(scanning)
     val sound by rememberUpdatedState(level)
     val aimAt by rememberUpdatedState(target)
     val flags by rememberUpdatedState(marks)
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
         Spacer(Modifier.fillMaxSize().padding(bottom = 18.dp).drawWithCache {
-            val r = min(size.width * 0.37f, size.height * 0.34f)
-            val c = Offset(size.width / 2, r * 1.3f)
+            val r = min(size.width * 0.40f, size.height * 0.36f)
+            val c = Offset(size.width / 2, r * 1.15f)
             val dishW = r * 0.46f
             val dish = Offset(c.x, size.height - r * 0.42f)
             val shader = RuntimeShader(ORB)
@@ -89,6 +97,12 @@ internal fun EtherSphere(
             var last = 0f
             var burst = 0f
             var was = false
+            // углы копятся по кадрам: при смене скорости ничего не прыгает
+            val phase = FloatArray(SAT_COLORS.size) { it * 1.3f }
+            var dishPhase = 0f
+            var hunting = 0f      // плавное появление и угасание поиска
+            var press = 0f        // залп в момент нажатия SCAN
+            var wasHunt = false
             val tc = cos(0.38f)
             val ts = sin(0.38f)
 
@@ -96,6 +110,11 @@ internal fun EtherSphere(
                 val t = time.value
                 val dt = (t - last).coerceIn(0f, 0.05f)
                 last = t
+                hunting += ((if (hunt) 1f else 0f) - hunting) * (1f - exp(-dt * 5f))
+                if (hunt && !wasHunt) press = 1f
+                wasHunt = hunt
+                press = (press - dt * 0.8f).coerceAtLeast(0f)
+                dishPhase = (dishPhase + dt * (if (seek) 3.2f else 1.3f)) % TAU
                 k += ((if (on) 1f else 0f) - k) * (1f - exp(-dt * 4f))
                 val wave = lerp(AMBER_WAVE, GREEN_WAVE, k)
                 val bass = sound(0f).coerceIn(0f, 1f)
@@ -158,16 +177,30 @@ internal fun EtherSphere(
                 }
                 equator(true)
 
-                // наклонные орбиты со спутниками и хвостами
-                for (o in 0..1) rotate(if (o == 0) 28f else -34f, c) {
-                    val rx = r * (1.2f + o * 0.08f)
-                    val ry = r * 0.34f
-                    drawOval(wave, Offset(c.x - rx, c.y - ry), Size(rx * 2, ry * 2), alpha = 0.22f, style = Stroke(thin))
-                    val head = t * (if (o == 0) 1.1f else -0.8f) * (1f + k * 0.6f)
-                    val back = if (o == 0) 1f else -1f
-                    for (i in 9 downTo 0) {
-                        val a = head - back * i * 0.07f
-                        drawCircle(wave, dot * (1.8f - i * 0.15f), Offset(c.x + rx * cos(a), c.y + ry * sin(a)), alpha = 1f - i * 0.095f)
+                // пять разноцветных спутников: дальняя сторона орбиты тусклее и мельче
+                for (o in SAT_COLORS.indices) {
+                    phase[o] = (phase[o] + dt * SAT_SPEED[o] * (1f + k * 0.4f + hunting * 1.2f)) % TAU
+                    val color = SAT_COLORS[o]
+                    val rx = r * (1.16f + o * 0.04f)
+                    val ry = r * (0.30f + o * 0.015f)
+                    val dir = if (SAT_SPEED[o] > 0f) 1f else -1f
+                    rotate(SAT_TILT[o], c) {
+                        drawOval(color, Offset(c.x - rx, c.y - ry), Size(rx * 2, ry * 2), alpha = 0.14f, style = Stroke(thin))
+                        for (i in 17 downTo 0) {
+                            val a = phase[o] - dir * i * 0.035f
+                            val x = rx * cos(a)
+                            val y = ry * sin(a)
+                            val depth = (sin(a) + 1f) / 2f // 0 — позади шара, 1 — перед ним
+                            val hidden = sin(a) < 0f && x * x + y * y < r * r
+                            val light = (0.45f + 0.55f * depth) * (if (hidden) 0.3f else 1f)
+                            val px = dot * (1.7f - i * 0.075f) * (0.75f + 0.4f * depth)
+                            val at = Offset(c.x + x, c.y + y)
+                            if (i == 0) {
+                                drawCircle(color, px * 2.4f, at, alpha = 0.25f * light)
+                                drawCircle(color, px * 1.2f, at, alpha = light)
+                                drawCircle(Color.White, px * 0.5f, at, alpha = light)
+                            } else drawCircle(color, px, at, alpha = (1f - i / 18f) * 0.7f * light)
+                        }
                     }
                 }
                 // локатор во время поиска
@@ -197,6 +230,20 @@ internal fun EtherSphere(
                     drawCircle(wave, dot * (3f + 2f * abs(sin(t * 3f))), Offset(tx, ty), style = Stroke(thick))
                 }
 
+                // залп по нажатию SCAN: три цветных кольца от глобуса
+                if (press > 0f) for (i in 0..2) drawCircle(
+                    SAT_COLORS[i], r * (0.6f + (1f - press) * (1f + i * 0.2f)), c, alpha = press * 0.8f, style = Stroke(thick * 1.6f)
+                )
+                // поиск волн: луч-обруч пробегает по шару
+                if (hunting > 0.01f) {
+                    val y = sin(t * 2.2f) * r * 0.94f
+                    val w = sqrt((r * r - y * y).coerceAtLeast(0f))
+                    val ring = Offset(c.x - w, c.y + y - w * 0.16f)
+                    val oval = Size(w * 2, w * 0.32f)
+                    drawOval(SAT_COLORS[0], ring, oval, alpha = 0.25f * hunting, style = Stroke(thick * 4))
+                    drawOval(Color.White, ring, oval, alpha = 0.8f * hunting, style = Stroke(thin))
+                }
+
                 // основание тарелки
                 for (i in 0..2) {
                     val w = r * (0.78f - i * 0.2f)
@@ -207,7 +254,7 @@ internal fun EtherSphere(
                 drawLine(Color(0xFFC99A55), Offset(dish.x, size.height - r * 0.22f), dish, r * 0.08f, StrokeCap.Round)
 
                 val aim = Math.toDegrees(atan2((tx - dish.x).toDouble(), (dish.y - ty).toDouble())).toFloat()
-                val scan = sin(t * (if (seek) 3.2f else 1.3f)) * 32f
+                val scan = sin(dishPhase) * 32f
                 val tilt = scan + (aim - scan) * k
                 val rad = Math.toRadians(tilt.toDouble()).toFloat()
                 val tip = Offset(dish.x + sin(rad) * dishW * 0.55f, dish.y - cos(rad) * dishW * 0.55f)
@@ -229,6 +276,16 @@ internal fun EtherSphere(
                     drawCircle(GREEN_WAVE, dot * 2.2f * (1f + bass), Offset(tx, ty), alpha = k)
                 }
 
+                // разноцветные волны летят из тарелки по эфиру
+                if (hunting > 0.01f) for (i in 0 until 5) {
+                    val p = (t * 0.55f + i / 5f) % 1f
+                    val w = r * (0.2f + p * 1.9f)
+                    drawArc(
+                        SAT_COLORS[i], tilt - 90f - 38f, 76f, false, Offset(tip.x - w, tip.y - w), Size(w * 2, w * 2),
+                        alpha = (1f - p) * 0.85f * hunting, style = Stroke(thick * (1.8f - p), cap = StrokeCap.Round)
+                    )
+                }
+
                 rotate(tilt, dish) {
                     val top = Offset(dish.x - dishW, dish.y - dishW * 0.24f)
                     drawArc(metal, 0f, 180f, true, Offset(top.x, dish.y - dishW * 0.45f), Size(dishW * 2, dishW * 0.9f))
@@ -241,8 +298,8 @@ internal fun EtherSphere(
             }
         })
         Text(
-            when { linked -> "Связь установлена"; busy -> "Ищу волну…"; else -> "Эфир ждёт" },
-            color = if (linked) GREEN_WAVE else AMBER_WAVE, fontSize = 13.sp
+            when { scanning -> "Ищу волну…"; linked -> "Связь установлена"; busy -> "Подключаюсь…"; else -> "Эфир ждёт" },
+            color = if (linked && !scanning) GREEN_WAVE else AMBER_WAVE, fontSize = 13.sp
         )
     }
 }
