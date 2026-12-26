@@ -1,5 +1,8 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
 import android.graphics.Paint
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -93,38 +96,6 @@ internal fun RadioTop(onAir: Boolean, scanning: Boolean, modifier: Modifier = Mo
     })
 }
 
-/** Барабанная шкала: цифры на вращающемся цилиндре, по краям уходят вглубь. */
-@Composable
-internal fun GlassDial(freq: Float?, label: String, onClick: () -> Unit) {
-    val value by animateFloatAsState(freq ?: 98f, spring(0.7f, 90f), label = "drum")
-    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER } }
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.fillMaxWidth().height(84.dp).clickable(onClick = onClick).drawWithCache {
-            val drum = Brush.horizontalGradient(listOf(Color.Black, Color(0xFF5A3A14), Color(0xFFFFCF7A), Color(0xFF5A3A14), Color.Black))
-            val corner = CornerRadius(18.dp.toPx())
-            val text = 18.sp.toPx()
-            onDrawBehind {
-                drawRoundRect(drum, cornerRadius = corner)
-                for (mhz in 87..108) {
-                    val a = (mhz - value) * 0.2f
-                    if (abs(a) > 1.45f) continue
-                    val depth = cos(a)
-                    val x = size.width / 2 + sin(a) * size.width * 0.48f
-                    drawLine(Color(0xCC1A0E02), Offset(x, size.height * 0.55f), Offset(x, size.height * (0.55f + 0.3f * depth)), 3f * depth)
-                    if (mhz % 2 == 0) {
-                        paint.textSize = text * (0.5f + 0.5f * depth)
-                        paint.color = android.graphics.Color.argb((255 * depth).toInt(), 20, 10, 0)
-                        drawContext.canvas.nativeCanvas.drawText("$mhz", x, size.height * 0.42f, paint)
-                    }
-                }
-                drawLine(Color(0xFFFF1744), Offset(size.width / 2, 4f), Offset(size.width / 2, size.height - 4f), 5f, StrokeCap.Round)
-                drawRoundRect(Color(0x88DDE8F5), cornerRadius = corner, style = Stroke(2.dp.toPx()))
-            }
-        })
-        Text(label, Modifier.padding(top = 6.dp), color = Color(0xFFFFC46B), fontSize = 15.sp, maxLines = 1, textAlign = TextAlign.Center)
-    }
-}
-
 /** Крутящаяся ручка настройки: каждые 24° — одна станция. */
 @Composable
 internal fun TuningKnob(onStep: (Int) -> Unit, onDone: () -> Unit) {
@@ -173,22 +144,52 @@ internal fun TuningKnob(onStep: (Int) -> Unit, onDone: () -> Unit) {
     })
 }
 
-/** Клавиша-«пианино»: утапливается при нажатии и когда выбрана. */
+/** Объёмная клавиша: боковая грань, тень, блик; утапливается при нажатии и когда выбрана. */
 @Composable
 internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val down = pressed || selected
     Box(
-        modifier.height(58.dp).clickable(source, null, onClick = onClick).drawBehind {
-            val depth = 6.dp.toPx()
-            val top = if (down) depth * 0.75f else 0f
-            val corner = CornerRadius(10.dp.toPx())
+        modifier.height(58.dp).clickable(source, null, onClick = onClick).drawWithCache {
+            val depth = 7.dp.toPx()
+            val top = if (down) depth * 0.7f else 0f
+            val corner = CornerRadius(12.dp.toPx())
             val body = Size(size.width, size.height - depth)
-            drawRoundRect(Color(0xFF120804), Offset(0f, depth), body, corner)
-            drawRoundRect(if (selected) Color(0xFFFFB74D) else Color(0xFFEFE3C8), Offset(0f, top), body, corner)
-            drawRoundRect(Color(0x66FFFFFF), Offset(6f, top + 4f), Size(size.width - 12f, body.height * 0.3f), corner)
+            val face = Brush.verticalGradient(
+                if (selected) listOf(Color(0xFFFFE0A3), Color(0xFFFFB74D), Color(0xFFD9822B))
+                else listOf(Color(0xFFFFF8E8), Color(0xFFE8D9B8), Color(0xFFBFA77E)),
+                top, top + body.height
+            )
+            val side = Brush.verticalGradient(listOf(Color(0xFF8A6A42), Color(0xFF2A1408)), body.height * 0.6f, size.height)
+            val rim = Stroke(1.5.dp.toPx())
+            onDrawBehind {
+                drawRoundRect(Color(0x80000000), Offset(2f, depth + 4f), body, corner)
+                drawRoundRect(side, Offset(0f, depth), body, corner)
+                drawRoundRect(face, Offset(0f, top), body, corner)
+                drawRoundRect(Color(0x70FFFFFF), Offset(8f, top + 4f), Size(size.width - 16f, body.height * 0.28f), corner)
+                drawRoundRect(Color(0x99FFFFFF), Offset(1f, top + 1f), Size(size.width - 2f, body.height - 2f), corner, style = rim)
+            }
         }.padding(top = if (down) 4.dp else 0.dp, bottom = if (down) 2.dp else 6.dp),
         contentAlignment = Alignment.Center
     ) { Text(text, color = Color(0xFF2A1408), fontSize = 13.sp, lineHeight = 15.sp, textAlign = TextAlign.Center) }
+}
+
+/** Компактное цифровое табло: частота и название в одну строку. */
+@Composable
+internal fun DigitalDial(freq: Float?, label: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF06140F))
+            .border(2.dp, Brush.verticalGradient(listOf(Color(0xFF05070A), Color(0xFFB87333))), RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            freq?.let { String.format(java.util.Locale.US, "%5.1f", it) } ?: "---.-",
+            color = Color(0xFF50FFAA), fontSize = 26.sp, fontFamily = FontFamily.Monospace
+        )
+        Text(label, Modifier.weight(1f), color = Color(0xFFFFC46B), fontSize = 13.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+    }
 }

@@ -36,7 +36,7 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (
         busy = ham.scanning || (ham.on && !ham.live),
         station = ham.server?.name,
         level = { ham.waterfall.levels.let { l -> l[(it * (l.size - 1)).toInt()] } },
-        modifier = Modifier.weight(1.6f)
+        modifier = Modifier.weight(2.4f)
     )
     Column(
         Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF07131A))
@@ -64,8 +64,8 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, accent: Color, open: (
     }
     Text(ham.status, color = GLOW, fontSize = 13.sp, textAlign = TextAlign.Center)
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(null, "lsb", "usb", "am").forEach { m -> RelaxChip(m?.uppercase() ?: "Авто", ham.forced == m, accent) { ham.force(m) } }
-        if (ham.canLike) RelaxChip(if (ham.liked) "♥" else "♡", ham.liked, accent) { ham.like() }
+        listOf(null, "lsb", "usb", "am").forEach { m -> PianoKey(m?.uppercase() ?: "Авто", ham.forced == m, Modifier.height(42.dp).weight(1f)) { ham.force(m) } }
+        if (ham.canLike) PianoKey(if (ham.liked) "♥" else "♡", ham.liked, Modifier.height(42.dp).weight(1f)) { ham.like() }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PianoKey("SCAN", ham.scanning, Modifier.weight(1f)) { ham.scan(vm.allReceivers) }

@@ -19,7 +19,7 @@ import com.invisible.app.ui.components.frameSeconds
 import kotlin.math.*
 
 private const val ORB = """
-uniform float2 c; uniform float r; uniform float k; uniform float bass;
+uniform float2 c; uniform float r; uniform float k; uniform float bass; uniform float t;
 half4 main(float2 p) {
     float2 q = (p - c) / r;
     float d = length(q);
@@ -29,8 +29,10 @@ half4 main(float2 p) {
     float rim = body * pow(1.0 - z, 2.5);
     float spec = body * pow(max(dot(float3(q, z), normalize(float3(-0.42, -0.58, 0.70))), 0.0), 24.0);
     float halo = (1.0 - body) * exp(-(d - 1.0) * 7.0) * (0.35 + 0.35 * bass);
-    float a = clamp(body * 0.22 + rim * 0.75 + spec * 0.5 + halo, 0.0, 1.0);
-    half3 rgb = col * half(body * 0.10 + rim * 0.75 + halo) + half3(half(spec * 0.5));
+    float flow = sin(q.x * 5.0 + t * 0.9 + 2.0 * sin(q.y * 3.0 - t * 0.6)) * sin(q.y * 6.0 - t * 1.1 + z * 4.0);
+    float veil = body * z * pow(abs(flow), 3.0) * (0.35 + 0.5 * bass);
+    float a = clamp(body * 0.22 + rim * 0.75 + spec * 0.5 + halo + veil, 0.0, 1.0);
+    half3 rgb = col * half(body * 0.10 + rim * 0.75 + halo + veil) + half3(half(spec * 0.5));
     return half4(min(rgb, half3(half(a))), half(a));
 }
 """
@@ -61,7 +63,7 @@ internal fun EtherSphere(
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
         Spacer(Modifier.fillMaxSize().padding(bottom = 18.dp).drawWithCache {
-            val r = min(size.width * 0.36f, size.height * 0.31f)
+            val r = min(size.width * 0.37f, size.height * 0.34f)
             val c = Offset(size.width / 2, r * 1.3f)
             val dishW = r * 0.46f
             val dish = Offset(c.x, size.height - r * 0.42f)
@@ -81,6 +83,8 @@ internal fun EtherSphere(
             val beam = Path()
             var k = 0f
             var last = 0f
+            var burst = 0f
+            var was = false
             val tc = cos(0.38f)
             val ts = sin(0.38f)
 
@@ -94,6 +98,16 @@ internal fun EtherSphere(
 
                 shader.setFloatUniform("k", k)
                 shader.setFloatUniform("bass", bass * k)
+                shader.setFloatUniform("t", t % 600f)
+                if (on && !was) burst = 1f // момент установления связи
+                was = on
+                burst = (burst - dt * 0.8f).coerceAtLeast(0f)
+                // мерцающие звёзды эфира
+                for (i in 0 until 40) {
+                    val sx = (i * 0.618034f % 1f) * size.width
+                    val sy = (i * 0.754877f % 1f) * size.height * 0.8f
+                    drawCircle(Color.White, dot * 0.35f, Offset(sx, sy), alpha = 0.15f + 0.35f * abs(sin(t * 1.3f + i)))
+                }
                 drawCircle(orb, r * 1.45f, c)
 
                 var nf = 0
@@ -139,6 +153,30 @@ internal fun EtherSphere(
                     drawCircle(wave, r * p, c, alpha = 0.35f * (1f - p), style = Stroke(thin))
                 }
                 equator(true)
+
+                // наклонные орбиты со спутниками и хвостами
+                for (o in 0..1) rotate(if (o == 0) 28f else -34f, c) {
+                    val rx = r * (1.2f + o * 0.08f)
+                    val ry = r * 0.34f
+                    drawOval(wave, Offset(c.x - rx, c.y - ry), Size(rx * 2, ry * 2), alpha = 0.22f, style = Stroke(thin))
+                    val head = t * (if (o == 0) 1.1f else -0.8f) * (1f + k * 0.6f)
+                    val back = if (o == 0) 1f else -1f
+                    for (i in 9 downTo 0) {
+                        val a = head - back * i * 0.07f
+                        drawCircle(wave, dot * (1.8f - i * 0.15f), Offset(c.x + rx * cos(a), c.y + ry * sin(a)), alpha = 1f - i * 0.095f)
+                    }
+                }
+                // локатор во время поиска
+                if (seek) rotate(t * 160f % 360f, c) {
+                    for (i in 0 until 6) drawArc(
+                        wave, -i * 9f, 9f, true, Offset(c.x - r, c.y - r), Size(r * 2, r * 2), alpha = 0.22f * (1f - i / 6f)
+                    )
+                }
+                // вспышка и ударные волны при связи
+                if (burst > 0f) for (i in 0..2) drawCircle(
+                    GREEN_WAVE, r * (1f + (1f - burst) * (0.5f + i * 0.18f)), c, alpha = burst * (0.7f - i * 0.2f), style = Stroke(thick)
+                )
+                if (k > 0.02f && bass > 0.55f) drawCircle(GREEN_WAVE, r * (1.04f + bass * 0.1f), c, alpha = (bass - 0.55f) * k, style = Stroke(thick * 2))
 
                 // точка станции: своя для каждого названия
                 val h = (name?.hashCode() ?: 0) and 0x7fffffff

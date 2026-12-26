@@ -47,6 +47,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     var search by remember { mutableStateOf<String?>(null) }
     var onlyFav by remember { mutableStateOf(false) }
     var lands by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     var receiver by remember { mutableStateOf<String?>(null) }
     var badUrl by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner) {
@@ -82,16 +83,28 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     level = { MusicPulse.bands[(it * (MusicPulse.BAND_COUNT - 1)).toInt()] },
                     modifier = Modifier.weight(1f)
                 )
-                GlassDial(station?.freq, vm.message.ifEmpty { station?.let { "%.1f · %s".format(it.freq, it.name) } ?: "Нажмите SCAN" }) { input = "" }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DigitalDial(station?.freq, vm.message.ifEmpty { station?.name ?: "${vm.land.title}: нажмите ▶" }) { input = "" }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PianoKey("SCAN", vm.scanning, Modifier.weight(1f), vm::scan)
-                    TuningKnob(vm::tune, vm::tuned)
+                    Box(Modifier.weight(1.3f)) {
+                        PianoKey("☰ Станции ▾", menu, Modifier.fillMaxWidth()) { menu = true }
+                        DropdownMenu(menu, { menu = false }, Modifier.heightIn(max = 380.dp).widthIn(min = 260.dp)) {
+                            if (vm.stations.isEmpty()) DropdownMenuItem({ Text(vm.message.ifEmpty { "Пока пусто" }) }, { menu = false })
+                            vm.stations.forEach { s ->
+                                val mark = if (s == station) "▶ " else if (s.url in vm.favorites) "♥ " else ""
+                                DropdownMenuItem(
+                                    { Text(mark + s.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    { vm.select(s); menu = false }
+                                )
+                            }
+                        }
+                    }
                     PianoKey(if (vm.playing) "■ СТОП" else "▶ ПУСК", vm.playing, Modifier.weight(1f), vm::toggle)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val liked = station != null && station.url in vm.favorites
                     PianoKey(if (liked) "♥ в избранном" else "♡ в избранное", liked, Modifier.weight(1f)) { station?.let(vm::favorite) }
-                    PianoKey("Станции", false, Modifier.weight(1f)) { onlyFav = false; search = "" }
+                    PianoKey("Поиск", false, Modifier.weight(1f)) { onlyFav = false; search = "" }
                 }
             } else {
                 HamBand(vm, AMBER, ::open) { receiver = ""; badUrl = false }
@@ -107,7 +120,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                 items(LANDS) { l ->
                     Text(
                         "${l.flag}  ${l.title}" + if (l == vm.land) "  ✓" else "",
-                        Modifier.fillMaxWidth().clickable { vm.chooseLand(l); lands = false; onlyFav = false; search = "" }
+                        Modifier.fillMaxWidth().clickable { vm.chooseLand(l); lands = false }
                             .padding(vertical = 12.dp),
                         fontSize = 18.sp
                     )
