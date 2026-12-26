@@ -55,6 +55,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     var input by remember { mutableStateOf<String?>(null) }
     var lands by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var favMenu by remember { mutableStateOf(false) }
     var receiver by remember { mutableStateOf<String?>(null) }
     var badUrl by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner) {
@@ -70,11 +71,15 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     val view = LocalView.current
     val bars = remember(view) { (view.context as? Activity)?.window?.insetsController }
     var touches by remember { mutableIntStateOf(0) }
-    LaunchedEffect(touches) {
+    LaunchedEffect(touches, bars) {
         bars?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         bars?.show(SystemBars.Type.systemBars())
         delay(10_000)
-        bars?.hide(SystemBars.Type.systemBars())
+        // повторяем: окно поиска или меню могли перехватить фокус и вернуть панели
+        while (true) {
+            bars?.hide(SystemBars.Type.systemBars())
+            delay(1_000)
+        }
     }
     DisposableEffect(bars) {
         onDispose { bars?.show(SystemBars.Type.systemBars()) }
@@ -115,11 +120,24 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     modifier = Modifier.fillMaxSize(),
                     scanning = vm.scanning
                 )
-                    // сердечко — прямо под кнопкой «Радиолюбители»
-                    val liked = station != null && station.url in vm.favorites
-                    Box(Modifier.align(Alignment.TopEnd).fillMaxWidth(0.5f), contentAlignment = Alignment.TopCenter) {
-                        PianoKey(if (liked) "♥" else "♡", liked, Modifier.width(60.dp).height(44.dp)) { station?.let(vm::favorite) }
+                    // «Избранное» — справа под «Радиолюбители», сердечко — справа над табло
+                    Box(Modifier.align(Alignment.TopEnd)) {
+                        PianoKey("Избранное", favMenu, Modifier.width(88.dp).height(40.dp)) { favMenu = true }
+                        DropdownMenu(favMenu, { favMenu = false }, Modifier.heightIn(max = 380.dp).widthIn(min = 240.dp)) {
+                            val favs = vm.ordered.filter { it.url in vm.favorites }
+                            if (favs.isEmpty()) DropdownMenuItem({ Text("Пока пусто: нажмите ♡ у станции") }, { favMenu = false })
+                            favs.forEach { s ->
+                                DropdownMenuItem(
+                                    { Text(s.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    { vm.select(s); favMenu = false }
+                                )
+                            }
+                        }
                     }
+                    val liked = station != null && station.url in vm.favorites
+                    if (station != null) PianoKey(
+                        if (liked) "♥" else "♡", liked, Modifier.align(Alignment.BottomEnd).width(52.dp).height(44.dp)
+                    ) { vm.favorite(station) }
                 }
                 val title = if (vm.playing && vm.song.isNotEmpty()) "♪ ${vm.song} · ${station?.name}" else station?.name
                 DigitalDial(station?.freq, vm.message.ifEmpty { title ?: "${vm.land.title}: нажмите ▶" }) { input = "" }

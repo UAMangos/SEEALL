@@ -25,6 +25,7 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
         setHandleAudioBecomingNoisy(true)
     }
     private var scanJob: Job? = null
+    private var retries = 0
     val ham = HamReceiver(app, viewModelScope, synth)
 
     var band by mutableIntStateOf(0); private set
@@ -62,8 +63,16 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
                 song = if (land.code == "UA") fixCyrillic(raw) else raw
             }
             override fun onPlayerError(error: PlaybackException) {
-                markDead()
-                if (!scanning) message = "Станция не отвечает, нажмите SCAN"
+                if (scanning) markDead() else recover()
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && !scanning) recover()
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // пауза не по кнопке: пишем на табло, кто её поставил
+                if (playWhenReady) return
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) message = "Звук забрало другое приложение"
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) message = "Наушники отключены"
             }
         })
         load()
@@ -95,10 +104,28 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
     private fun start(station: Station) {
         current = station
         song = ""
+        retries = 0
         player.stop()
         player.setMediaItem(MediaItem.fromUri(station.url))
         player.prepare()
         player.play()
+    }
+
+    /** Поток оборвался сам: одно переподключение, потом следующая станция. */
+    private fun recover() {
+        if (current == null || !player.playWhenReady) return
+        if (retries++ < 1) {
+            player.seekToDefaultPosition()
+            player.prepare()
+            return
+        }
+        val caps = network.getNetworkCapabilities(network.activeNetwork)
+        if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) {
+            message = "Нет интернета"
+            return
+        }
+        markDead()
+        scan()
     }
 
     private fun stopScan() {

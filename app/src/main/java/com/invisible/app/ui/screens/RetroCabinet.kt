@@ -187,21 +187,20 @@ internal fun DigitalDial(freq: Float?, label: String, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Spacer(Modifier.width(96.dp).height(30.dp).drawBehind {
+        Spacer(Modifier.width(if (text.length > 4) 92.dp else 72.dp).height(30.dp).drawBehind {
             val h = this.size.height / 2
             val w = h * 0.85f
             val gap = 7.dp.toPx()
             val dot = 7.dp.toPx()
             val thick = 3.dp.toPx()
-            var x = this.size.width - 2.dp.toPx()
-            for (n in text.length - 1 downTo 0) { // справа налево: цифры стоят на своих местах
+            var x = 3.dp.toPx()
+            for (n in text.indices) { // с начала строки
                 val ch = text[n]
                 if (ch == '.') {
-                    x -= dot
                     drawCircle(Color(0xFF45E0FF), thick * 0.8f, Offset(x + dot * 0.3f, h * 2))
+                    x += dot
                     continue
                 }
-                x -= w
                 val mask = if (ch in '0'..'9') SEGMENTS[ch - '0'] else 0x40
                 for (s in 0 until 7) {
                     val a = Offset(x + SEG_LINES[s * 4] * w, SEG_LINES[s * 4 + 1] * h)
@@ -212,7 +211,7 @@ internal fun DigitalDial(freq: Float?, label: String, onClick: () -> Unit) {
                         drawLine(Color(0xFF8CF3FF), a, b, thick, StrokeCap.Round)
                     }
                 }
-                x -= gap
+                x += w + gap
             }
         })
         Text(
