@@ -14,6 +14,10 @@ private val PHONE = listOf(3600.0..3800.0, 7050.0..7200.0, 14100.0..14350.0)
 internal val CALL_SPOTS = listOf(3650..3780, 7050..7190, 14130..14330)
     .flatMap { r -> (r step 5).map { HamSpot(it.toDouble(), "вызывные") } }
 
+/** Вещательные КВ-диапазоны (49, 41, 31, 25, 19 м): там слышна речь в AM. */
+internal val AM_SPOTS = listOf(5900..6200, 7200..7450, 9400..9900, 11600..12100, 15100..15800)
+    .flatMap { r -> (r step 5).map { HamSpot(it.toDouble(), "AM-вещание") } }
+
 /** Свежие голосовые споты HamQTH; сервис просит спрашивать не чаще раза в 15 с. */
 internal class HamSpots {
     private val http = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).build()

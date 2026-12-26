@@ -172,6 +172,9 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
 
     fun force(value: String?) {
         forced = value
+        list = emptyList() // SCAN соберёт новую очередь под выбранный режим
+        cursor = 0
+        found = false
         stream?.tune(mode, khz)
     }
 
@@ -222,17 +225,22 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         if (scanning) return stopScan()
         if (!on) toggle(receivers)
         if (!on) return
-        forced = null
         found = false
         scanning = true
         scanJob = scope.launch {
             while (true) {
+                while (!live) delay(200)
                 if (cursor >= list.size) {
-                    val fresh = withContext(Dispatchers.IO) { spots.load() }
-                    list = fresh + CALL_SPOTS.filter { c -> fresh.none { kotlin.math.abs(it.khz - c.khz) < 2.0 } }
+                    val wanted = forced
+                    val fresh = if (wanted == "am") AM_SPOTS else {
+                        val cluster = withContext(Dispatchers.IO) { spots.load() }
+                        (cluster + CALL_SPOTS.filter { c -> cluster.none { kotlin.math.abs(it.khz - c.khz) < 2.0 } })
+                            .filter { wanted == null || sideband(it.khz) == wanted }
+                    }
+                    if (wanted != forced) continue // режим сменили, пока грузились споты
+                    list = fresh
                     cursor = 0
                 }
-                while (!live) delay(200)
                 val s = list[cursor]
                 spot = "${s.label} · ${cursor + 1} из ${list.size}"
                 apply(s.khz)
