@@ -30,9 +30,9 @@ internal class Spot(val x: Float, val y: Float, val angle: Float, val color: Col
 /** Тайники на нарисованной кухне; в каждой игре выбирается один из списка. */
 internal val SPOTS: Map<Lost, List<Spot>> = mapOf(
     Lost.KEYS to listOf(
-        Spot(56f, 132f, 20f, Color(0xFFB7925A)),
+        Spot(57f, 120f, 20f, Color(0xFFB7925A)),
         Spot(79f, 76f, 10f, Color(0xFFB7A45A)),
-        Spot(44f, 137f, -35f, Color(0xFFA8844A))
+        Spot(30f, 136f, -35f, Color(0xFFA8844A))
     ),
     Lost.PASSPORT to listOf(
         Spot(74f, 117f, -8f, Color(0xFF8E5A34)),
@@ -47,7 +47,7 @@ internal val SPOTS: Map<Lost, List<Spot>> = mapOf(
     ),
     Lost.PHONE to listOf(
         Spot(35f, 102f, 80f, Color(0xFF8E6B42)),
-        Spot(85f, 116f, 8f, Color(0xFFC9C0A8)),
+        Spot(73f, 102f, 8f, Color(0xFFC9C0A8)),
         Spot(80f, 132f, 85f, Color(0xFF7A4E30))
     ),
     Lost.SPOON to listOf(
