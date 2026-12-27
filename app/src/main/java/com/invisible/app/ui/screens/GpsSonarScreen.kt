@@ -106,7 +106,6 @@ import com.invisible.app.ui.components.PermissionGate
 import com.invisible.app.ui.components.ScreenScaffold
 import com.invisible.app.ui.components.SectionTitle
 import com.invisible.app.ui.components.StationLayout
-import com.invisible.app.ui.components.StationView3D
 import com.invisible.app.ui.theme.NeonAmber
 import com.invisible.app.ui.theme.NeonGreen
 import kotlinx.coroutines.Dispatchers
@@ -789,11 +788,8 @@ private fun GpsContent() {
                         HintText("Позицию определить не удалось. Выйдите на открытое место и попробуйте ещё раз.")
                     }
                     if (phase == GpsPhase.REPEAT) {
-                        VolumeButton(
-                            text = "повторить сигнал на землю",
-                            color = GPS_ORANGE
-                        ) {
-                            startLink(mode = 2, keepLocation = true, sc = 2)
+                        SkySection { open ->
+                            VolumeButton(text = "небо надо мной", color = GPS_CYAN) { open() }
                         }
                     } else {
                         VolumeButton(
@@ -1036,18 +1032,6 @@ private fun SatelliteEarthView(
         derivedStateOf { linkModeNow == 2 && gpsStationClose(showT.floatValue) > GPS_STATION_FRONT_T }
     }
     Box(modifier = modifier) {
-    if (GPS_STATION_3D && (scenario == 2 || stationWarm)) {
-        StationView3D(
-            clock = { clock.floatValue },
-            beacon = { gpsHelpersOut(showT.floatValue) },
-            alpha = { stationK.floatValue * gpsStationFade(if (linkMode == 2) showT.floatValue else -1f) * (1f - gpsSmooth(zoomT() * 2.5f)) },
-            slide = { gpsStationSlide(if (linkMode == 2) showT.floatValue else -1f) * GPS_SLIDE_W },
-            scale = { gpsStationScale(if (linkMode == 2) showT.floatValue else -1f) },
-            lift = { gpsStationLift(if (linkMode == 2) showT.floatValue else -1f) },
-            yaw = { gpsStationYaw(if (linkMode == 2) showT.floatValue else -1f) },
-            modifier = Modifier.fillMaxSize().zIndex(if (stationFront) 2f else 0f)
-        )
-    }
     Canvas(
         modifier = Modifier.fillMaxSize().zIndex(1f).pointerInput(Unit) {
             detectDragGestures(
