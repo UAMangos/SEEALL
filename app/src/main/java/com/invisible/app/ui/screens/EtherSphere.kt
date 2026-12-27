@@ -1,6 +1,11 @@
 package com.invisible.app.ui.screens
 
+import android.content.Context
 import android.graphics.RuntimeShader
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -39,6 +44,8 @@ half4 main(float2 p) {
 
 private const val DOTS = 420
 private const val STEPS = 72
+private const val STARS = 40
+private const val BARS = 56
 /** Цвета шара во время прослушивания, по 6 секунд на переход. */
 private val AIR_COLORS = listOf(Color(0xFF26F29E), Color(0xFF38E1FF), Color(0xFF7C8CFF), Color(0xFFD478FF), Color(0xFFFF5CA8), Color(0xFFFFC247))
 
@@ -88,6 +95,8 @@ internal fun EtherSphere(
     val onAirFlag by rememberUpdatedState(flag)
     val home by rememberUpdatedState(remember(flag) { flagPoint(flag) })
 
+    val lean = rememberLean()
+
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
         Spacer(Modifier.fillMaxSize().padding(bottom = 30.dp).drawWithCache {
             val r = min(size.width * 0.40f, size.height * 0.36f)
@@ -130,6 +139,21 @@ internal fun EtherSphere(
             var hunting = 0f      // плавное появление и угасание поиска
             var press = 0f        // залп в момент нажатия SCAN
             var wasHunt = false
+            // эквалайзер и звёзды-штрихи: буферы выделяются один раз на размер
+            val eqBack = Array(3) { FloatArray(BARS * 4) }
+            val eqFront = Array(3) { FloatArray(BARS * 4) }
+            val nBack = IntArray(3)
+            val nFront = IntArray(3)
+            val eq = FloatArray(BARS)
+            val halfDish = Offset(dishW, dishW * 0.24f)
+            val shine = Brush.radialGradient(
+                listOf(Color(0xAAFFF6DC), Color(0x22FFF6DC), Color.Transparent),
+                center = dish - Offset(dishW * 0.35f, dishW * 0.08f), radius = dishW * 0.7f
+            )
+            val bowl = Brush.radialGradient(
+                listOf(Color(0xFF2A1A0E), Color(0xAA3A2416), Color(0x22F3E0BB)),
+                center = dish + Offset(dishW * 0.1f, dishW * 0.05f), radius = dishW * 0.85f
+            )
             val tc = cos(0.38f)
             val ts = sin(0.38f)
 
@@ -138,7 +162,7 @@ internal fun EtherSphere(
                 val dt = (t - last).coerceIn(0f, 0.05f)
                 last = t
                 pace += ((if (receiverAt != null) 0f else 1f) - pace) * (dt * 2f).coerceAtMost(1f)
-                spin += dt * 0.3f * pace
+                spin += dt * (0.3f * pace + hunting * hunting * 3.2f) // гиперпрыжок с мягким торможением
                 hunting += ((if (hunt) 1f else 0f) - hunting) * (1f - exp(-dt * 5f))
                 if (hunt && !wasHunt) press = 1f
                 wasHunt = hunt
@@ -155,12 +179,66 @@ internal fun EtherSphere(
                 if (on && !was) burst = 1f // момент установления связи
                 was = on
                 burst = (burst - dt * 0.8f).coerceAtLeast(0f)
-                // мерцающие звёзды эфира
-                for (i in 0 until 40) {
-                    val sx = (i * 0.618034f % 1f) * size.width
-                    val sy = (i * 0.754877f % 1f) * size.height * 0.8f
-                    drawCircle(Color.White, dot * 0.35f, Offset(sx, sy), alpha = 0.15f + 0.35f * abs(sin(t * 1.3f + i)))
+                // наклон телефона сдвигает слои на разную глубину
+                val lx = lean.value.x
+                val ly = lean.value.y
+                val px0 = 1.dp.toPx()
+
+                // звёзды: при поиске вытягиваются в штрихи от центра шара
+                for (i in 0 until STARS) {
+                    val sx = (i * 0.618034f % 1f) * size.width + lx * px0 * 3f
+                    val sy = (i * 0.754877f % 1f) * size.height * 0.8f + ly * px0 * 3f
+                    val glow = 0.15f + 0.35f * abs(sin(t * 1.3f + i))
+                    if (hunting < 0.02f) drawCircle(Color.White, dot * 0.35f, Offset(sx, sy), alpha = glow)
+                    else {
+                        val dx = sx - c.x
+                        val dy = sy - c.y
+                        val run = (t * 1.4f + i * 0.137f) % 1f
+                        val from = 1f + run * hunting * 0.6f
+                        val to = from + hunting * (0.08f + 0.3f * run)
+                        drawLine(
+                            Color.White, Offset(c.x + dx * from, c.y + dy * from), Offset(c.x + dx * to, c.y + dy * to),
+                            dot * 0.45f, StrokeCap.Round, alpha = (glow + 0.4f * hunting * run).coerceAtMost(1f)
+                        )
+                    }
                 }
+
+                // эквалайзер на орбите: столбики по спектру, симметрично слева и справа
+                nBack.fill(0)
+                nFront.fill(0)
+                for (i in 0 until BARS) {
+                    val half = if (i < BARS / 2) i else BARS - 1 - i
+                    val idle = 0.06f + 0.04f * sin(t * 2f + half * 0.5f)
+                    val want = max(idle, sound(half / (BARS / 2 - 1f)).coerceIn(0f, 1f) * k)
+                    // вверх быстро, вниз плавно
+                    eq[i] += (want - eq[i]) * (dt * (if (want > eq[i]) 25f else 7f)).coerceAtMost(1f)
+                    val ang = i * TAU / BARS + t * 0.12f
+                    val ex = c.x + lx * px0 * 6f + r * 1.22f * cos(ang)
+                    val ey = c.y + ly * px0 * 6f + r * 0.36f * sin(ang)
+                    val g = i * 3 / BARS
+                    val near = sin(ang) >= 0f
+                    val buf = if (near) eqFront[g] else eqBack[g]
+                    var n = if (near) nFront[g] else nBack[g]
+                    buf[n++] = ex
+                    buf[n++] = ey
+                    buf[n++] = ex
+                    buf[n++] = ey - r * (0.03f + 0.34f * eq[i])
+                    if (near) nFront[g] = n else nBack[g] = n
+                }
+                val nativeEq = drawContext.canvas.nativeCanvas
+                eqPaint.strokeWidth = thick
+                for (g in 0 until 3) {
+                    eqPaint.color = lerp(SAT_COLORS[g], wave, 0.35f).copy(alpha = 0.3f + 0.15f * k).toArgb()
+                    nativeEq.drawLines(eqBack[g], 0, nBack[g], eqPaint)
+                }
+
+                // точка станции: своя для каждого названия
+                val h = (name?.hashCode() ?: 0) and 0x7fffffff
+                val tx = (aimAt ?: home)?.let { c.x + it.x * r } ?: (c.x + r * (-0.5f + (h % 100) / 100f))
+                val ty = (aimAt ?: home)?.let { c.y + it.y * r } ?: (c.y - r * (0.1f + (h / 100 % 50) / 100f))
+
+                val native = drawContext.canvas.nativeCanvas
+                translate(lx * px0 * 6f, ly * px0 * 6f) {
                 drawCircle(orb, r * 1.45f, c)
 
                 var nf = 0
@@ -175,7 +253,6 @@ internal fun EtherSphere(
                     if (y * ts + z * tc > 0f) { front[nf++] = sx; front[nf++] = sy } else { back[nb++] = sx; back[nb++] = sy }
                 }
 
-                val native = drawContext.canvas.nativeCanvas
                 dotPaint.strokeWidth = dot * 0.7f
                 dotPaint.color = lerp(Color(0xFFFFC878), air, k).copy(alpha = 0.25f).toArgb()
                 native.drawPoints(back, 0, nb, dotPaint)
@@ -225,11 +302,6 @@ internal fun EtherSphere(
                 )
                 if (k > 0.02f && bass > 0.55f) drawCircle(GREEN_WAVE, r * (1.04f + bass * 0.1f), c, alpha = (bass - 0.55f) * k, style = bassLine)
 
-                // точка станции: своя для каждого названия
-                val h = (name?.hashCode() ?: 0) and 0x7fffffff
-                val tx = (aimAt ?: home)?.let { c.x + it.x * r } ?: (c.x + r * (-0.5f + (h % 100) / 100f))
-                val ty = (aimAt ?: home)?.let { c.y + it.y * r } ?: (c.y - r * (0.1f + (h / 100 % 50) / 100f))
-
                 // услышанные страны и маяк текущего спота: направление от Киева
                 flagPaint.textSize = r * 0.14f
                 for (i in flags.indices) {
@@ -254,6 +326,21 @@ internal fun EtherSphere(
                     drawOval(Color.White, ring, oval, alpha = 0.8f * hunting, style = thinLine)
                 }
 
+                for (g in 0 until 3) {
+                    eqPaint.color = lerp(SAT_COLORS[g], wave, 0.35f).copy(alpha = 0.65f + 0.3f * k).toArgb()
+                    // координаты уже учитывают наклон, поэтому общий сдвиг здесь снимаем
+                    translate(-lx * px0 * 6f, -ly * px0 * 6f) {
+                        drawContext.canvas.nativeCanvas.drawLines(eqFront[g], 0, nFront[g], eqPaint)
+                    }
+                }
+                } // конец слоя шара
+
+                // тень под тарелкой уходит в сторону, противоположную наклону
+                drawOval(
+                    Color.Black, Offset(c.x - r * 0.72f - lx * px0 * 8f, size.height - r * 0.12f),
+                    Size(r * 1.44f, r * 0.2f), alpha = 0.35f
+                )
+
                 // основание тарелки
                 for (i in 0..2) {
                     val w = r * (0.78f - i * 0.2f)
@@ -269,19 +356,21 @@ internal fun EtherSphere(
                 val rad = Math.toRadians(tilt.toDouble()).toFloat()
                 val tip = Offset(dish.x + sin(rad) * dishW * 0.55f, dish.y - cos(rad) * dishW * 0.55f)
 
+                val bx = tx + lx * px0 * 6f // точка станции на сдвинутом шаре
+                val by = ty + ly * px0 * 6f
                 if (k > 0.02f) {
-                    val mx = (tx + tip.x) / 2 + r * 0.75f
-                    val my = (ty + tip.y) / 2
+                    val mx = (bx + tip.x) / 2 + r * 0.75f
+                    val my = (by + tip.y) / 2
                     // плавные импульсы бегут от глобуса вниз к тарелке
                     beam.rewind()
-                    beam.moveTo(tx, ty)
+                    beam.moveTo(bx, by)
                     for (n in 1..STEPS) {
                         val u = n / STEPS.toFloat()
                         val v = 1f - u
-                        val x = v * v * tx + 2 * v * u * mx + u * u * tip.x
-                        val y = v * v * ty + 2 * v * u * my + u * u * tip.y
-                        val gx = v * (mx - tx) + u * (tip.x - mx) // касательная к дуге
-                        val gy = v * (my - ty) + u * (tip.y - my)
+                        val x = v * v * bx + 2 * v * u * mx + u * u * tip.x
+                        val y = v * v * by + 2 * v * u * my + u * u * tip.y
+                        val gx = v * (mx - bx) + u * (tip.x - mx) // касательная к дуге
+                        val gy = v * (my - by) + u * (tip.y - my)
                         val len = sqrt(gx * gx + gy * gy).coerceAtLeast(1f)
                         var pulse = 0f
                         for (i in 0 until 3) {
@@ -296,14 +385,15 @@ internal fun EtherSphere(
                     for (i in 0 until 3) {
                         val u = (t * 0.35f + i / 3f) % 1f
                         val v = 1f - u
-                        val p = Offset(v * v * tx + 2 * v * u * mx + u * u * tip.x, v * v * ty + 2 * v * u * my + u * u * tip.y)
+                        val p = Offset(v * v * bx + 2 * v * u * mx + u * u * tip.x, v * v * by + 2 * v * u * my + u * u * tip.y)
                         val soft = sin(u * PI.toFloat()) * k
                         drawCircle(wave, dot * 5f * (1f + bass), p, alpha = 0.25f * soft)
                         drawCircle(Color.White, dot * 1.2f, p, alpha = 0.8f * soft)
                     }
-                    drawCircle(wave, dot * 2.2f * (1f + bass), Offset(tx, ty), alpha = k)
+                    drawCircle(wave, dot * 2.2f * (1f + bass), Offset(bx, by), alpha = k)
                 }
 
+                translate(lx * px0 * 6f, ly * px0 * 6f) {
                 // флаг страны, которая сейчас в эфире: отсюда начинается волна
                 onAirFlag?.let { f ->
                     if (k > 0.02f) {
@@ -332,6 +422,7 @@ internal fun EtherSphere(
                     native.drawText("📡", ear.x, ear.y + r * 0.05f, flagPaint)
                     if (known) native.drawText("🎙", tx, ty - r * 0.14f, flagPaint)
                 }
+                }
 
                 // разноцветные волны летят из тарелки по эфиру
                 if (hunting > 0.01f) for (i in 0 until 5) {
@@ -344,13 +435,79 @@ internal fun EtherSphere(
                 }
 
                 rotate(tilt, dish) {
-                    val top = Offset(dish.x - dishW, dish.y - dishW * 0.24f)
+                    val top = dish - halfDish
+                    val face = Size(dishW * 2, dishW * 0.48f)
                     drawArc(metal, 0f, 180f, true, Offset(top.x, dish.y - dishW * 0.45f), Size(dishW * 2, dishW * 0.9f))
-                    drawOval(metal, top, Size(dishW * 2, dishW * 0.48f))
-                    drawOval(Color(0x553A2416), Offset(dish.x - dishW * 0.68f, dish.y - dishW * 0.15f), Size(dishW * 1.36f, dishW * 0.32f))
+                    drawOval(metal, top, face)
+                    drawOval(bowl, Offset(dish.x - dishW * 0.9f, dish.y - dishW * 0.2f), Size(dishW * 1.8f, dishW * 0.42f))
+                    // параболические рёбра и кольца
+                    for (i in 0 until 12) {
+                        val ang = i * TAU / 12
+                        drawLine(
+                            Color(0xFFF3E0BB), dish + Offset(0f, dishW * 0.07f),
+                            Offset(dish.x + dishW * 0.9f * cos(ang), dish.y + dishW * 0.21f * sin(ang)), px0, alpha = 0.3f
+                        )
+                    }
+                    for (i in 1..2) {
+                        val q = i / 3f
+                        drawOval(
+                            Color(0xFFF3E0BB), Offset(dish.x - dishW * q, dish.y + dishW * (0.07f * (1f - q) - 0.22f * q)),
+                            Size(dishW * 2 * q, dishW * 0.44f * q), alpha = 0.25f, style = thinLine
+                        )
+                    }
+                    drawOval(shine, top, face)
+                    drawOval(Color(0xFFFFF6DC), top, face, alpha = 0.8f, style = thinLine)
+                    // блик бежит по краю тарелки
+                    val glint = (t * 0.7f + lx) % TAU
+                    drawCircle(Color.White, dot * 1.3f, Offset(dish.x + dishW * cos(glint), dish.y + dishW * 0.24f * sin(glint)), alpha = 0.7f)
+                    // принятый луч вспыхивает в чаше
+                    if (k > 0.02f) {
+                        val hit = 0.6f + 0.4f * sin(t * 9f) + bass * 0.5f
+                        drawOval(
+                            wave, Offset(dish.x - dishW * 0.7f, dish.y - dishW * 0.16f), Size(dishW * 1.4f, dishW * 0.32f),
+                            alpha = (0.3f * hit * k).coerceIn(0f, 1f)
+                        )
+                    }
                     drawLine(Color(0xFFF3E0BB), dish, Offset(dish.x, dish.y - dishW * 0.55f), thick)
                     val lamp = if (seek && sin(t * 10f) < 0f) Color(0xFF6B3B10) else wave
                     drawCircle(lamp, dot * 2f, Offset(dish.x, dish.y - dishW * 0.55f))
+                }
+
+                // свет бежит от облучателя вниз по мачте и растекается неоном к табло
+                if (k > 0.02f) {
+                    drawCircle(wave, dot * (6f + 3f * bass), tip, alpha = 0.3f * k)
+                    drawCircle(Color.White, dot * 1.6f, tip, alpha = 0.9f * k)
+                    val foot = Offset(dish.x, size.height - r * 0.08f)
+                    for (i in 0 until 3) {
+                        val p = (t * 0.9f + i / 3f) % 1f
+                        if (p < 0.5f) {
+                            val at = dish + (foot - dish) * (p * 2f)
+                            drawCircle(wave, dot * 3.5f, at, alpha = 0.35f * k)
+                            drawCircle(Color.White, dot, at, alpha = k)
+                        } else {
+                            val q = (p - 0.5f) * 2f
+                            val reach = size.width * 0.5f * q
+                            val tail = reach * 0.6f
+                            for (side in -1..1 step 2) {
+                                val from = Offset(foot.x + side * tail, foot.y + r * 0.08f * q)
+                                val to = Offset(foot.x + side * reach, foot.y + r * 0.08f * q)
+                                drawLine(wave, from, to, thick * 3f, StrokeCap.Round, alpha = 0.25f * (1f - q) * k)
+                                drawLine(wave, from, to, thick, StrokeCap.Round, alpha = (1f - q) * k)
+                            }
+                        }
+                    }
+                }
+
+                // захват станции: прицел сжимается в точку после прыжка
+                if (burst > 0f) {
+                    val at = Offset(tx + lx * px0 * 6f, ty + ly * px0 * 6f)
+                    val ring = r * (0.1f + 0.55f * burst * burst)
+                    rotate(burst * 180f, at) {
+                        for (i in 0 until 4) drawArc(
+                            Color.White, i * 90f + 20f, 50f, false, Offset(at.x - ring, at.y - ring), Size(ring * 2, ring * 2),
+                            alpha = (burst * 3f).coerceAtMost(1f), style = thickLine
+                        )
+                    }
                 }
             }
         })
@@ -359,6 +516,36 @@ internal fun EtherSphere(
             color = if (linked && !scanning) GREEN_WAVE else AMBER_WAVE, fontSize = 13.sp
         )
     }
+}
+
+private val eqPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+    strokeCap = android.graphics.Paint.Cap.ROUND
+}
+
+/** Наклон телефона −1..1 относительно привычного положения в руке: для лёгкого параллакса. */
+@Composable
+private fun rememberLean(): State<Offset> {
+    val context = LocalContext.current
+    val lean = remember { mutableStateOf(Offset.Zero) }
+    DisposableEffect(Unit) {
+        val manager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val sensor = manager.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val listener = object : SensorEventListener {
+            var base: Offset? = null
+            override fun onSensorChanged(e: SensorEvent) {
+                val now = Offset(e.values[0] / 9.81f, e.values[1] / 9.81f)
+                // «ноль» медленно подстраивается под то, как держат телефон
+                val zero = (base ?: now).let { it + (now - it) * 0.01f }
+                base = zero
+                val want = Offset(((zero.x - now.x) * 3f).coerceIn(-1f, 1f), ((now.y - zero.y) * 3f).coerceIn(-1f, 1f))
+                lean.value += (want - lean.value) * 0.15f
+            }
+            override fun onAccuracyChanged(s: Sensor?, accuracy: Int) = Unit
+        }
+        sensor?.let { manager.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        onDispose { manager.unregisterListener(listener) }
+    }
+    return lean
 }
 
 private val flagPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
