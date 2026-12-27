@@ -144,16 +144,21 @@ internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modi
     }
 }
 
-/** Небольшая круглая объёмная кнопка-сердечко. */
+private const val HEART_SCALE = 0.55f
+
+/** Маленькая объёмная кнопка-сердечко. */
 @Composable
 internal fun HeartKey(liked: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     Spacer(
         modifier.size(40.dp).clickable(source, null, onClick = onClick).drawWithCache {
-            val w = size.width
-            val h = size.height
-            val depth = 3.dp.toPx()
+            // сам значок маленький, а зона нажатия остаётся прежней, чтобы попадать пальцем
+            val w = size.width * HEART_SCALE
+            val h = size.height * HEART_SCALE
+            val left = (size.width - w) / 2
+            val top = (size.height - h) / 2
+            val depth = 2.dp.toPx()
             val heart = androidx.compose.ui.graphics.Path().apply {
                 moveTo(w * 0.5f, h * 0.88f)
                 cubicTo(w * 0.12f, h * 0.62f, 0f, h * 0.42f, w * 0.06f, h * 0.24f)
@@ -170,12 +175,12 @@ internal fun HeartKey(liked: Boolean, modifier: Modifier = Modifier, onClick: ()
             val rim = Stroke(1.5.dp.toPx())
             onDrawBehind {
                 val dy = if (pressed) depth * 0.8f else 0f
-                drawContext.transform.translate(0f, depth)
+                drawContext.transform.translate(left, top + depth)
                 drawPath(heart, Color(0xFF7A1C20))
                 drawContext.transform.translate(0f, dy - depth)
                 drawPath(heart, face)
                 drawPath(heart, Color(0xFFFFF6DC), style = rim)
-                drawContext.transform.translate(0f, -dy)
+                drawContext.transform.translate(-left, -top - dy)
             }
         }
     )

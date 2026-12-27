@@ -89,7 +89,7 @@ internal fun EtherSphere(
     val home by rememberUpdatedState(remember(flag) { flagPoint(flag) })
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-        Spacer(Modifier.fillMaxSize().padding(bottom = 18.dp).drawWithCache {
+        Spacer(Modifier.fillMaxSize().padding(bottom = 30.dp).drawWithCache {
             val r = min(size.width * 0.40f, size.height * 0.36f)
             val c = Offset(size.width / 2, r * 1.15f)
             val dishW = r * 0.46f
@@ -355,7 +355,7 @@ internal fun EtherSphere(
             }
         })
         Text(
-            when { scanning -> "Ищу волну…"; linked -> "Связь установлена"; busy -> "Подключаюсь…"; else -> "Эфир ждёт" },
+            when { scanning -> "ищу волну…"; linked -> "связь установлена"; busy -> "подключаюсь…"; else -> "эфир ждёт" },
             color = if (linked && !scanning) GREEN_WAVE else AMBER_WAVE, fontSize = 13.sp
         )
     }
