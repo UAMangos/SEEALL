@@ -149,28 +149,36 @@ internal fun PianoKey(text: String, selected: Boolean, modifier: Modifier = Modi
 internal fun HeartKey(liked: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    Box(
+    Spacer(
         modifier.size(40.dp).clickable(source, null, onClick = onClick).drawWithCache {
-            val depth = 4.dp.toPx()
-            val r = (size.minDimension - depth) / 2
-            val top = if (pressed) depth * 0.8f else 0f
-            val center = Offset(size.width / 2, r + top)
+            val w = size.width
+            val h = size.height
+            val depth = 3.dp.toPx()
+            val heart = androidx.compose.ui.graphics.Path().apply {
+                moveTo(w * 0.5f, h * 0.88f)
+                cubicTo(w * 0.12f, h * 0.62f, 0f, h * 0.42f, w * 0.06f, h * 0.24f)
+                cubicTo(w * 0.14f, h * 0.02f, w * 0.42f, h * 0.02f, w * 0.5f, h * 0.24f)
+                cubicTo(w * 0.58f, h * 0.02f, w * 0.86f, h * 0.02f, w * 0.94f, h * 0.24f)
+                cubicTo(w, h * 0.42f, w * 0.88f, h * 0.62f, w * 0.5f, h * 0.88f)
+                close()
+            }
             val face = Brush.verticalGradient(
-                if (liked) listOf(Color(0xFFFFF0C2), Color(0xFFFFB637), Color(0xFFE07B12))
+                if (liked) listOf(Color(0xFFFF8FA3), Color(0xFFFF2D55), Color(0xFFB0002A))
                 else listOf(Color(0xFFFFFFFF), Color(0xFFF0DFB8), Color(0xFFC39F66)),
-                top, top + r * 2
+                0f, h
             )
             val rim = Stroke(1.5.dp.toPx())
             onDrawBehind {
-                drawCircle(Color(0xFF7A3C10), r, Offset(size.width / 2, r + depth))
-                drawCircle(face, r, center)
-                drawCircle(Color(0xFFFFF6DC), r - 1f, center, style = rim)
+                val dy = if (pressed) depth * 0.8f else 0f
+                drawContext.transform.translate(0f, depth)
+                drawPath(heart, Color(0xFF7A1C20))
+                drawContext.transform.translate(0f, dy - depth)
+                drawPath(heart, face)
+                drawPath(heart, Color(0xFFFFF6DC), style = rim)
+                drawContext.transform.translate(0f, -dy)
             }
-        }.padding(bottom = 4.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(if (liked) "♥" else "♡", color = Color(0xFF2A1408), fontSize = 18.sp)
-    }
+        }
+    )
 }
 
 /** Радиоволны по бокам надписи, пока идёт поиск. */

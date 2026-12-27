@@ -121,7 +121,7 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         live = true
         liveSince = SystemClock.elapsedRealtime()
         synth.stop()
-        status = "В эфире: ${server?.name}"
+        status = "Приёмник: ${server?.name}"
     }
 
     private fun failed(reason: String) {
@@ -222,8 +222,9 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
     /** Идёт вверх по участкам режима и останавливается на живом голосе; следующий запуск продолжает. */
     fun scan(receivers: List<Kiwi>) {
         if (scanning) return stopScan()
-        // выключенное радио всегда начинает с украинского приёмника
-        if (!on) (receivers.firstOrNull { it.country == "Украина" } ?: receivers.firstOrNull())?.let { connect(it, receivers) }
+        // выключенное радио начинает с приёмника выбранной страны
+        // список начинается с выбранной страны: прежний приёмник берём, только если он из неё же
+        if (!on) (server?.takeIf { it.country == receivers.firstOrNull()?.country } ?: receivers.firstOrNull())?.let { connect(it, receivers) }
         if (!on) return
         // после найденного голоса — дальше, иначе начиная с частоты на табло
         var from = if (found) khz else khz - 1.0
@@ -235,9 +236,7 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
             while (true) {
                 while (!live) delay(200)
                 val band = mode
-                var target = nextStep(band, from)
-                // «ЭФИР» включён: частоты выше прохождения пропускаем и начинаем участки сначала
-                Ether.limitKhz?.let { if (target > it) target = nextStep(band, 0.0) }
+                val target = nextStep(band, from)
                 val call = cluster.firstOrNull { kotlin.math.abs(it.khz - target) <= 2.0 }?.label.orEmpty()
                 apply(target)
                 dx = findDx(call)

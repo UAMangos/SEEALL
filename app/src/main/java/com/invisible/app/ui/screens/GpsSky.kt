@@ -11,6 +11,11 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +26,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -135,6 +144,9 @@ private fun SkyDome(sats: List<SkySat>, line: String, onClose: () -> Unit) {
         val a = Math.toRadians((s.azimuth - heading).toDouble()).toFloat()
         return Offset(w / 2 + r * sin(a), h / 2 - r * cos(a))
     }
+    val sweep = rememberInfiniteTransition(label = "radar").animateFloat(
+        0f, 360f, infiniteRepeatable(tween(4000, easing = LinearEasing)), label = "sweep"
+    )
     Column(
         Modifier.fillMaxSize().background(Color(0xFF04070D)).systemBarsPadding().padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -151,19 +163,50 @@ private fun SkyDome(sats: List<SkySat>, line: String, onClose: () -> Unit) {
             }
         ) {
             val radius = size.minDimension * 0.45f
-            val ring = Color(0xFF2A4A5A)
-            for (k in 1..3) drawCircle(ring, radius * k / 3f, style = Stroke(1.dp.toPx()))
-            // красная метка — север
-            val north = Math.toRadians(-heading.toDouble()).toFloat()
-            drawCircle(Color(0xFFFF4D4D), 5.dp.toPx(), center + Offset(radius * sin(north), -radius * cos(north)))
+            val cyan = Color(0xFF5CE0E8)
+            val turn = sweep.value
+            drawCircle(Brush.radialGradient(listOf(Color(0xFF123A55), Color(0xFF071421)), center, radius), radius)
+            // вращающийся луч радара
+            for (i in 0 until 24) drawArc(cyan, turn - i * 3f - 90f, 3f, true, center - Offset(radius, radius),
+                Size(radius * 2, radius * 2), alpha = 0.22f * (1f - i / 24f))
+            for (k in 1..3) drawCircle(cyan, radius * k / 3f, alpha = 0.35f, style = Stroke(1.dp.toPx()))
+            drawCircle(Color.White, 5.dp.toPx())
+            val paint = android.graphics.Paint().apply {
+                isAntiAlias = true
+                textAlign = android.graphics.Paint.Align.CENTER
+                textSize = 13.sp.toPx()
+            }
+            fun label(text: String, at: Offset, color: Color) {
+                paint.color = color.toArgb()
+                drawContext.canvas.nativeCanvas.drawText(text, at.x, at.y + paint.textSize * 0.35f, paint)
+            }
+            label("вы", center + Offset(0f, 18.dp.toPx()), Color.White)
+            listOf("С", "В", "Ю", "З").forEachIndexed { i, name ->
+                val a = Math.toRadians((i * 90f - heading).toDouble()).toFloat()
+                val d = radius - 12.dp.toPx()
+                label(name, center + Offset(d * sin(a), -d * cos(a)), if (i == 0) Color(0xFFFF4D4D) else Color.White)
+            }
+            val pulse = (turn / 360f * 3f) % 1f
             for (s in sats) {
                 val p = place(s, size.width, size.height)
-                val color = systemColor(s.system).copy(alpha = (s.signal / 40f).coerceIn(0.3f, 1f))
-                if (s.used) drawCircle(color, 7.dp.toPx(), p)
-                else drawCircle(color, 6.dp.toPx(), p, style = Stroke(2.dp.toPx()))
-                if (picked == s.system to s.id) drawCircle(Color.White, 12.dp.toPx(), p, style = Stroke(1.5.dp.toPx()))
+                val color = systemColor(s.system)
+                drawCircle(color, (10f + 16f * pulse).dp.toPx(), p, alpha = 0.6f * (1f - pulse), style = Stroke(2.dp.toPx()))
+                if (s.used) drawLine(color, center, p, 2.dp.toPx(), alpha = 0.6f)
+                val u = 1.dp.toPx()
+                for (side in listOf(-1f, 1f)) drawRect(color, p + Offset(side * 10 * u - 5 * u, -3 * u), Size(10 * u, 6 * u))
+                drawCircle(if (s.used) color else Color(0xFF071421), 5 * u, p)
+                drawCircle(color, 5 * u, p, style = Stroke(2 * u))
+                if (picked == s.system to s.id) drawCircle(Color.White, 18 * u, p, style = Stroke(1.5f * u))
+                label("${s.system} ${s.id}", p + Offset(0f, 22 * u), color)
             }
         }
+        Text(
+            if (sats.count { it.used } >= 4) "Спутников достаточно, место определяется"
+            else "Для точного места нужно минимум 4 спутника. В помещении подойдите к окну.",
+            color = Color(0xFFFFC857), fontSize = 13.sp, textAlign = TextAlign.Center
+        )
+        Text("Центр — прямо над вами, край — горизонт. Луч от точки «вы» — спутник участвует в расчёте.",
+            color = Color(0xFF8FA8B8), fontSize = 12.sp, textAlign = TextAlign.Center)
         val chosen = sats.firstOrNull { picked == it.system to it.id }
         Text(
             when {

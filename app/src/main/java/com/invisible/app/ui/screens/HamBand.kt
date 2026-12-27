@@ -1,5 +1,7 @@
 package com.invisible.app.ui.screens
 
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,13 +34,7 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
     var bad by remember { mutableStateOf(false) }
     var list by remember { mutableStateOf(false) }
 
-    val receiverFlag = ham.server?.let { COUNTRY_FLAGS[it.country] }
-    LaunchedEffect(Ether.on, receiverFlag) {
-        while (Ether.on) {
-            Ether.update(receiverFlag)
-            kotlinx.coroutines.delay(15 * 60_000L)
-        }
-    }
+    var help by remember { mutableStateOf(false) }
     Box(Modifier.weight(1f)) {
     EtherSphere(
             linked = ham.live,
@@ -46,16 +42,39 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
             station = ham.server?.name,
             level = { ham.waterfall.levels.let { l -> l[(it * (l.size - 1)).toInt()] } },
             modifier = Modifier.fillMaxSize().then(grow),
-            rays = if (Ether.on) Ether.rays else emptyList(),
             scanning = ham.scanning,
             target = ham.dx?.let { Offset(it.x, it.y) },
             marks = ham.heard.map { Offset(it.x, it.y) to it.flag },
             // позывной найден — флаг его страны, иначе страна приёмника
             flag = ham.dx?.flag ?: ham.server?.let { COUNTRY_FLAGS[it.country] }
         )
-        if (Ether.on) Text(Ether.status, Modifier.align(Alignment.TopCenter).then(fade), color = GLOW, fontSize = 12.sp)
-        if (ham.canLike) HeartKey(ham.liked, Modifier.align(Alignment.BottomCenter).size(34.dp).then(fade)) { ham.like() }
+        Column(Modifier.align(Alignment.TopCenter).then(fade), horizontalAlignment = Alignment.CenterHorizontally) {
+            // объясняем, где стоит антенна: выбранная страна может быть без свободного приёмника
+            ham.server?.takeIf { ham.on }?.let { k ->
+                Text(
+                    if (k.country != vm.country) "${vm.country}: свободного приёмника нет, слушаю через: ${k.country}"
+                    else "Антенна: ${k.country}. Слышны станции из разных стран",
+                    color = GLOW, fontSize = 12.sp
+                )
+            }
+        }
+        if (ham.canLike) HeartKey(ham.liked, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp).size(44.dp).then(fade)) { ham.like() }
     }
+    if (help) AlertDialog(
+        onDismissRequest = { help = false },
+        title = { Text("Как пользоваться") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                items(HELP) { (name, about) ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                        Text(name, fontSize = 18.sp, color = GLOW)
+                        Text(about, fontSize = 15.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = { PianoKey("Закрыть", false, Modifier.widthIn(min = 120.dp)) { help = false } }
+    )
     // размеры текста заданы в dp: крупный системный шрифт не выталкивает цифры из циферблата
     val density = LocalDensity.current
     val digits = with(density) { 27.dp.toSp() }
@@ -99,10 +118,10 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
             // зелёная — выбранный режим и частота на его участке
             PianoKey(m.uppercase(), chosen, Modifier.height(44.dp).weight(1f), green = chosen && inRange(m, ham.khz)) { ham.force(m) }
         }
-        PianoKey("ЭФИР", Ether.on, Modifier.height(44.dp).weight(1f), green = Ether.on) { Ether.on = !Ether.on }
+        PianoKey("HELP", help, Modifier.height(44.dp).weight(1f)) { help = true }
     }
     Row(Modifier.fillMaxWidth().then(fade), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PianoKey("SCAN", ham.scanning, Modifier.weight(1f), waves = ham.scanning) { ham.scan(vm.allReceivers) }
+        PianoKey("SCAN", ham.scanning, Modifier.weight(1f), waves = ham.scanning) { ham.scan(vm.preferred) }
         PianoKey("Приёмники", false, Modifier.weight(1.3f)) { list = true }
         PianoKey(if (ham.on) "■ СТОП" else "▶ ПУСК", ham.on, Modifier.weight(1f)) { ham.toggle(vm.allReceivers) }
     }
@@ -156,3 +175,15 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
         )
     }
 }
+
+private val HELP = listOf(
+    "LSB — нижняя боковая полоса" to "Голос радиолюбителей на низких частотах, обычно ниже 10 МГц (диапазоны 80 и 40 метров).",
+    "USB — верхняя боковая полоса" to "Голос выше 10 МГц (20, 17, 15 метров и выше). Это не компьютерный разъём USB.",
+    "AM — амплитудная модуляция" to "Обычный радиоприём: вещательные станции. Звук полнее, но занимает больше места в эфире.",
+    "Почему голос «крякает»" to "Выбрана не та полоса или частота чуть сбита. Переключите LSB или USB.",
+    "Страна вверху" to "Где стоит антенна приёмника, а не откуда говорят. Через одну антенну слышны разные страны.",
+    "SCAN" to "Идёт по частотам выбранного режима и останавливается, когда находит голос. Иногда в эфире тихо.",
+    "▶ ПУСК и ■ СТОП" to "Включить и выключить приёмник.",
+    "Табло с частотой" to "Нажмите, чтобы ввести частоту вручную.",
+    "Сердечко" to "Запомнить частоту."
+)

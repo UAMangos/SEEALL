@@ -73,10 +73,8 @@ internal fun EtherSphere(
     scanning: Boolean = false,
     target: Offset? = null,
     marks: List<Pair<Offset, String>> = emptyList(),
-    flag: String? = null,
-    rays: List<EtherRay> = emptyList()
+    flag: String? = null
 ) {
-    val ether by rememberUpdatedState(rays)
     val time = frameSeconds()
     val on by rememberUpdatedState(linked)
     val seek by rememberUpdatedState(busy)
@@ -297,28 +295,6 @@ internal fun EtherSphere(
                         drawCircle(Color.White, dot * 1.2f, p, alpha = 0.8f * soft)
                     }
                     drawCircle(wave, dot * 2.2f * (1f + bass), Offset(tx, ty), alpha = k)
-                }
-
-                // «ЭФИР»: дуги прохождения, чем выше МПЧ, тем ярче; при SCAN подсвечивается по одной
-                val arcs = ether
-                for (n in arcs.indices) {
-                    val ray = arcs[n]
-                    val power = ((ray.muf - 5f) / 20f).coerceIn(0.15f, 1f)
-                    val boost = if (hunt && (t / 1.5f).toInt() % arcs.size == n) 1.8f else 1f
-                    val x0 = c.x + ray.from.x * r
-                    val y0 = c.y + ray.from.y * r
-                    val x1 = c.x + ray.to.x * r
-                    val y1 = c.y + ray.to.y * r
-                    for (i in 0..24) {
-                        val u = i / 24f
-                        val v = 1f - u
-                        val p = Offset(
-                            v * v * x0 + 2 * v * u * (x0 + x1) / 2 + u * u * x1,
-                            v * v * y0 + 2 * v * u * ((y0 + y1) / 2 - r * 0.25f) + u * u * y1
-                        )
-                        val run = 0.5f + 0.5f * sin(u * 12f - t * 4f)
-                        drawCircle(Color(0xFF6BFFB0), dot * boost * (0.6f + run), p, alpha = (power * boost * (0.35f + 0.5f * run)).coerceAtMost(1f))
-                    }
                 }
 
                 // флаг страны, которая сейчас в эфире: отсюда начинается волна

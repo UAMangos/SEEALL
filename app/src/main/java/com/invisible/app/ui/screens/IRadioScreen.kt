@@ -169,7 +169,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                         }
                     }
                     val liked = station != null && station.url in vm.favorites
-                    if (station != null) HeartKey(liked, Modifier.align(Alignment.BottomCenter).size(34.dp).then(fade)) { vm.favorite(station) }
+                    if (station != null) HeartKey(liked, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp).size(44.dp).then(fade)) { vm.favorite(station) }
                 }
                 val title = if (vm.playing && vm.song.isNotEmpty()) "♪ ${vm.song} · ${station?.name}" else station?.name
                 DigitalDial(station?.freq, vm.message.ifEmpty { title ?: "${vm.land.title}: нажмите ▶" }, slide) { input = "" }

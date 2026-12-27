@@ -92,10 +92,7 @@ internal fun flagPoint(flag: String?): androidx.compose.ui.geometry.Offset? {
     return androidx.compose.ui.geometry.Offset(x, y)
 }
 
-internal fun flagLatLon(flag: String?): Pair<Double, Double>? =
-    TABLE.firstOrNull { it[1] == flag?.take(4) }?.let { it[3].toDouble() to it[4].toDouble() }
-
-internal fun fromKyiv(lat: Double, lon: Double): Pair<Float, Float> {
+private fun fromKyiv(lat: Double, lon: Double): Pair<Float, Float> {
     val a = 50.45 * PI / 180
     val b = lat * PI / 180
     val d = (lon - 30.52) * PI / 180
