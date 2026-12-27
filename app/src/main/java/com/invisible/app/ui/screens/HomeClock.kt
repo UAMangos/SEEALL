@@ -7,12 +7,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,7 +23,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.invisible.app.audio.AudioEngine
 import com.invisible.app.ui.theme.BodyStyle
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -35,12 +32,13 @@ import kotlinx.coroutines.delay
 
 private val DATE = DateTimeFormatter.ofPattern("EE, d MMMM", Locale("ru"))
 
-/** Цифровые часы с датой; по нажатию переворачиваются и показывают, сколько осталось до Нового года. */
+/** Цифровые часы с датой; каждые 3 секунды сами переворачиваются: время ↔ сколько осталось до Нового года. */
 @Composable
 internal fun HomeClock() {
     val owner = LocalLifecycleOwner.current
     var now by remember { mutableStateOf(ZonedDateTime.now()) }
-    var flipped by rememberSaveable { mutableStateOf(false) }
+    // сторона зависит от самого времени: 3 секунды часы, 3 секунды отсчёт
+    val flipped = (now.toEpochSecond() / 3) % 2 == 1L
     val angle by animateFloatAsState(if (flipped) 180f else 0f, spring(dampingRatio = 0.7f, stiffness = 120f), label = "flip")
     // тикаем только на видимом экране, ровно на границе секунды
     LaunchedEffect(owner) {
@@ -62,8 +60,7 @@ internal fun HomeClock() {
             }
             .clip(shape)
             .background(Brush.verticalGradient(listOf(Color(0xFF1B1650), Color(0xFF070519))))
-            .border(1.5.dp, Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.25f))), shape)
-            .clickable { AudioEngine.click(); flipped = !flipped },
+            .border(1.5.dp, Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.25f))), shape),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
