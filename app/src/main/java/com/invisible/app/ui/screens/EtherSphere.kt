@@ -73,8 +73,10 @@ internal fun EtherSphere(
     scanning: Boolean = false,
     target: Offset? = null,
     marks: List<Pair<Offset, String>> = emptyList(),
-    flag: String? = null
+    flag: String? = null,
+    link: Offset? = null
 ) {
+    val receiverAt by rememberUpdatedState(link)
     val time = frameSeconds()
     val on by rememberUpdatedState(linked)
     val seek by rememberUpdatedState(busy)
@@ -116,6 +118,10 @@ internal fun EtherSphere(
             val beamCore = Stroke(thick, cap = StrokeCap.Round)
             val waveLines = Array(8) { Stroke(thick * (0.8f + it / 7f), cap = StrokeCap.Round) }
             var k = 0f
+            // вращение копится отдельно, чтобы глобус мог плавно замереть
+            var spin = 0f
+            var lastT = 0f
+            var pace = 1f
             var last = 0f
             var burst = 0f
             var was = false
@@ -130,6 +136,10 @@ internal fun EtherSphere(
 
             onDrawBehind {
                 val t = time.value
+                val dt = (t - lastT).coerceIn(0f, 0.1f)
+                lastT = t
+                pace += ((if (receiverAt != null) 0f else 1f) - pace) * (dt * 2f).coerceAtMost(1f)
+                spin += dt * 0.3f * pace
                 val dt = (t - last).coerceIn(0f, 0.05f)
                 last = t
                 hunting += ((if (hunt) 1f else 0f) - hunting) * (1f - exp(-dt * 5f))
@@ -159,7 +169,7 @@ internal fun EtherSphere(
                 var nf = 0
                 var nb = 0
                 for (i in 0 until DOTS) {
-                    val a = lon[i] + t * 0.3f
+                    val a = lon[i] + spin
                     val x = cos(lat[i]) * sin(a)
                     val y = sin(lat[i])
                     val z = cos(lat[i]) * cos(a)
@@ -309,6 +319,21 @@ internal fun EtherSphere(
                         native.drawText(f, tx, ty + r * 0.05f, flagPaint)
                         flagPaint.alpha = 255
                     }
+                }
+
+                // связь: антенна приёмника и, если позывной известен, говорящий
+                receiverAt?.let { q ->
+                    val ear = Offset(c.x + q.x * r, c.y + q.y * r)
+                    val from = Offset(tx, ty)
+                    val known = onAirFlag != null
+                    for (i in 0 until 4) {
+                        val p = (t * 0.6f + i / 4f) % 1f
+                        if (known) drawCircle(Color(0xFF6BFFB0), dot * 2.2f, from + (ear - from) * p, alpha = 1f - p * 0.5f)
+                        else drawCircle(Color(0xFF6BFFB0), r * (0.1f + 0.3f * (1f - p)), ear, alpha = p * 0.8f, style = thinLine)
+                    }
+                    flagPaint.textSize = r * 0.13f
+                    native.drawText("📡", ear.x, ear.y + r * 0.05f, flagPaint)
+                    if (known) native.drawText("🎙", tx, ty - r * 0.14f, flagPaint)
                 }
 
                 // разноцветные волны летят из тарелки по эфиру

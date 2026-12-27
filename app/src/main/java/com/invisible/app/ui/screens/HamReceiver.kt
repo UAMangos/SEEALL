@@ -41,6 +41,15 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
     val liked get() = key in saved
     /** Сердечко видно после найденного голоса и на уже сохранённых частотах. */
     val canLike get() = found || liked
+    /** true — слушаем найденный голос: глобус замирает и показывает связь. */
+    val voiceFound get() = found && scanJob == null
+    /** Режимы, в участках которых радиолюбители недавно кого-то слышали. */
+    var liveModes by mutableStateOf(emptySet<String>()); private set
+
+    suspend fun refreshLive() {
+        val list = withContext(Dispatchers.IO) { spots.load() }
+        liveModes = listOf("lsb", "usb", "am").filter { m -> list.any { inRange(m, it.khz) } }.toSet()
+    }
     private val noise = NoiseFloor()
 
     fun like() {
@@ -227,7 +236,8 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
         if (!on) (server?.takeIf { it.country == receivers.firstOrNull()?.country } ?: receivers.firstOrNull())?.let { connect(it, receivers) }
         if (!on) return
         // после найденного голоса — дальше, иначе начиная с частоты на табло
-        var from = if (found) khz else khz - 1.0
+        var from = if (found) khz else rangeStart(mode) - 1.0
+        var silent = 0 // сколько режимов подряд пройдено без голоса
         found = false
         scanning = true
         scanJob = scope.launch {
@@ -237,18 +247,31 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
                 while (!live) delay(200)
                 val band = mode
                 val target = nextStep(band, from)
+                if (target <= from) {
+                    // участки режима кончились: переходим к следующему, после трёх останавливаемся
+                    if (++silent >= 3) break
+                    val order = listOf("lsb", "usb", "am")
+                    mode = order[(order.indexOf(band) + 1) % order.size]
+                    from = rangeStart(mode) - 1.0
+                    continue
+                }
                 val call = cluster.firstOrNull { kotlin.math.abs(it.khz - target) <= 2.0 }?.label.orEmpty()
                 apply(target)
                 dx = findDx(call)
                 spot = call.ifEmpty { "Поиск ${band.uppercase()}" }
                 val voice = listen()
-                if (band != mode) { from = khz - 1.0; continue } // режим сменили во время поиска
+                if (band != mode) { from = khz - 1.0; silent = 0; continue } // режим сменили во время поиска
                 if (voice == null) continue
                 from = target
                 if (voice) break
             }
             scanning = false
             scanJob = null
+            if (silent >= 3) {
+                dx = null
+                spot = "Сейчас тихо, попробуйте позже"
+                return@launch
+            }
             found = true
             dx?.let { d -> heard = (heard.filter { it.country != d.country } + d).takeLast(8) }
             spot = "Найден голос · $spot"

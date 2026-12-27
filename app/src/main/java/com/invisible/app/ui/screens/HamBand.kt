@@ -35,6 +35,12 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
     var list by remember { mutableStateOf(false) }
 
     var help by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            ham.refreshLive()
+            kotlinx.coroutines.delay(120_000)
+        }
+    }
     Box(Modifier.weight(1f)) {
     EtherSphere(
             linked = ham.live,
@@ -46,16 +52,18 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
             target = ham.dx?.let { Offset(it.x, it.y) },
             marks = ham.heard.map { Offset(it.x, it.y) to it.flag },
             // позывной найден — флаг его страны, иначе страна приёмника
-            flag = ham.dx?.flag ?: ham.server?.let { COUNTRY_FLAGS[it.country] }
+            flag = ham.dx?.flag ?: ham.server?.takeIf { !ham.voiceFound }?.let { COUNTRY_FLAGS[it.country] },
+            link = if (ham.voiceFound) ham.server?.let { flagPoint(COUNTRY_FLAGS[it.country]) } else null
         )
         Column(Modifier.align(Alignment.TopCenter).then(fade), horizontalAlignment = Alignment.CenterHorizontally) {
-            // объясняем, где стоит антенна: выбранная страна может быть без свободного приёмника
+            // кто говорит и через чью антенну слышим
             ham.server?.takeIf { ham.on }?.let { k ->
-                Text(
-                    if (k.country != vm.country) "${vm.country}: свободного приёмника нет, слушаю через: ${k.country}"
-                    else "Антенна: ${k.country}. Слышны станции из разных стран",
-                    color = GLOW, fontSize = 12.sp
+                if (ham.voiceFound) Text(
+                    ham.dx?.let { "Говорит: вероятно, ${it.country} ${it.flag}" } ?: "Кто говорит: неизвестно",
+                    color = Color.White, fontSize = 15.sp
                 )
+                Text("Слушаем через приёмник: ${k.country} ${COUNTRY_FLAGS[k.country].orEmpty()}", color = GLOW, fontSize = 13.sp)
+                if (k.country != vm.country) Text("${vm.country}: свободного приёмника нет", color = GLOW, fontSize = 12.sp)
             }
         }
         if (ham.canLike) HeartKey(ham.liked, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp).size(44.dp).then(fade)) { ham.like() }
@@ -116,7 +124,7 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
         listOf("lsb", "usb", "am").forEach { m ->
             val chosen = ham.mode == m
             // зелёная — выбранный режим и частота на его участке
-            PianoKey(m.uppercase(), chosen, Modifier.height(44.dp).weight(1f), green = chosen && inRange(m, ham.khz)) { ham.force(m) }
+            ModeKey(m.uppercase(), chosen, m in ham.liveModes, Modifier.height(44.dp).weight(1f)) { ham.force(m) }
         }
         PianoKey("HELP", help, Modifier.height(44.dp).weight(1f)) { help = true }
     }
@@ -146,9 +154,6 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
                 }
                 PianoKey(if (vm.updatingNodes) "Обновляем…" else "Обновить список узлов", vm.updatingNodes, Modifier.fillMaxWidth(), onClick = vm::updateNodes)
                 if (vm.nodesInfo.isNotEmpty()) Text(vm.nodesInfo, color = GLOW, fontSize = 12.sp)
-                PianoKey("Добавить свой приемник (URL)", false, Modifier.fillMaxWidth(), onClick = onAdd)
-                PianoKey("Все приёмники KiwiSDR", false, Modifier.fillMaxWidth()) { open("http://rx.kiwisdr.com") }
-                PianoKey("Каталог WebSDR в браузере", false, Modifier.fillMaxWidth()) { open("http://websdr.org") }
                 Text("Каталог узлов: зеркало AetherSDR", color = Color(0x99FFFFFF), fontSize = 12.sp)
                 Text("Споты: HamQTH.com", Modifier.clickable { open("https://www.hamqth.com") }, color = Color(0x99FFFFFF), fontSize = 12.sp)
             }
@@ -182,8 +187,22 @@ private val HELP = listOf(
     "AM — амплитудная модуляция" to "Обычный радиоприём: вещательные станции. Звук полнее, но занимает больше места в эфире.",
     "Почему голос «крякает»" to "Выбрана не та полоса или частота чуть сбита. Переключите LSB или USB.",
     "Страна вверху" to "Где стоит антенна приёмника, а не откуда говорят. Через одну антенну слышны разные страны.",
-    "SCAN" to "Идёт по частотам выбранного режима и останавливается, когда находит голос. Иногда в эфире тихо.",
+    "SCAN" to "Ищет голос в выбранном режиме. Если там тихо, переходит дальше: LSB, USB, AM. Полный проход занимает несколько минут.",
+    "Зелёная точка" to "Здесь недавно слышали радиолюбителей. Это подсказка, а не гарантия. Для AM таких данных нет.",
     "▶ ПУСК и ■ СТОП" to "Включить и выключить приёмник.",
     "Табло с частотой" to "Нажмите, чтобы ввести частоту вручную.",
     "Сердечко" to "Запомнить частоту."
 )
+
+/** Кнопка режима: выбранная оранжевая, остальные серые, зелёная точка — в участке есть активность. */
+@Composable
+private fun ModeKey(label: String, chosen: Boolean, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.clip(RoundedCornerShape(12.dp)).background(if (chosen) Color(0xFFFF9A2E) else Color(0xFF4A4A4A))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = if (chosen) Color(0xFF2A1408) else Color(0xFFD0D0D0), fontSize = 16.sp)
+        if (active) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(9.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xFF3DFF7A)))
+    }
+}
