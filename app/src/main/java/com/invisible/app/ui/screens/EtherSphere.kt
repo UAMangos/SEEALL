@@ -120,7 +120,6 @@ internal fun EtherSphere(
             var k = 0f
             // вращение копится отдельно, чтобы глобус мог плавно замереть
             var spin = 0f
-            var lastT = 0f
             var pace = 1f
             var last = 0f
             var burst = 0f
@@ -136,12 +135,10 @@ internal fun EtherSphere(
 
             onDrawBehind {
                 val t = time.value
-                val dt = (t - lastT).coerceIn(0f, 0.1f)
-                lastT = t
-                pace += ((if (receiverAt != null) 0f else 1f) - pace) * (dt * 2f).coerceAtMost(1f)
-                spin += dt * 0.3f * pace
                 val dt = (t - last).coerceIn(0f, 0.05f)
                 last = t
+                pace += ((if (receiverAt != null) 0f else 1f) - pace) * (dt * 2f).coerceAtMost(1f)
+                spin += dt * 0.3f * pace
                 hunting += ((if (hunt) 1f else 0f) - hunting) * (1f - exp(-dt * 5f))
                 if (hunt && !wasHunt) press = 1f
                 wasHunt = hunt
