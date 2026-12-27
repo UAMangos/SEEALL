@@ -49,6 +49,7 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
             level = { ham.waterfall.levels.let { l -> l[(it * (l.size - 1)).toInt()] } },
             modifier = Modifier.fillMaxSize().then(grow),
             scanning = ham.scanning,
+            equalizer = false,
             target = ham.dx?.let { Offset(it.x, it.y) },
             marks = ham.heard.map { Offset(it.x, it.y) to it.flag },
             // позывной найден — флаг его страны, иначе страна приёмника

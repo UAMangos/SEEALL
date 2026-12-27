@@ -1,11 +1,14 @@
 package com.invisible.app.ui.screens
 
+import android.Manifest
 import android.content.Context
 import android.graphics.RuntimeShader
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -45,7 +48,7 @@ half4 main(float2 p) {
 private const val DOTS = 420
 private const val STEPS = 72
 private const val STARS = 40
-private const val BARS = 56
+private const val BARS = 40
 /** Цвета шара во время прослушивания, по 6 секунд на переход. */
 private val AIR_COLORS = listOf(Color(0xFF26F29E), Color(0xFF38E1FF), Color(0xFF7C8CFF), Color(0xFFD478FF), Color(0xFFFF5CA8), Color(0xFFFFC247))
 
@@ -81,7 +84,8 @@ internal fun EtherSphere(
     target: Offset? = null,
     marks: List<Pair<Offset, String>> = emptyList(),
     flag: String? = null,
-    link: Offset? = null
+    link: Offset? = null,
+    equalizer: Boolean = true
 ) {
     val receiverAt by rememberUpdatedState(link)
     val time = frameSeconds()
@@ -99,8 +103,9 @@ internal fun EtherSphere(
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
         Spacer(Modifier.fillMaxSize().padding(bottom = 30.dp).drawWithCache {
-            val r = min(size.width * 0.40f, size.height * 0.36f)
-            val c = Offset(size.width / 2, r * 1.15f)
+            // под корону эквалайзера шар чуть меньше и ниже
+            val r = min(size.width * 0.40f, size.height * (if (equalizer) 0.31f else 0.36f))
+            val c = Offset(size.width / 2, r * (if (equalizer) 1.5f else 1.15f))
             val dishW = r * 0.46f
             val dish = Offset(c.x, size.height - r * 0.42f)
             val shader = RuntimeShader(ORB)
@@ -140,10 +145,8 @@ internal fun EtherSphere(
             var press = 0f        // залп в момент нажатия SCAN
             var wasHunt = false
             // эквалайзер и звёзды-штрихи: буферы выделяются один раз на размер
-            val eqBack = Array(3) { FloatArray(BARS * 4) }
-            val eqFront = Array(3) { FloatArray(BARS * 4) }
-            val nBack = IntArray(3)
-            val nFront = IntArray(3)
+            val eqLines = Array(3) { FloatArray(BARS * 4) }
+            val nEq = IntArray(3)
             val eq = FloatArray(BARS)
             val halfDish = Offset(dishW, dishW * 0.24f)
             val shine = Brush.radialGradient(
@@ -203,33 +206,32 @@ internal fun EtherSphere(
                     }
                 }
 
-                // эквалайзер на орбите: столбики по спектру, симметрично слева и справа
-                nBack.fill(0)
-                nFront.fill(0)
-                for (i in 0 until BARS) {
-                    val half = if (i < BARS / 2) i else BARS - 1 - i
-                    val idle = 0.06f + 0.04f * sin(t * 2f + half * 0.5f)
-                    val want = max(idle, sound(half / (BARS / 2 - 1f)).coerceIn(0f, 1f) * k)
-                    // вверх быстро, вниз плавно
-                    eq[i] += (want - eq[i]) * (dt * (if (want > eq[i]) 25f else 7f)).coerceAtMost(1f)
-                    val ang = i * TAU / BARS + t * 0.12f
-                    val ex = c.x + lx * px0 * 6f + r * 1.22f * cos(ang)
-                    val ey = c.y + ly * px0 * 6f + r * 0.36f * sin(ang)
-                    val g = i * 3 / BARS
-                    val near = sin(ang) >= 0f
-                    val buf = if (near) eqFront[g] else eqBack[g]
-                    var n = if (near) nFront[g] else nBack[g]
-                    buf[n++] = ex
-                    buf[n++] = ey
-                    buf[n++] = ex
-                    buf[n++] = ey - r * (0.03f + 0.34f * eq[i])
-                    if (near) nFront[g] = n else nBack[g] = n
-                }
-                val nativeEq = drawContext.canvas.nativeCanvas
-                eqPaint.strokeWidth = thick
-                for (g in 0 until 3) {
-                    eqPaint.color = lerp(SAT_COLORS[g], wave, 0.35f).copy(alpha = 0.3f + 0.15f * k).toArgb()
-                    nativeEq.drawLines(eqBack[g], 0, nBack[g], eqPaint)
+                // эквалайзер-корона над глобусом: низкие частоты в центре, высокие по краям
+                if (equalizer) {
+                    nEq.fill(0)
+                    for (i in 0 until BARS) {
+                        val side = abs(i - (BARS - 1) / 2f) / ((BARS - 1) / 2f) // 0 — середина, 1 — край
+                        val level = sound(side).coerceIn(0f, 1f).pow(0.6f) * k // тихие звуки тоже заметны
+                        val want = max(0.05f + 0.03f * sin(t * 2f + i * 0.4f), level)
+                        // вверх быстро, вниз плавно
+                        eq[i] += (want - eq[i]) * (dt * (if (want > eq[i]) 30f else 8f)).coerceAtMost(1f)
+                        val u = i / (BARS - 1f) * 2f - 1f
+                        val ex = c.x + lx * px0 * 6f + u * r * 0.72f
+                        val ey = c.y + ly * px0 * 6f - r * 1.12f + u * u * r * 0.2f // дуга повторяет макушку шара
+                        val g = (side * 2.99f).toInt()
+                        val buf = eqLines[g]
+                        var n = nEq[g]
+                        buf[n++] = ex
+                        buf[n++] = ey
+                        buf[n++] = ex
+                        buf[n++] = ey - r * 0.34f * eq[i]
+                        nEq[g] = n
+                    }
+                    eqPaint.strokeWidth = thick
+                    for (g in 0 until 3) {
+                        eqPaint.color = lerp(SAT_COLORS[g], wave, 0.3f).copy(alpha = 0.6f + 0.4f * k).toArgb()
+                        drawContext.canvas.nativeCanvas.drawLines(eqLines[g], 0, nEq[g], eqPaint)
+                    }
                 }
 
                 // точка станции: своя для каждого названия
@@ -326,13 +328,6 @@ internal fun EtherSphere(
                     drawOval(Color.White, ring, oval, alpha = 0.8f * hunting, style = thinLine)
                 }
 
-                for (g in 0 until 3) {
-                    eqPaint.color = lerp(SAT_COLORS[g], wave, 0.35f).copy(alpha = 0.65f + 0.3f * k).toArgb()
-                    // координаты уже учитывают наклон, поэтому общий сдвиг здесь снимаем
-                    translate(-lx * px0 * 6f, -ly * px0 * 6f) {
-                        drawContext.canvas.nativeCanvas.drawLines(eqFront[g], 0, nFront[g], eqPaint)
-                    }
-                }
                 } // конец слоя шара
 
                 // тень под тарелкой уходит в сторону, противоположную наклону
@@ -560,7 +555,11 @@ private val dotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_
 @Composable
 internal fun RadioPulse(playing: Boolean, session: Int) {
     val context = LocalContext.current
-    DisposableEffect(playing, session) {
+    var allowed by remember { mutableStateOf(MusicPulse.hasPermission(context)) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
+    // Android отдаёт звук плеера анализатору только с разрешением «Микрофон»
+    LaunchedEffect(playing) { if (playing && !allowed) ask.launch(Manifest.permission.RECORD_AUDIO) }
+    DisposableEffect(playing, session, allowed) {
         if (playing) MusicPulse.attachExternal(context, session)
         onDispose { MusicPulse.detachExternal() }
     }
