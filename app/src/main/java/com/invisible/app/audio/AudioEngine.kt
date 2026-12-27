@@ -375,7 +375,7 @@ object AudioEngine {
 
     /** Вступительная космическая мелодия на 3.5 секунды при запуске (`playSplashIntro()`). */
     fun playSplashIntro() {
-        playLazy(stereo = true) { pcmSplashIntro() }
+        playLazy(stereo = true, splash = true) { pcmSplashIntro() }
     }
 
     /** Пробуждение и первичное сканирование Wi-Fi: три мягких воздушных импульса в среднем регистре. */
@@ -1717,21 +1717,27 @@ object AudioEngine {
     // ------------------------------------------------- новые звуки событий
 
     /**
-     * Вступительная космическая мелодия на 3.5 секунды при запуске (`playSplashIntro()`).
+     * Вступление на 5 секунд при запуске (`playSplashIntro()`): мягкий тёплый аккорд Amaj9,
+     * тихие бархатные колокольчики и долгое плавное затухание. Без резких атак.
      */
     private fun genSplashIntro(): Pair<DoubleArray, DoubleArray> {
-        val n = (3.5 * SR).toInt()
+        val n = (5.0 * SR).toInt()
         val l = DoubleArray(n)
         val r = DoubleArray(n)
-        addAirSweep(l, 0.0, 3.2, 220.0, 660.0, 0.28, 771L)
-        addAirSweep(r, 0.0, 3.2, 240.0, 700.0, 0.25, 772L)
-        addSwell(l, 0.0, 3.5, 220.00, 0.18)    // A3
-        addSwell(r, 0.1, 3.4, 329.63, 0.12)    // E4
-        addSwell(l, 0.3, 3.2, 440.00, 0.10)    // A4
-        val lr = reverb(l, 0.40, 1.2, 0.75)
-        val rr = reverb(r, 0.40, 1.3, 0.75)
-        finishSoft(lr, 100.0, 1800.0, 2, 0.35)
-        finishSoft(rr, 100.0, 1800.0, 2, 0.35)
+        addAirSweep(l, 0.0, 4.6, 240.0, 520.0, 0.08, 771L)
+        addAirSweep(r, 0.0, 4.6, 260.0, 540.0, 0.07, 772L)
+        addSwell(l, 0.0, 5.0, 220.00, 0.16)    // A3
+        addSwell(r, 0.1, 4.9, 277.18, 0.11)    // C#4
+        addSwell(l, 0.2, 4.8, 329.63, 0.09)    // E4
+        addSwell(r, 0.4, 4.6, 415.30, 0.06)    // G#4
+        addVelvet(l, 0.70, 493.88, 3.0, 0.055, 0.35, 0.60, 0.45, 1.40, 0.08)   // B4
+        addVelvet(r, 1.35, 554.37, 2.8, 0.050, 0.35, 0.60, 0.45, 1.40, 0.08)   // C#5
+        addVelvet(l, 2.00, 659.25, 2.6, 0.040, 0.40, 0.60, 0.40, 1.40, 0.05)   // E5
+        addVelvet(r, 2.75, 440.00, 2.2, 0.045, 0.40, 0.60, 0.40, 1.30, 0.08)   // A4
+        val lr = reverb(l, 0.50, 1.3, 0.78)
+        val rr = reverb(r, 0.50, 1.4, 0.78)
+        finishSoft(lr, 100.0, 1500.0, 2, 1.20)
+        finishSoft(rr, 100.0, 1500.0, 2, 1.20)
         return Pair(lr, rr)
     }
 
