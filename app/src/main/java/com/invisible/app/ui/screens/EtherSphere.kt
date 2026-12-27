@@ -49,6 +49,9 @@ private const val DOTS = 420
 private const val STEPS = 72
 private const val STARS = 40
 private const val BARS = 40
+/** Половина раствора короны эквалайзера, в градусах и радианах. */
+private const val CROWN_DEG = 68f
+private const val CROWN_HALF = (CROWN_DEG * PI / 180).toFloat()
 /** Цвета шара во время прослушивания, по 6 секунд на переход. */
 private val AIR_COLORS = listOf(Color(0xFF26F29E), Color(0xFF38E1FF), Color(0xFF7C8CFF), Color(0xFFD478FF), Color(0xFFFF5CA8), Color(0xFFFFC247))
 
@@ -85,7 +88,8 @@ internal fun EtherSphere(
     marks: List<Pair<Offset, String>> = emptyList(),
     flag: String? = null,
     link: Offset? = null,
-    equalizer: Boolean = true
+    equalizer: Boolean = true,
+    crown: () -> Float = { 0f }
 ) {
     val receiverAt by rememberUpdatedState(link)
     val time = frameSeconds()
@@ -94,6 +98,7 @@ internal fun EtherSphere(
     val name by rememberUpdatedState(station)
     val hunt by rememberUpdatedState(scanning)
     val sound by rememberUpdatedState(level)
+    val showCrown by rememberUpdatedState(crown)
     val aimAt by rememberUpdatedState(target)
     val flags by rememberUpdatedState(marks)
     val onAirFlag by rememberUpdatedState(flag)
@@ -145,9 +150,9 @@ internal fun EtherSphere(
             var press = 0f        // залп в момент нажатия SCAN
             var wasHunt = false
             // эквалайзер и звёзды-штрихи: буферы выделяются один раз на размер
-            val eqLines = Array(3) { FloatArray(BARS * 4) }
-            val nEq = IntArray(3)
             val eq = FloatArray(BARS)
+            val peak = FloatArray(BARS)
+            val crest = Path()
             val halfDish = Offset(dishW, dishW * 0.24f)
             val shine = Brush.radialGradient(
                 listOf(Color(0xAAFFF6DC), Color(0x22FFF6DC), Color.Transparent),
@@ -206,32 +211,48 @@ internal fun EtherSphere(
                     }
                 }
 
-                // эквалайзер-корона над глобусом: низкие частоты в центре, высокие по краям
-                if (equalizer) {
-                    nEq.fill(0)
+                // неоновая корона над глобусом: вырастает, только когда кнопки погасли
+                val shown = if (equalizer) showCrown().coerceIn(0f, 1f) else 0f
+                if (shown > 0.01f) {
+                    val hub = Offset(c.x + lx * px0 * 6f, c.y + ly * px0 * 6f)
+                    val inner = r * 1.09f
+                    crest.rewind()
                     for (i in 0 until BARS) {
-                        val side = abs(i - (BARS - 1) / 2f) / ((BARS - 1) / 2f) // 0 — середина, 1 — край
-                        val level = sound(side).coerceIn(0f, 1f).pow(0.6f) * k // тихие звуки тоже заметны
-                        val want = max(0.05f + 0.03f * sin(t * 2f + i * 0.4f), level)
-                        // вверх быстро, вниз плавно
-                        eq[i] += (want - eq[i]) * (dt * (if (want > eq[i]) 30f else 8f)).coerceAtMost(1f)
-                        val u = i / (BARS - 1f) * 2f - 1f
-                        val ex = c.x + lx * px0 * 6f + u * r * 0.72f
-                        val ey = c.y + ly * px0 * 6f - r * 1.12f + u * u * r * 0.2f // дуга повторяет макушку шара
-                        val g = (side * 2.99f).toInt()
-                        val buf = eqLines[g]
-                        var n = nEq[g]
-                        buf[n++] = ex
-                        buf[n++] = ey
-                        buf[n++] = ex
-                        buf[n++] = ey - r * 0.34f * eq[i]
-                        nEq[g] = n
+                        val u = i / (BARS - 1f) * 2f - 1f // −1 левый край, 1 правый
+                        val side = abs(u) // басы в середине, верхние частоты по краям
+                        val level = sound(side).coerceIn(0f, 1f).pow(0.6f) * k
+                        // живая рябь, чтобы корона дышала и в тихих местах
+                        val idle = 0.10f + 0.07f * sin(t * 2.3f - side * 9f)
+                        val want = max(idle, level * (0.85f + 0.15f * sin(t * 6f + i * 1.7f)))
+                        eq[i] += (want - eq[i]) * (dt * (if (want > eq[i]) 28f else 7f)).coerceAtMost(1f)
+                        // пик взлетает вместе с лучом и медленно опадает
+                        peak[i] = max(eq[i], peak[i] - dt * 0.35f)
+
+                        val ang = u * CROWN_HALF - PI.toFloat() / 2f
+                        val dx = cos(ang)
+                        val dy = sin(ang)
+                        val len = r * 0.42f * eq[i] * shown
+                        val from = Offset(hub.x + dx * inner, hub.y + dy * inner)
+                        val to = Offset(hub.x + dx * (inner + len), hub.y + dy * (inner + len))
+                        // палитра медленно переливается от середины к краям
+                        val color = Color.hsv((175f + side * 150f + t * 18f) % 360f, 0.8f, 1f)
+                        drawLine(color, from, to, thick * 3.2f, StrokeCap.Round, alpha = 0.16f * shown)
+                        drawLine(color, from, to, thick * 1.4f, StrokeCap.Round, alpha = 0.85f * shown)
+                        drawLine(Color.White, from, from + (to - from) * 0.55f, thin * 0.6f, StrokeCap.Round, alpha = 0.7f * shown)
+
+                        val far = inner + r * 0.42f * peak[i] * shown + dot * 2.5f
+                        val spark = Offset(hub.x + dx * far, hub.y + dy * far)
+                        drawCircle(color, dot * 1.5f, spark, alpha = 0.3f * shown)
+                        drawCircle(Color.White, dot * 0.55f, spark, alpha = 0.9f * shown)
+                        if (i == 0) crest.moveTo(to.x, to.y) else crest.lineTo(to.x, to.y)
                     }
-                    eqPaint.strokeWidth = thick
-                    for (g in 0 until 3) {
-                        eqPaint.color = lerp(SAT_COLORS[g], wave, 0.3f).copy(alpha = 0.6f + 0.4f * k).toArgb()
-                        drawContext.canvas.nativeCanvas.drawLines(eqLines[g], 0, nEq[g], eqPaint)
-                    }
+                    // светящаяся волна по вершинам лучей и тонкий обод у основания
+                    drawPath(crest, wave, alpha = 0.22f * shown, style = beamGlow)
+                    drawPath(crest, Color.White, alpha = 0.6f * shown, style = thinLine)
+                    drawArc(
+                        wave, 270f - CROWN_DEG, CROWN_DEG * 2, false, Offset(hub.x - inner, hub.y - inner),
+                        Size(inner * 2, inner * 2), alpha = 0.5f * shown, style = thinLine
+                    )
                 }
 
                 // точка станции: своя для каждого названия
@@ -511,10 +532,6 @@ internal fun EtherSphere(
             color = if (linked && !scanning) GREEN_WAVE else AMBER_WAVE, fontSize = 13.sp
         )
     }
-}
-
-private val eqPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-    strokeCap = android.graphics.Paint.Cap.ROUND
 }
 
 /** Наклон телефона −1..1 относительно привычного положения в руке: для лёгкого параллакса. */

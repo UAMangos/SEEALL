@@ -152,7 +152,8 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     level = { MusicPulse.bands[(it * (MusicPulse.BAND_COUNT - 1)).toInt()] },
                     modifier = Modifier.fillMaxSize().then(grow),
                     scanning = vm.scanning,
-                    flag = vm.land.flag
+                    flag = vm.land.flag,
+                    crown = { 1f - keys.value }
                 )
                     // «Избранное» — справа под «Радиолюбители», сердечко — справа над табло
                     Box(Modifier.align(Alignment.TopEnd).then(fade)) {
