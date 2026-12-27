@@ -153,8 +153,8 @@ private const val CHAOS_MS = 25000L
 /** Карточка «Координаты» висит ровно 5 секунд после подлёта и затем плавно исчезает сама. */
 private const val PANEL_MS = 5000L
 
-/** После скрытия карточки приближение (карта и флаг) остаётся ещё 60 секунд, затем камера плавно возвращается в космос. */
-private const val ZOOM_HOLD_MS = 10_000L
+/** После скрытия карточки приближение (карта и флаг) остаётся ещё 5 секунд, затем камера плавно возвращается в космос. */
+private const val ZOOM_HOLD_MS = 5_000L
 
 /** Сценарий экрана: стартовая кнопка → сигнал 7 с → поворот и зум к флагу → окно 5 с → удержание приближения 60 с → кнопка повтора → шоу 25 с → ... */
 private enum class GpsPhase { START, LINKING, REVEAL, PANEL, REPEAT, FAILED }
@@ -787,17 +787,11 @@ private fun GpsContent() {
                     if (failed) {
                         HintText("Позицию определить не удалось. Выйдите на открытое место и попробуйте ещё раз.")
                     }
-                    if (phase == GpsPhase.REPEAT) {
-                        SkySection { open ->
-                            VolumeButton(text = "небо надо мной", color = GPS_CYAN) { open() }
-                        }
-                    } else {
-                        VolumeButton(
-                            text = "получить Ваши координаты",
-                            color = NeonGreen
-                        ) {
-                            startLink(mode = 2, keepLocation = false, sc = 1)
-                        }
+                    VolumeButton(
+                        text = "получить Ваши координаты",
+                        color = NeonGreen
+                    ) {
+                        startLink(mode = 2, keepLocation = false, sc = 1)
                     }
                 }
             }

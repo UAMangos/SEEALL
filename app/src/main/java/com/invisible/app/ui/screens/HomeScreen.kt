@@ -366,7 +366,6 @@ private fun Modifier.drumBend(
         rotationX = t * 76f
         scaleX = 0.76f + 0.24f * c
         alpha = (1f - t * t * 0.92f).coerceIn(0f, 1f)
-        translationY = aboveTop * 0.18f * t
         cameraDistance = 12f * density
         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
     } else if (belowBottom > 0f) {
@@ -375,7 +374,6 @@ private fun Modifier.drumBend(
         rotationX = -t * 76f
         scaleX = 0.76f + 0.24f * c
         alpha = (1f - t * t * 0.92f).coerceIn(0f, 1f)
-        translationY = -belowBottom * 0.18f * t
         cameraDistance = 12f * density
         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
     }
@@ -396,6 +394,9 @@ private const val FLING_VELOCITY_SCALE = 0.6f
  */
 private const val FLING_MAX_VELOCITY = 1650f
 
+/** Скорость, px/с, ниже которой инерция обрывается. */
+private const val FLING_STOP_VELOCITY = 90f
+
 /** Плавная экспоненциальная инерция вместо стандартной: без резкого начала, чуть короче и медленнее. */
 private class SmoothFling(
     private val decay: DecayAnimationSpec<Float>,
@@ -411,6 +412,8 @@ private class SmoothFling(
             val delta = value - last
             last = value
             val consumed = scrollBy(delta)
+            // почти остановились: гасим инерцию, иначе «невидимый» хвост прокрутки съедает нажатие
+            if (abs(velocity) < FLING_STOP_VELOCITY) cancelAnimation()
             if (abs(delta - consumed) > 0.5f) {
                 left = velocity // упёрлись в край списка
                 cancelAnimation()
