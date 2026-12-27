@@ -31,6 +31,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,7 +67,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
         runCatching { CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url)) }
     }
 
-    // пока станция звучит, через 10 секунд покоя кнопки плавно гаснут; касание возвращает их
+    // пока станция звучит, через 5 секунд покоя кнопки плавно гаснут; касание возвращает их
     var touches by remember { mutableIntStateOf(0) }
     var hidden by remember { mutableStateOf(false) }
     val listening = if (vm.band == 0) vm.playing && vm.linked && !vm.scanning else vm.ham.live
@@ -74,10 +75,17 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     val airCountry = vm.ham.server?.country?.takeIf { vm.ham.on } ?: vm.country
     val airFlag = vm.ham.dx?.flag?.takeIf { vm.ham.on } ?: COUNTRY_FLAGS[airCountry].orEmpty()
     val dialog = lands || hamLands || menu || favMenu || input != null || receiver != null
+    // пока станция играет (или подключается), экран не гаснет
+    val view = LocalView.current
+    val onAir = vm.playing || vm.ham.live
+    DisposableEffect(view, onAir) {
+        view.keepScreenOn = onAir
+        onDispose { view.keepScreenOn = false }
+    }
     LaunchedEffect(listening, touches, dialog) {
         hidden = false
         if (listening && !dialog) {
-            delay(10_000)
+            delay(5_000)
             hidden = true
         }
     }
@@ -87,7 +95,11 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     val drop = if (vm.band == 0) 68.dp else 120.dp
     val slide = Modifier.graphicsLayer { translationY = (1f - keys.value) * drop.toPx() }
 
-    RelaxFrame(title = "", onBack = onBackPress, accent = AMBER, background = Color(0xFF120A06)) {
+    // погасшая кнопка «Назад» при касании только возвращает кнопки, из радио не выходит
+    RelaxFrame(
+        title = "", onBack = { if (hidden) touches++ else onBackPress() },
+        accent = AMBER, background = Color(0xFF120A06), barModifier = fade
+    ) {
         Column(
             // отступы считаются как при видимых панелях, поэтому экран не прыгает
             Modifier.fillMaxSize()

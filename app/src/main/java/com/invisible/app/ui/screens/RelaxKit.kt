@@ -59,12 +59,13 @@ internal fun RelaxFrame(
     onBack: () -> Unit,
     accent: Color = NeonCyan,
     background: Color = Color(0xFF05070D),
+    barModifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
     Box(Modifier.fillMaxSize().background(background)) {
         content()
         Row(
-            Modifier.statusBarsPadding().displayCutoutPadding().padding(16.dp),
+            barModifier.statusBarsPadding().displayCutoutPadding().padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Back3DButton(onClick = onBack, color = accent)
