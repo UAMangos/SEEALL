@@ -26,7 +26,7 @@ import java.util.Locale
 private val GLOW = Color(0xFFFFC46B)
 
 @Composable
-internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit, fade: Modifier, slide: Modifier, onAdd: () -> Unit) {
+internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit, fade: Modifier, slide: Modifier, grow: Modifier, onAdd: () -> Unit) {
     val ham = vm.ham
     var keypad by remember { mutableStateOf<String?>(null) }
     var bad by remember { mutableStateOf(false) }
@@ -37,7 +37,7 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
         busy = ham.scanning || (ham.on && !ham.live),
         station = ham.server?.name,
         level = { ham.waterfall.levels.let { l -> l[(it * (l.size - 1)).toInt()] } },
-        modifier = Modifier.weight(1f),
+        modifier = Modifier.weight(1f).then(grow),
         scanning = ham.scanning,
         target = ham.dx?.let { Offset(it.x, it.y) },
         marks = ham.heard.map { Offset(it.x, it.y) to it.flag },

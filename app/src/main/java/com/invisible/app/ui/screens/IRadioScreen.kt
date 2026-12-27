@@ -25,6 +25,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -94,6 +95,12 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
     // табло съезжает вниз на место погасших кнопок: у радио один ряд, у радиолюбителей два
     val drop = if (vm.band == 0) 68.dp else 120.dp
     val slide = Modifier.graphicsLayer { translationY = (1f - keys.value) * drop.toPx() }
+    // вместе с уходом кнопок глобус плавно растёт (на 20%), касание возвращает прежний размер
+    val grow = Modifier.graphicsLayer {
+        scaleX = 1f + 0.2f * (1f - keys.value)
+        scaleY = scaleX
+        transformOrigin = TransformOrigin(0.5f, 0.3f)
+    }
 
     // погасшая кнопка «Назад» при касании только возвращает кнопки, из радио не выходит
     RelaxFrame(
@@ -143,7 +150,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     busy = vm.scanning || (vm.playing && !vm.linked),
                     station = station?.name,
                     level = { MusicPulse.bands[(it * (MusicPulse.BAND_COUNT - 1)).toInt()] },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(grow),
                     scanning = vm.scanning,
                     flag = vm.land.flag
                 )
@@ -184,7 +191,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     PianoKey(if (vm.playing && !vm.scanning) "■ СТОП" else "▶ ПУСК", vm.playing && !vm.scanning, Modifier.weight(1f), onClick = vm::toggle)
                 }
             } else {
-                HamBand(vm, ::open, fade, slide) { receiver = ""; badUrl = false }
+                HamBand(vm, ::open, fade, slide, grow) { receiver = ""; badUrl = false }
             }
         }
     }
