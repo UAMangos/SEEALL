@@ -32,18 +32,30 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
     var bad by remember { mutableStateOf(false) }
     var list by remember { mutableStateOf(false) }
 
+    val receiverFlag = ham.server?.let { COUNTRY_FLAGS[it.country] }
+    LaunchedEffect(Ether.on, receiverFlag) {
+        while (Ether.on) {
+            Ether.update(receiverFlag)
+            kotlinx.coroutines.delay(15 * 60_000L)
+        }
+    }
+    Box(Modifier.weight(1f)) {
     EtherSphere(
-        linked = ham.live,
-        busy = ham.scanning || (ham.on && !ham.live),
-        station = ham.server?.name,
-        level = { ham.waterfall.levels.let { l -> l[(it * (l.size - 1)).toInt()] } },
-        modifier = Modifier.weight(1f).then(grow),
-        scanning = ham.scanning,
-        target = ham.dx?.let { Offset(it.x, it.y) },
-        marks = ham.heard.map { Offset(it.x, it.y) to it.flag },
-        // позывной найден — флаг его страны, иначе страна приёмника
-        flag = ham.dx?.flag ?: ham.server?.let { COUNTRY_FLAGS[it.country] }
-    )
+            linked = ham.live,
+            busy = ham.scanning || (ham.on && !ham.live),
+            station = ham.server?.name,
+            level = { ham.waterfall.levels.let { l -> l[(it * (l.size - 1)).toInt()] } },
+            modifier = Modifier.fillMaxSize().then(grow),
+            rays = if (Ether.on) Ether.rays else emptyList(),
+            scanning = ham.scanning,
+            target = ham.dx?.let { Offset(it.x, it.y) },
+            marks = ham.heard.map { Offset(it.x, it.y) to it.flag },
+            // позывной найден — флаг его страны, иначе страна приёмника
+            flag = ham.dx?.flag ?: ham.server?.let { COUNTRY_FLAGS[it.country] }
+        )
+        if (Ether.on) Text(Ether.status, Modifier.align(Alignment.TopCenter).then(fade), color = GLOW, fontSize = 12.sp)
+        if (ham.canLike) HeartKey(ham.liked, Modifier.align(Alignment.BottomCenter).size(34.dp).then(fade)) { ham.like() }
+    }
     // размеры текста заданы в dp: крупный системный шрифт не выталкивает цифры из циферблата
     val density = LocalDensity.current
     val digits = with(density) { 27.dp.toSp() }
@@ -87,7 +99,7 @@ internal fun ColumnScope.HamBand(vm: RetroRadioViewModel, open: (String) -> Unit
             // зелёная — выбранный режим и частота на его участке
             PianoKey(m.uppercase(), chosen, Modifier.height(44.dp).weight(1f), green = chosen && inRange(m, ham.khz)) { ham.force(m) }
         }
-        if (ham.canLike) PianoKey(if (ham.liked) "♥" else "♡", ham.liked, Modifier.height(44.dp).weight(0.6f)) { ham.like() }
+        PianoKey("ЭФИР", Ether.on, Modifier.height(44.dp).weight(1f), green = Ether.on) { Ether.on = !Ether.on }
     }
     Row(Modifier.fillMaxWidth().then(fade), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PianoKey("SCAN", ham.scanning, Modifier.weight(1f), waves = ham.scanning) { ham.scan(vm.allReceivers) }

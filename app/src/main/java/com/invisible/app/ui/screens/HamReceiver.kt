@@ -235,7 +235,9 @@ internal class HamReceiver(private val context: Context, private val scope: Coro
             while (true) {
                 while (!live) delay(200)
                 val band = mode
-                val target = nextStep(band, from)
+                var target = nextStep(band, from)
+                // «ЭФИР» включён: частоты выше прохождения пропускаем и начинаем участки сначала
+                Ether.limitKhz?.let { if (target > it) target = nextStep(band, 0.0) }
                 val call = cluster.firstOrNull { kotlin.math.abs(it.khz - target) <= 2.0 }?.label.orEmpty()
                 apply(target)
                 dx = findDx(call)
