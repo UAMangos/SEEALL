@@ -262,35 +262,6 @@ private fun distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): 
 private const val ZOOM_CITY = 3.6f
 private const val ZOOM_COUNTRY = 2.1f
 
-private fun parseCoordinates(raw: String): Pair<Double, Double>? {
-    val cleaned = raw.trim()
-        .replace(",", " ")
-        .replace(";", " ")
-        .replace("\u00B0", " ")
-        .replace("'", " ")
-        .replace("\"", " ")
-    val tokens = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
-    if (tokens.size < 2) return null
-
-    fun parsePart(tok: String, posChar: Char, negChar: Char): Double? {
-        var s = tok.uppercase(Locale.ROOT)
-        var sign = 1.0
-        if (s.endsWith(negChar) || s.startsWith(negChar)) {
-            sign = -1.0
-            s = s.trim(negChar)
-        } else if (s.endsWith(posChar) || s.startsWith(posChar)) {
-            s = s.trim(posChar)
-        }
-        val num = s.toDoubleOrNull() ?: return null
-        return if (num < 0) num else num * sign
-    }
-
-    val lat = parsePart(tokens[0], 'N', 'S') ?: return null
-    val lon = parsePart(tokens[1], 'E', 'W') ?: return null
-    if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
-    return lat to lon
-}
-
 private fun isPartialCoordinateInput(raw: String): Boolean {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return false
