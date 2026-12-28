@@ -49,6 +49,7 @@ fun EffectScreensaver(id: String, onExit: () -> Unit) {
             Screensavers.VORTEX -> NeonVortexScreensaver(onExit = onExit)
             Screensavers.RAINBOW -> RainbowWaveScreensaver(onExit = onExit)
             Screensavers.MORPH -> MorphScreensaver(onExit = onExit)
+            Screensavers.TORNADO -> SilkTornadoScreensaver(onExit = onExit)
             else -> Unit
         }
     }

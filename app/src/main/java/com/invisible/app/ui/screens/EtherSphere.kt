@@ -46,48 +46,6 @@ half4 main(float2 p) {
 }
 """
 
-/** Шёлковые неоновые ленты: две ленты, каждая с двумя отстающими копиями (шлейф). */
-private const val RIBBONS = """
-uniform float2 mid;
-uniform float2 ext;
-uniform float ph;
-uniform float amp;
-uniform float glow;
-uniform float fade;
-
-float3 hue(float h) {
-    return clamp(abs(fract(h + float3(0.0, 0.6667, 0.3333)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
-}
-
-half4 main(float2 p) {
-    float2 uv = (p - mid) / ext;
-    if (abs(uv.x) >= 1.0) return half4(0.0);
-    float env = pow(1.0 - uv.x * uv.x, 1.4);
-    float3 col = float3(0.0);
-    for (int i = 0; i < 2; i++) {
-        float f = float(i);
-        for (int j = 0; j < 3; j++) {
-            float s = ph * (0.8 + 0.17 * f) - float(j) * 0.32 + f * 2.1;
-            float a = env * amp * (0.9 - 0.14 * f);
-            float y1 = a * sin(uv.x * (4.2 + f * 1.4) - s);
-            float y2 = a * 0.75 * sin(uv.x * (3.0 + f * 1.0) - s * 0.73 + 1.7);
-            float lo = min(y1, y2);
-            float hi = max(y1, y2);
-            float soft = 0.03 + 0.07 * float(j);
-            float body = smoothstep(lo - soft, lo + soft, uv.y) * (1.0 - smoothstep(hi - soft, hi + soft, uv.y));
-            float d = min(abs(uv.y - y1), abs(uv.y - y2)) / soft;
-            float deep = clamp((uv.y - lo) / (hi - lo + 0.001), 0.0, 1.0);
-            float weight = j == 0 ? 1.0 : (j == 1 ? 0.35 : 0.18);
-            float light = body * (0.12 + 0.42 * deep * deep) + exp(-d * d) * 0.38;
-            col += hue(fract(uv.x * 0.45 + f * 0.5 + ph * 0.03 + deep * 0.1)) * light * weight * env;
-        }
-    }
-    col = 1.0 - exp(-col * (1.5 + 0.5 * glow));
-    col *= fade;
-    return half4(col, max(col.r, max(col.g, col.b)));
-}
-"""
-
 private const val DOTS = 420
 private const val STEPS = 72
 private const val STARS = 40
@@ -265,15 +223,17 @@ internal fun EtherSphere(
                     // фаза накапливается: темп ускоряется и замедляется без скачков
                     flow = (flow + dt * (0.45f + energy * 1.5f + swell * 0.6f)) % (TAU * 100f)
 
-                    val half = Offset(size.width * 0.49f, r * 0.52f)
-                    val mid = Offset(c.x + lx * px0 * 6f, c.y - r * 1.34f + ly * px0 * 6f + sin(flow * 0.5f) * r * 0.035f)
+                    val half = Offset(size.width * 0.56f, r * 0.68f)
+                    val mid = Offset(c.x + lx * px0 * 6f, c.y - r * 1.62f + ly * px0 * 6f + sin(flow * 0.5f) * r * 0.035f)
                     ribbons.setFloatUniform("mid", mid.x, mid.y)
                     ribbons.setFloatUniform("ext", half.x, half.y)
                     ribbons.setFloatUniform("ph", flow)
                     ribbons.setFloatUniform("amp", (0.42f + 0.34f * energy + 0.18f * swell).coerceAtMost(0.9f))
                     ribbons.setFloatUniform("glow", swell)
                     ribbons.setFloatUniform("fade", shown)
-                    drawRect(silk, mid - half, Size(half.x * 2, half.y * 2))
+                    ribbons.setFloatUniform("t", t % 1800f)
+                    val box = Offset(half.x, half.y + half.x * 0.14f)
+                    drawRect(silk, mid - box, Size(box.x * 2, box.y * 2))
                 }
 
                 // точка станции: своя для каждого названия
