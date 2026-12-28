@@ -46,13 +46,52 @@ half4 main(float2 p) {
 }
 """
 
+/** Шёлковые неоновые ленты: две ленты, каждая с двумя отстающими копиями (шлейф). */
+private const val RIBBONS = """
+uniform float2 mid;
+uniform float2 ext;
+uniform float ph;
+uniform float amp;
+uniform float glow;
+uniform float fade;
+
+float3 hue(float h) {
+    return clamp(abs(fract(h + float3(0.0, 0.6667, 0.3333)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+}
+
+half4 main(float2 p) {
+    float2 uv = (p - mid) / ext;
+    if (abs(uv.x) >= 1.0) return half4(0.0);
+    float env = pow(1.0 - uv.x * uv.x, 1.4);
+    float3 col = float3(0.0);
+    for (int i = 0; i < 2; i++) {
+        float f = float(i);
+        for (int j = 0; j < 3; j++) {
+            float s = ph * (0.8 + 0.17 * f) - float(j) * 0.32 + f * 2.1;
+            float a = env * amp * (0.9 - 0.14 * f);
+            float y1 = a * sin(uv.x * (4.2 + f * 1.4) - s);
+            float y2 = a * 0.75 * sin(uv.x * (3.0 + f * 1.0) - s * 0.73 + 1.7);
+            float lo = min(y1, y2);
+            float hi = max(y1, y2);
+            float soft = 0.03 + 0.07 * float(j);
+            float body = smoothstep(lo - soft, lo + soft, uv.y) * (1.0 - smoothstep(hi - soft, hi + soft, uv.y));
+            float d = min(abs(uv.y - y1), abs(uv.y - y2)) / soft;
+            float deep = clamp((uv.y - lo) / (hi - lo + 0.001), 0.0, 1.0);
+            float weight = j == 0 ? 1.0 : (j == 1 ? 0.35 : 0.18);
+            float light = body * (0.12 + 0.42 * deep * deep) + exp(-d * d) * 0.38;
+            col += hue(fract(uv.x * 0.45 + f * 0.5 + ph * 0.03 + deep * 0.1)) * light * weight * env;
+        }
+    }
+    col = 1.0 - exp(-col * (1.5 + 0.5 * glow));
+    col *= fade;
+    return half4(col, max(col.r, max(col.g, col.b)));
+}
+"""
+
 private const val DOTS = 420
 private const val STEPS = 72
 private const val STARS = 40
-private const val BARS = 40
 /** Половина раствора короны эквалайзера, в градусах и радианах. */
-private const val CROWN_DEG = 56f
-private const val CROWN_HALF = (CROWN_DEG * PI / 180).toFloat()
 /** Цвета шара во время прослушивания, по 6 секунд на переход. */
 private val AIR_COLORS = listOf(Color(0xFF26F29E), Color(0xFF38E1FF), Color(0xFF7C8CFF), Color(0xFFD478FF), Color(0xFFFF5CA8), Color(0xFFFFC247))
 
@@ -150,15 +189,11 @@ internal fun EtherSphere(
             var hunting = 0f      // плавное появление и угасание поиска
             var press = 0f        // залп в момент нажатия SCAN
             var wasHunt = false
-            // эквалайзер и звёзды-штрихи: буферы выделяются один раз на размер
-            val eq = FloatArray(BARS)
-            val peak = FloatArray(BARS)
-            val crest = Path()
-            val veil = Path()
-            val soft = FloatArray(BARS)
-            val tipX = FloatArray(BARS)
-            val tipY = FloatArray(BARS)
-            var swell = 0f        // мягкое «дыхание» в ритм
+            val ribbons = RuntimeShader(RIBBONS)
+            val silk = ShaderBrush(ribbons)
+            var flow = 0f
+            var energy = 0f
+            var swell = 0f
             val halfDish = Offset(dishW, dishW * 0.24f)
             val shine = Brush.radialGradient(
                 listOf(Color(0xAAFFF6DC), Color(0x22FFF6DC), Color.Transparent),
@@ -217,79 +252,28 @@ internal fun EtherSphere(
                     }
                 }
 
-                // неоновая корона над глобусом: вырастает, только когда кнопки погасли
+                // неоновые ленты над глобусом: появляются, только когда кнопки погасли
                 val shown = if (equalizer) showCrown().coerceIn(0f, 1f) else 0f
                 if (shown > 0.01f) {
-                    val hub = Offset(c.x + lx * px0 * 6f, c.y + ly * px0 * 6f)
-                    val inner = r * 1.09f
-                    // ритм: вся корона плавно приподнимается на сильных долях и так же мягко опускается
+                    var sum = 0f
+                    for (i in 0 until MusicPulse.BAND_COUNT) sum += sound((i + 0.5f) / (MusicPulse.BAND_COUNT - 1))
+                    val loud = (sum / MusicPulse.BAND_COUNT).coerceIn(0f, 1f) * k
                     val beat = MusicPulse.pulse.floatValue.coerceIn(0f, 1f) * k
-                    swell += (beat - swell) * (1f - exp(-dt * (if (beat > swell) 7f else 2.5f)))
+                    // всё меняется медленно: ни размах, ни темп не прыгают
+                    energy += (loud - energy) * (1f - exp(-dt * 1.6f))
+                    swell += (beat - swell) * (1f - exp(-dt * (if (beat > swell) 5f else 1.8f)))
+                    // фаза накапливается: темп ускоряется и замедляется без скачков
+                    flow = (flow + dt * (0.45f + energy * 1.5f + swell * 0.6f)) % (TAU * 100f)
 
-                    for (i in 0 until BARS) {
-                        val side = abs(i / (BARS - 1f) * 2f - 1f) // басы в середине, верхние частоты по краям
-                        // 8 полос перетекают друг в друга без ступенек
-                        val x = side * (MusicPulse.BAND_COUNT - 1)
-                        val n = x.toInt().coerceAtMost(MusicPulse.BAND_COUNT - 2)
-                        val low = sound((n + 0.5f) / (MusicPulse.BAND_COUNT - 1))
-                        val high = sound((n + 1.5f) / (MusicPulse.BAND_COUNT - 1))
-                        val level = (low + (high - low) * (x - n)).coerceIn(0f, 1f).pow(0.7f) * k
-                        val idle = 0.14f + 0.06f * sin(t * 1.4f - side * 5f)
-                        val want = (idle + level * 0.68f + swell * 0.18f).coerceAtMost(1f)
-                        // двойное сглаживание: движение начинается и заканчивается без рывков
-                        soft[i] += (want - soft[i]) * (1f - exp(-dt * (if (want > soft[i]) 11f else 4f)))
-                        eq[i] += (soft[i] - eq[i]) * (1f - exp(-dt * 9f))
-                        peak[i] = max(eq[i], peak[i] - dt * 0.12f)
-                    }
-
-                    crest.rewind()
-                    for (i in 0 until BARS) {
-                        val u = i / (BARS - 1f) * 2f - 1f // −1 левый край, 1 правый
-                        val side = abs(u)
-                        // соседние лучи слегка тянут друг друга: получается единая волна
-                        val height = (eq[max(i - 1, 0)] + 2f * eq[i] + eq[min(i + 1, BARS - 1)]) * 0.25f
-                        val taper = 1f - 0.45f * side * side * side // края изящно сходят на нет
-                        val ang = u * CROWN_HALF - PI.toFloat() / 2f
-                        val dx = cos(ang)
-                        val dy = sin(ang)
-                        val len = r * 0.54f * height * taper * shown
-                        val from = Offset(hub.x + dx * inner, hub.y + dy * inner)
-                        val to = Offset(hub.x + dx * (inner + len), hub.y + dy * (inner + len))
-                        tipX[i] = to.x
-                        tipY[i] = to.y
-                        // бирюза в середине, через синий в розовый к краям; перелив очень медленный
-                        val color = Color.hsv((180f + side * 140f + 18f * sin(t * 0.25f)) % 360f, 0.85f, 1f)
-                        drawLine(color, from, to, thick * 4.5f, StrokeCap.Round, alpha = 0.08f * shown)
-                        drawLine(color, from, to, thick * 2.4f, StrokeCap.Round, alpha = 0.22f * shown)
-                        drawLine(color, from, to, thick * 1.1f, StrokeCap.Round, alpha = 0.95f * shown)
-                        drawLine(Color.White, from, from + (to - from) * 0.45f, thin * 0.5f, StrokeCap.Round, alpha = 0.55f * shown)
-
-                        val far = inner + r * 0.54f * peak[i] * taper * shown + dot * 2.5f
-                        val spark = Offset(hub.x + dx * far, hub.y + dy * far)
-                        drawCircle(color, dot * 1.6f, spark, alpha = 0.2f * shown)
-                        drawCircle(Color.White, dot * 0.4f, spark, alpha = 0.7f * shown)
-                    }
-                    // плавная кривая по вершинам вместо ломаной
-                    crest.moveTo(tipX[0], tipY[0])
-                    for (i in 1 until BARS - 1) {
-                        crest.quadraticTo(tipX[i], tipY[i], (tipX[i] + tipX[i + 1]) / 2f, (tipY[i] + tipY[i + 1]) / 2f)
-                    }
-                    crest.lineTo(tipX[BARS - 1], tipY[BARS - 1])
-                    // прозрачная вуаль между ободом и волной
-                    veil.rewind()
-                    veil.addPath(crest)
-                    veil.arcTo(
-                        Rect(hub.x - inner, hub.y - inner, hub.x + inner, hub.y + inner),
-                        270f + CROWN_DEG, -CROWN_DEG * 2, false
-                    )
-                    veil.close()
-                    drawPath(veil, wave, alpha = (0.07f + 0.07f * swell) * shown)
-                    drawPath(crest, wave, alpha = (0.16f + 0.14f * swell) * shown, style = beamGlow)
-                    drawPath(crest, Color.White, alpha = 0.55f * shown, style = thinLine)
-                    drawArc(
-                        wave, 270f - CROWN_DEG, CROWN_DEG * 2, false, Offset(hub.x - inner, hub.y - inner),
-                        Size(inner * 2, inner * 2), alpha = 0.45f * shown, style = thinLine
-                    )
+                    val half = Offset(size.width * 0.49f, r * 0.52f)
+                    val mid = Offset(c.x + lx * px0 * 6f, c.y - r * 1.34f + ly * px0 * 6f + sin(flow * 0.5f) * r * 0.035f)
+                    ribbons.setFloatUniform("mid", mid.x, mid.y)
+                    ribbons.setFloatUniform("ext", half.x, half.y)
+                    ribbons.setFloatUniform("ph", flow)
+                    ribbons.setFloatUniform("amp", (0.42f + 0.34f * energy + 0.18f * swell).coerceAtMost(0.9f))
+                    ribbons.setFloatUniform("glow", swell)
+                    ribbons.setFloatUniform("fade", shown)
+                    drawRect(silk, mid - half, Size(half.x * 2, half.y * 2))
                 }
 
                 // точка станции: своя для каждого названия
