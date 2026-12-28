@@ -66,7 +66,7 @@ import kotlin.random.Random
 
 private val Gold = Color(0xFFFFD54A)
 
-private data class TvChannel(val name: String, val url: String, val agent: String?, val referrer: String?, val id: String, val group: String = "Другие")
+private data class TvChannel(val name: String, val url: String, val agent: String?, val referrer: String?, val id: String, val group: String = "Главные каналы")
 
 private val Countries = listOf(
     "ua" to "🇺🇦 Украина", "de" to "🇩🇪 Германия", "it" to "🇮🇹 Италия", "fr" to "🇫🇷 Франция",
@@ -75,7 +75,7 @@ private val Countries = listOf(
 
 private val Groups = listOf(
     "Главные каналы", "Новости", "Спорт", "Фильмы и сериалы", "Мультики и детские",
-    "История и познавательные", "Музыка", "Развлекательные", "Другие"
+    "История и познавательные", "Музыка", "Развлекательные"
 )
 
 /** Порядок популярности (ориентировочный): эти каналы идут в начале списка. */
@@ -118,7 +118,7 @@ private fun groupOf(name: String, categories: Set<String>, nsfw: Boolean): Strin
         has("music") -> "Музыка"
         has("entertainment", "comedy", "lifestyle", "cooking", "family", "relax", "auto") -> "Развлекательные"
         has("general") -> "Главные каналы"
-        else -> "Другие"
+        else -> "Главные каналы" // без тематики в базе
     }
 }
 
@@ -363,88 +363,110 @@ val activity = context as? Activity
         Picker(current?.let { numbered(it) } ?: "Канал", top, { numbered(it) }, modifier, opened, closed) { scanning = false; tune(it) }
     }
 
-    if (full) {
-        var controls by remember { mutableStateOf(true) }
-        var menu by remember { mutableStateOf(false) }
-        LaunchedEffect(controls, menu) {
-            if (controls && !menu) {
-                delay(3000)
-                controls = false
-            }
-        }
-        Box(Modifier.fillMaxSize().background(Color.Black).clickable { controls = !controls }) {
-            Video(player, aspect, Modifier.align(Alignment.Center))
+    // SCAN только для первого поиска, дальше это NEXT
+    val scanLabel = if (scanning) "■ STOP" else if (current == null) "SCAN" else "NEXT ▶"
+    val gap = Arrangement.spacedBy(8.dp)
+
+    /** Экран в тонкой рамке. */
+    val screen: @Composable (Modifier, () -> Unit) -> Unit = { modifier, onTap ->
+        Box(
+            modifier.clip(RoundedCornerShape(10.dp)).background(Color.Black)
+                .border(2.dp, Gold.copy(alpha = 0.8f), RoundedCornerShape(10.dp)).padding(2.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onTap),
+            contentAlignment = Alignment.Center
+        ) {
+            Video(player, aspect, Modifier)
             Signal(air, status, Modifier.fillMaxSize())
             val playing = current
-            if (!controls && playing != null) {
+            if (full && playing != null) {
                 Text(
                     numbered(playing),
                     style = BodyStyle.copy(color = Color.White, fontSize = 15.sp),
-                    modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().displayCutoutPadding()
-                        .padding(16.dp).background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
+                        .background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
+        }
+    }
+
+    if (full) {
+        var controls by remember { mutableStateOf(true) }
+        var menu by remember { mutableStateOf(false) }
+        var touches by remember { mutableIntStateOf(0) }
+        LaunchedEffect(controls, menu, touches) {
+            if (controls && !menu) {
+                delay(10_000)
+                controls = false
+            }
+        }
+        val opened: () -> Unit = { menu = true }
+        val closed: () -> Unit = { menu = false; touches++ }
+        val next: () -> Unit = { touches++; scan() }
+        val refresh: () -> Unit = { touches++; reload++ }
+        Column(
+            Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()
+                .displayCutoutPadding().padding(8.dp),
+            verticalArrangement = gap,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // экран занимает всё место над кнопками
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                screen(Modifier.aspectRatio(16f / 9f, matchHeightConstraintsFirst = mode == 2)) { controls = !controls }
+            }
             if (controls) {
-                Back3DButton(
-                    onClick = { mode = 0 },
-                    modifier = Modifier.align(Alignment.TopStart).displayCutoutPadding().padding(16.dp),
-                    color = Gold
-                )
-                val opened = { menu = true }
-                val closed = { menu = false }
-                Btn3D(if (mode == 1) "↻ Горизонтально" else "⛶ Вертикально",
-                    Modifier.align(Alignment.TopEnd).displayCutoutPadding().padding(16.dp)
-                ) { mode = if (mode == 1) 2 else 1 }
-                Btn3D(if (scanning) "■ STOP" else "SCAN ▶▶", Modifier.align(Alignment.Center), scan)
-                val bottom = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().displayCutoutPadding().padding(16.dp)
                 if (mode == 2) {
-                    Row(bottom.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        channelMenu(Modifier.weight(1.3f), opened, closed)
-                        groupMenu(Modifier.weight(1f), opened, closed)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = gap, verticalAlignment = Alignment.CenterVertically) {
+                        Btn3D("‹ Назад", Modifier.weight(0.8f)) { mode = 0 }
                         countryMenu(Modifier.weight(1f), opened, closed)
+                        groupMenu(Modifier.weight(1.2f), opened, closed)
+                        channelMenu(Modifier.weight(1.3f), opened, closed)
+                        Btn3D(scanLabel, Modifier.weight(0.9f), next)
+                        Btn3D("Обновить", Modifier.weight(0.9f), refresh)
+                        Btn3D("⛶", Modifier.weight(0.5f)) { mode = 1 }
                     }
                 } else {
-                    Column(bottom.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        countryMenu(Modifier.fillMaxWidth(), opened, closed)
-                        groupMenu(Modifier.fillMaxWidth(), opened, closed)
-                        channelMenu(Modifier.fillMaxWidth(), opened, closed)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = gap) {
+                        countryMenu(Modifier.weight(1f), opened, closed)
+                        groupMenu(Modifier.weight(1.2f), opened, closed)
+                        channelMenu(Modifier.weight(1f), opened, closed)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = gap) {
+                        Btn3D("‹ Назад", Modifier.weight(1f)) { mode = 0 }
+                        Btn3D(scanLabel, Modifier.weight(1.2f), next)
+                        Btn3D("Обновить", Modifier.weight(1.4f), refresh)
+                        Btn3D("↻", Modifier.weight(0.7f)) { mode = 2 }
                     }
                 }
             }
         }
     } else {
-        Column(
+        Box(
             Modifier
                 .fillMaxSize()
                 .background(Brush.radialGradient(listOf(Color(0xFF14243F), Color(0xFF03060D))))
                 .statusBarsPadding()
                 .displayCutoutPadding()
                 .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Back3DButton(onClick = onBack, color = Gold)
-            Box(
-                Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color.Black)
-                    .border(2.dp, Gold.copy(alpha = 0.8f), RoundedCornerShape(10.dp)).padding(2.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { if (current != null) mode = 2 },
-                contentAlignment = Alignment.Center
+            Back3DButton(onClick = onBack, color = Gold, modifier = Modifier.align(Alignment.TopStart))
+            // телевизор с кнопками — посередине экрана
+            Column(
+                Modifier.align(Alignment.Center).fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Video(player, aspect, Modifier)
-                Signal(air, status, Modifier.fillMaxSize())
-            }
-            val gap = Arrangement.spacedBy(8.dp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = gap) {
-                countryMenu(Modifier.weight(1f), {}, {})
-                groupMenu(Modifier.weight(1.2f), {}, {})
-                channelMenu(Modifier.weight(1f), {}, {})
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = gap) {
-                Btn3D(if (scanning) "■ STOP" else "SCAN", Modifier.weight(1.2f), scan)
-                Btn3D("Обновить", Modifier.weight(1.4f)) { reload++ }
-                Btn3D("⛶", Modifier.weight(0.7f)) { mode = 1 }
-                Btn3D("↻", Modifier.weight(0.7f)) { mode = 2 }
+                screen(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) { if (current != null) mode = 2 }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = gap) {
+                    countryMenu(Modifier.weight(1f), {}, {})
+                    groupMenu(Modifier.weight(1.2f), {}, {})
+                    channelMenu(Modifier.weight(1f), {}, {})
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = gap) {
+                    Btn3D(scanLabel, Modifier.weight(1.2f), scan)
+                    Btn3D("Обновить", Modifier.weight(1.4f)) { reload++ }
+                    Btn3D("⛶", Modifier.weight(0.7f)) { mode = 1 }
+                    Btn3D("↻", Modifier.weight(0.7f)) { mode = 2 }
+                }
             }
         }
     }
