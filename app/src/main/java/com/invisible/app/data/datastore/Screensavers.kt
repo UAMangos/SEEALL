@@ -25,7 +25,7 @@ object Screensavers {
         ScreensaverInfo(VORTEX, "3. Неоновый 3D-вихрь", "светящаяся 3D-сфера с глубокими складками", false),
         ScreensaverInfo(RAINBOW, "4. Радужная волна", "переливающаяся неоновая синусоида с шлейфом", false),
         ScreensaverInfo(MORPH, "5. Превращение", "волна сворачивается в кольцо и рождает плазменный шар", false),
-        ScreensaverInfo(TORNADO, "6. Шёлковый торнадо", "неоновые ленты скручиваются в спираль и раскрываются", false)
+        ScreensaverInfo(TORNADO, "6. Шёлковая волна", "неоновые ленты с пятью красивыми превращениями", false)
     )
 
     private const val PREFS = "screensaver"

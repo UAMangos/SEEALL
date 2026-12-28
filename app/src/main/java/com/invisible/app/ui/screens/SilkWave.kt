@@ -1,6 +1,6 @@
 package com.invisible.app.ui.screens
 
-/** Шёлковые неоновые ленты с торнадо: общие для IRadio и заставки. */
+/** Шёлковые неоновые ленты с пятью переходами: общие для IRadio и заставки. */
 internal const val RIBBONS = """
 uniform float2 mid;
 uniform float2 ext;
@@ -55,18 +55,59 @@ float3 funnel(float2 q) {
     return col * (1.0 - smoothstep(0.7, 1.0, abs(q.y)));
 }
 
+float hash(float2 v) {
+    return fract(sin(dot(v, float2(127.1, 311.7))) * 43758.5453);
+}
+
 half4 main(float2 p) {
     float2 d = p - mid;
     float2 q = d / ext;
     // наклон: правый край волны выше левого
     float2 uv = float2(q.x, (d.y + d.x * 0.14) / ext.y);
-    // каждые 18 секунд волна скручивается в спираль, уходит в торнадо и разворачивается из него
-    float c = mod(t, 18.0);
-    float m = smoothstep(10.5, 12.8, c) - smoothstep(14.5, 17.2, c);
-    float a = m * 7.0 * (1.0 - min(length(uv), 1.0));
-    float2 w = float2(uv.x * cos(a) - uv.y * sin(a), uv.x * sin(a) + uv.y * cos(a));
-    w.x *= 1.0 + 3.0 * m;
-    float3 col = silk(w) * (1.0 - m * m) + funnel(q) * m;
+    // 25 секунд волна спокойно течёт, 4 секунды уходит и возвращается; каждый раз по-новому
+    float c = mod(t, 29.0);
+    float m = smoothstep(25.0, 26.9, c) - smoothstep(27.1, 29.0, c);
+    float kind = mod(floor(t / 29.0) * 3.0, 5.0);
+    float2 w = uv;
+    float gain = 1.0;
+    float3 extra = float3(0.0);
+    if (kind < 0.5) {            // торнадо
+        float a = m * 7.0 * (1.0 - min(length(uv), 1.0));
+        w = float2(uv.x * cos(a) - uv.y * sin(a), uv.x * sin(a) + uv.y * cos(a));
+        w.x *= 1.0 + 3.0 * m;
+        gain = 1.0 - m * m;
+        extra = funnel(q) * m;
+    } else if (kind < 1.5) {     // рассвет: нить уходит вниз к глобусу и распускается из него
+        float y = uv.y - m * 0.8;
+        w.y = y / max(1.0 - m, 0.05);
+        gain = 1.0 - smoothstep(0.75, 1.0, m);
+        float line = exp(-y * y * 1500.0) * m * (1.0 - smoothstep(0.85, 1.0, m));
+        extra = float3(1.0, 0.82, 0.5) * line * (1.0 - smoothstep(0.3, 0.95, abs(uv.x)));
+    } else if (kind < 2.5) {     // звёздная пыль: лента рассыпается на искры и собирается
+        float2 grid = uv * float2(60.0, 30.0) + float2(0.0, m * 9.0);
+        float h = hash(floor(grid));
+        float spark = (1.0 - smoothstep(0.1, 0.5, length(fract(grid) - 0.5 - (float2(fract(h * 7.3), fract(h * 13.7)) - 0.5) * 0.6))) * step(0.35, h);
+        w += float2(sin(h * 31.0) * 0.12, (h - 0.2) * 0.55) * m;
+        gain = mix(1.0, spark * (2.0 + sin(t * 9.0 + h * 40.0)), smoothstep(0.0, 0.35, m))
+             * (1.0 - smoothstep(0.75, 1.0, m));
+    } else if (kind < 3.5) {     // радиоимпульс: волна сходится в точку и разбегается от центра
+        float r = 1.2 * (1.0 - m);
+        gain = 1.0 - smoothstep(r - 0.2, r + 0.001, abs(uv.x));
+        float2 o = float2(uv.x * ext.x / ext.y, uv.y - smoothstep(0.75, 1.0, m) * 0.8);
+        float flash = smoothstep(0.55, 0.9, m);
+        extra = float3(0.6, 0.95, 1.0) * flash * (exp(-dot(o, o) * 220.0) + 0.25 * exp(-dot(o, o) * 18.0));
+        float ring = abs(abs(uv.x) - r);
+        extra += float3(0.4, 0.8, 1.0) * exp(-ring * ring * 900.0 - uv.y * uv.y * 30.0) * m * (1.0 - flash);
+    } else {                     // северное сияние: ленты вытягиваются в занавеси света
+        w.x += 0.05 * sin(uv.y * 5.0 + t) * m;
+        w.y *= 1.0 - 0.86 * m;
+        float rays = 0.8 + 0.3 * sin(uv.x * 38.0 + t * 1.5 + 2.0 * sin(uv.x * 11.0 - t));
+        gain = mix(1.0, max(rays, 0.0) * (1.0 - smoothstep(-0.2, 1.0, uv.y)) * 1.4, m);
+    }
+    // концы растворяются в темноте
+    float ends = 1.0 - smoothstep(0.5, 0.97, abs(uv.x));
+    float edge = 1.0 - smoothstep(0.85, 1.05, abs(uv.y));
+    float3 col = (silk(w) * gain * ends + extra) * edge;
     col = 1.0 - exp(-col * (1.5 + 0.5 * glow));
     col *= fade;
     return half4(col, max(col.r, max(col.g, col.b)));

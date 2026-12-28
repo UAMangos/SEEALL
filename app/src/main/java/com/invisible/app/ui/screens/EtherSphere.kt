@@ -221,9 +221,9 @@ internal fun EtherSphere(
                     energy += (loud - energy) * (1f - exp(-dt * 1.6f))
                     swell += (beat - swell) * (1f - exp(-dt * (if (beat > swell) 5f else 1.8f)))
                     // фаза накапливается: темп ускоряется и замедляется без скачков
-                    flow = (flow + dt * (0.45f + energy * 1.5f + swell * 0.6f)) % (TAU * 100f)
+                    flow = (flow + dt * (0.22f + energy * 0.7f + swell * 0.3f)) % (TAU * 100f)
 
-                    val half = Offset(size.width * 0.56f, r * 0.68f)
+                    val half = Offset(size.width * 0.50f, r * 0.72f)
                     val mid = Offset(c.x + lx * px0 * 6f, c.y - r * 1.62f + ly * px0 * 6f + sin(flow * 0.5f) * r * 0.035f)
                     ribbons.setFloatUniform("mid", mid.x, mid.y)
                     ribbons.setFloatUniform("ext", half.x, half.y)
@@ -231,7 +231,7 @@ internal fun EtherSphere(
                     ribbons.setFloatUniform("amp", (0.42f + 0.34f * energy + 0.18f * swell).coerceAtMost(0.9f))
                     ribbons.setFloatUniform("glow", swell)
                     ribbons.setFloatUniform("fade", shown)
-                    ribbons.setFloatUniform("t", t % 1800f)
+                    ribbons.setFloatUniform("t", t % 1450f)
                     val box = Offset(half.x, half.y + half.x * 0.14f)
                     drawRect(silk, mid - box, Size(box.x * 2, box.y * 2))
                 }
