@@ -48,7 +48,7 @@ fun SilkTornadoScreensaver(onExit: () -> Unit) {
                 shader.setFloatUniform("amp", (0.5f + 0.3f * energy + 0.16f * swell).coerceAtMost(0.9f))
                 shader.setFloatUniform("glow", swell)
                 shader.setFloatUniform("fade", min(1f, (t - start) / 1.5f))
-                shader.setFloatUniform("t", (t - start) % 1450f)
+                shader.setFloatUniform("t", (t - start) % 1440f)
                 drawRect(brush, mid - box, Size(box.x * 2, box.y * 2))
             }
         })

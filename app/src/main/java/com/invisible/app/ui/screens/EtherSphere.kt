@@ -231,7 +231,7 @@ internal fun EtherSphere(
                     ribbons.setFloatUniform("amp", (0.42f + 0.34f * energy + 0.18f * swell).coerceAtMost(0.9f))
                     ribbons.setFloatUniform("glow", swell)
                     ribbons.setFloatUniform("fade", shown)
-                    ribbons.setFloatUniform("t", t % 1450f)
+                    ribbons.setFloatUniform("t", t % 1440f)
                     val box = Offset(half.x, half.y + half.x * 0.14f)
                     drawRect(silk, mid - box, Size(box.x * 2, box.y * 2))
                 }
