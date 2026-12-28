@@ -211,7 +211,10 @@ fun TvScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
     val prefs = remember { context.getSharedPreferences("tv", Context.MODE_PRIVATE) }
-    var country by remember { mutableStateOf(prefs.getString("country", "ua") ?: "ua").takeIf { c -> Countries.any { it.first == c } } ?: "ua") }
+    var country by remember {
+        val saved = prefs.getString("country", "ua")
+        mutableStateOf(Countries.firstOrNull { it.first == saved }?.first ?: "ua")
+    }
     var channels by remember { mutableStateOf(emptyList<TvChannel>()) }
     var current by remember { mutableStateOf<TvChannel?>(null) }
     var status by remember { mutableStateOf("") }
@@ -323,7 +326,7 @@ fun TvScreen(onBack: () -> Unit) {
         }
         scanning = false
     }
-    val scan = {
+    val scan: () -> Unit = {
         if (scanning) { scanning = false; off() } else if (top.isNotEmpty()) scanning = true
     }
 
