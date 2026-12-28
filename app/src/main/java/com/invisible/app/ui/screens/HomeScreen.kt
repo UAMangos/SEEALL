@@ -213,7 +213,7 @@ fun HomeScreen(onNavigate: (String) -> Unit) {
                         modifier = Modifier.drumBend(5, scrollState, rowStepPx, rowHeightPx, viewportPx),
                         horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
-                        NeonTile("TV", "скоро в эфире", TV_KIND, phaseState, 0.60f, side, { drumAmount(5, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("tv") }
+                        NeonTile("", "", TV_KIND, phaseState, 0.60f, side, { drumAmount(5, scrollState, rowStepPx, rowHeightPx, viewportPx) }) { onNavigate("tv") }
                     }
                 }
             }

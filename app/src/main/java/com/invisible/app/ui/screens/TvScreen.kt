@@ -1,6 +1,10 @@
 package com.invisible.app.ui.screens
 
 import android.app.Activity
+import java.io.File
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.view.TextureView
@@ -20,7 +24,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -56,25 +59,56 @@ import kotlin.random.Random
 
 private val Gold = Color(0xFFFFD54A)
 
-private data class TvChannel(val name: String, val url: String, val agent: String?, val referrer: String?)
+private data class TvChannel(val name: String, val url: String, val agent: String?, val referrer: String?, val id: String, val group: String = "Другие")
 
 private val Countries = listOf(
     "ua" to "Украина", "pl" to "Польша", "de" to "Германия", "it" to "Италия",
     "fr" to "Франция", "uk" to "Великобритания", "us" to "США"
 )
 
-/** Только данные из плейлиста iptv-org: http(s)-ссылки, без взрослых каналов и без DASH (плеера для него нет). */
+private const val ALL = "Все"
+private val Groups = listOf(
+    ALL, "Новости", "Спорт", "Фильмы и сериалы", "Мультики и детские",
+    "История и познавательные", "Музыка", "Развлекательные", "Общие", "Другие"
+)
+
+/** Запрещённое по названию: взрослое, насилие, продажи и реклама. */
+private val Banned = Regex(
+    "\\b(xxx|sex|sexy|porn\\w*|erot\\w*|adult|playboy|hustler|brazzers|18\\+|shop\\w*|teleshop\\w*|qvc|hsn|promo|advert\\w*|" +
+        "ufc|mma|fight\\w*|wrestling|horror|crime)|эрот|порно|магазин|реклам|ужас|криминал",
+    RegexOption.IGNORE_CASE
+)
+
+/** Группа по категориям базы iptv-org; null означает, что канал запрещён. */
+private fun groupOf(name: String, categories: Set<String>, nsfw: Boolean): String? {
+    if (nsfw || "xxx" in categories || "shop" in categories || Banned.containsMatchIn(name)) return null
+    fun has(vararg keys: String) = keys.any { it in categories }
+    return when {
+        name.contains("histor", true) || name.contains("истор", true) || name.contains("істор", true) -> "История и познавательные"
+        has("kids", "animation") -> "Мультики и детские"
+        has("news", "weather") -> "Новости"
+        has("sports") -> "Спорт"
+        has("movies", "series", "classic") -> "Фильмы и сериалы"
+        has("documentary", "education", "science", "culture", "travel", "outdoor") -> "История и познавательные"
+        has("music") -> "Музыка"
+        has("entertainment", "comedy", "lifestyle", "cooking", "family", "relax", "auto") -> "Развлекательные"
+        has("general") -> "Общие"
+        else -> "Другие"
+    }
+}
+
+/** Только http(s)-ссылки, без DASH (плеера для него нет). */
 private fun parseM3u(text: String): List<TvChannel> {
     val result = mutableListOf<TvChannel>()
     var name: String? = null
+    var id = ""
     var agent: String? = null
     var referrer: String? = null
-    var adult = false
     for (line in text.lineSequence().map { it.trim() }) {
         when {
             line.startsWith("#EXTINF") -> {
                 name = line.substringAfterLast("\",", line.substringAfter(',')).trim()
-                adult = line.contains("XXX", ignoreCase = false)
+                id = line.substringAfter("tvg-id=\"", "").substringBefore('"').substringBefore('@')
                 agent = null
                 referrer = null
             }
@@ -82,8 +116,8 @@ private fun parseM3u(text: String): List<TvChannel> {
             line.startsWith("#EXTVLCOPT:http-referrer=") -> referrer = line.substringAfter('=')
             line.startsWith("http://") || line.startsWith("https://") -> {
                 val title = name
-                if (!title.isNullOrEmpty() && !adult && !line.substringBefore('?').endsWith(".mpd")) {
-                    result += TvChannel(title, line, agent, referrer)
+                if (!title.isNullOrEmpty() && !line.substringBefore('?').endsWith(".mpd")) {
+                    result += TvChannel(title, line, agent, referrer, id)
                 }
                 name = null
             }
@@ -92,18 +126,62 @@ private fun parseM3u(text: String): List<TvChannel> {
     return result
 }
 
-private fun download(code: String): List<TvChannel>? = runCatching {
-    val connection = URL("https://iptv-org.github.io/iptv/countries/$code.m3u").openConnection() as HttpURLConnection
+private fun fetch(address: String): String {
+    val connection = URL(address).openConnection() as HttpURLConnection
     connection.connectTimeout = 10_000
-    connection.readTimeout = 15_000
+    connection.readTimeout = 20_000
     try {
-        parseM3u(connection.inputStream.bufferedReader().use { it.readText() })
+        check(connection.responseCode == 200)
+        return connection.inputStream.bufferedReader().use { it.readText() }
     } finally {
         connection.disconnect()
     }
+}
+
+/** Разбор строки CSV с кавычками. */
+private fun csvFields(line: String): List<String> {
+    val out = mutableListOf<String>()
+    val field = StringBuilder()
+    var quoted = false
+    for (ch in line) {
+        when {
+            ch == '"' -> quoted = !quoted
+            ch == ',' && !quoted -> { out += field.toString(); field.clear() }
+            else -> field.append(ch)
+        }
+    }
+    out += field.toString()
+    return out
+}
+
+/** База категорий (около 3 МБ): хранится в кэше и обновляется раз в неделю. */
+private fun database(context: Context): String {
+    val file = File(context.cacheDir, "tv_channels.csv")
+    if (file.exists() && System.currentTimeMillis() - file.lastModified() < 7 * 24 * 3_600_000L) return file.readText()
+    return runCatching {
+        fetch("https://raw.githubusercontent.com/iptv-org/database/master/data/channels.csv").also { file.writeText(it) }
+    }.getOrElse { if (file.exists()) file.readText() else throw it }
+}
+
+/** Без базы категорий список не показываем: иначе запрещённые каналы не отсеять. */
+private fun download(context: Context, code: String): List<TvChannel>? = runCatching {
+    val list = parseM3u(fetch("https://iptv-org.github.io/iptv/countries/$code.m3u"))
+    val wanted = list.map { it.id }.toHashSet()
+    val info = HashMap<String, Pair<Set<String>, Boolean>>()
+    database(context).lineSequence().forEach { line ->
+        val id = line.substringBefore(',')
+        if (id in wanted) {
+            val f = csvFields(line.trim())
+            if (f.size > 7) info[id] = f[6].split(';').toSet() to f[7].equals("TRUE", true)
+        }
+    }
+    list.mapNotNull { channel ->
+        val (categories, nsfw) = info[channel.id] ?: (emptySet<String>() to false)
+        groupOf(channel.name, categories, nsfw)?.let { channel.copy(group = it) }
+    }
 }.getOrNull()
 
-/** Раздел TV: объёмный телевизор, касание экрана разворачивает эфир на весь дисплей. */
+/** Раздел TV: объёмный телевизор, кнопки полного экрана и горизонтального режима. */
 @Composable
 fun TvScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -114,7 +192,9 @@ fun TvScreen(onBack: () -> Unit) {
     var current by remember { mutableStateOf<TvChannel?>(null) }
     var status by remember { mutableStateOf("Ищем каналы…") }
     var aspect by remember { mutableFloatStateOf(16f / 9f) }
-    var full by remember { mutableStateOf(false) }
+    var mode by remember { mutableIntStateOf(0) } // 0 телевизор, 1 полный экран, 2 горизонтально
+    var group by remember { mutableStateOf(ALL) }
+    val full = mode != 0
     var reload by remember { mutableIntStateOf(0) }
 
     val player = remember {
@@ -183,9 +263,10 @@ fun TvScreen(onBack: () -> Unit) {
         player.stop()
         current = null
         channels = emptyList()
+        group = ALL
         view.keepScreenOn = false
         status = "Ищем каналы…"
-        val loaded = withContext(Dispatchers.IO) { download(country) }
+        val loaded = withContext(Dispatchers.IO) { download(context, country) }
         if (loaded.isNullOrEmpty()) {
             status = "Нет связи. Коснитесь, чтобы повторить"
         } else {
@@ -195,12 +276,12 @@ fun TvScreen(onBack: () -> Unit) {
     }
 
     val activity = context as? Activity
-    DisposableEffect(full) {
+    DisposableEffect(mode) {
         activity?.requestedOrientation =
-            if (full) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            if (mode == 2) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
     }
-    BackHandler(enabled = full) { full = false }
+    BackHandler(enabled = full) { mode = 0 }
 
     fun chooseCountry(code: String) {
         country = code
@@ -212,8 +293,15 @@ fun TvScreen(onBack: () -> Unit) {
             chooseCountry(it.first)
         }
     }
+    val groupMenu: @Composable (Modifier, () -> Unit, () -> Unit) -> Unit = { modifier, opened, closed ->
+        val present = Groups.filter { g -> g == ALL || channels.any { it.group == g } }
+        Picker(group, present, { it }, modifier, opened, closed) { picked ->
+            group = picked
+            channels.firstOrNull { picked == ALL || it.group == picked }?.let { tune(it) }
+        }
+    }
     val channelMenu: @Composable (Modifier, () -> Unit, () -> Unit) -> Unit = { modifier, opened, closed ->
-        Picker(current?.name ?: "Канал", channels, { it.name }, modifier, opened, closed) { tune(it) }
+        Picker(current?.name ?: "Канал", channels.filter { group == ALL || it.group == group }, { it.name }, modifier, opened, closed) { tune(it) }
     }
 
     if (full) {
@@ -230,14 +318,30 @@ fun TvScreen(onBack: () -> Unit) {
             Signal(status, Modifier.fillMaxSize())
             if (controls) {
                 Back3DButton(
-                    onClick = { full = false },
+                    onClick = { mode = 0 },
                     modifier = Modifier.align(Alignment.TopStart).displayCutoutPadding().padding(16.dp),
                     color = Gold
                 )
                 val opened = { menu = true }
                 val closed = { menu = false }
-                channelMenu(Modifier.align(Alignment.BottomStart).displayCutoutPadding().padding(16.dp).width(260.dp), opened, closed)
-                countryMenu(Modifier.align(Alignment.BottomEnd).displayCutoutPadding().padding(16.dp).width(240.dp), opened, closed)
+                RelaxButton(
+                    if (mode == 1) "↻ Горизонтально" else "⛶ Вертикально", Gold,
+                    Modifier.align(Alignment.TopEnd).displayCutoutPadding().padding(16.dp)
+                ) { mode = if (mode == 1) 2 else 1 }
+                val bottom = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().displayCutoutPadding().padding(16.dp)
+                if (mode == 2) {
+                    Row(bottom.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        channelMenu(Modifier.weight(1.3f), opened, closed)
+                        groupMenu(Modifier.weight(1f), opened, closed)
+                        countryMenu(Modifier.weight(1f), opened, closed)
+                    }
+                } else {
+                    Column(bottom.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        countryMenu(Modifier.fillMaxWidth(), opened, closed)
+                        groupMenu(Modifier.fillMaxWidth(), opened, closed)
+                        channelMenu(Modifier.fillMaxWidth(), opened, closed)
+                    }
+                }
             }
         }
     } else {
@@ -248,20 +352,24 @@ fun TvScreen(onBack: () -> Unit) {
                 .statusBarsPadding()
                 .displayCutoutPadding()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Back3DButton(onClick = onBack, color = Gold)
-            Spacer(Modifier.height(16.dp))
-            TvSet {
+            TvSet(on = status.isEmpty()) {
                 Box(
-                    Modifier.fillMaxSize().clickable { if (current != null) { full = true } else { reload++ }; Unit },
+                    Modifier.fillMaxSize().clickable { if (current != null) { mode = 2 } else { reload++ }; Unit },
                     contentAlignment = Alignment.Center
                 ) {
                     Video(player, aspect, Modifier)
                     Signal(status, Modifier.fillMaxSize())
                 }
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
+                RelaxChip("⛶ Полный экран", false, Gold) { mode = 1 }
+                RelaxChip("↻ Горизонтально", false, Gold) { mode = 2 }
+            }
             countryMenu(Modifier.fillMaxWidth(), {}, {})
+            groupMenu(Modifier.fillMaxWidth(), {}, {})
             channelMenu(Modifier.fillMaxWidth(), {}, {})
         }
     }
@@ -308,45 +416,93 @@ private fun Signal(status: String, modifier: Modifier) {
     }
 }
 
-/** Деревянный корпус с верхней и боковой гранями. */
+/** Деревянный корпус: шпон, латунный кант, тканевая решётка динамика, выпуклое стекло. */
 @Composable
-private fun TvSet(screen: @Composable () -> Unit) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .aspectRatio(1.2f)
-            .drawBehind {
-                val d = 18.dp.toPx()
-                val w = size.width - d
-                val h = size.height - d
-                val round = CornerRadius(22.dp.toPx())
-                drawOval(Color.Black.copy(alpha = 0.55f), Offset(d, size.height - d), Size(w, d * 1.8f))
-                val top = Path().apply {
-                    moveTo(d, 0f); lineTo(size.width, 0f); lineTo(w - 6f, d * 2); lineTo(6f, d * 2); close()
-                }
-                drawPath(top, Brush.verticalGradient(listOf(Color(0xFFB07C45), Color(0xFF6D4220)), 0f, d * 2))
-                val side = Path().apply {
-                    moveTo(size.width, 0f); lineTo(size.width, h - d); lineTo(w - 6f, size.height - 6f); lineTo(w - 6f, d * 2); close()
-                }
-                drawPath(side, Color(0xFF241308))
-                drawRoundRect(
-                    Brush.linearGradient(listOf(Color(0xFF8A5528), Color(0xFF3D2211), Color(0xFF5C3417))),
-                    Offset(0f, d), Size(w, h), round
-                )
-            }
-            .padding(start = 18.dp, top = 36.dp, end = 36.dp, bottom = 18.dp)
-            .background(Brush.linearGradient(listOf(Color(0xFF111111), Color(0xFF666666))), RoundedCornerShape(36.dp))
-            .padding(10.dp)
-            .clip(RoundedCornerShape(30.dp))
-            .background(Color.Black)
-    ) {
-        screen()
-        // блик на выпуклом стекле
+private fun TvSet(on: Boolean, screen: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.08f)) {
+        val w = maxWidth
+        val h = maxHeight
         Canvas(Modifier.fillMaxSize()) {
+            val d = 16.dp.toPx()
+            val bw = size.width - d
+            val bh = size.height - d * 2
+            val round = CornerRadius(20.dp.toPx())
             drawOval(
-                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.Transparent), 0f, size.height * 0.35f),
-                Offset(size.width * 0.05f, size.height * 0.03f), Size(size.width * 0.6f, size.height * 0.3f)
+                Brush.radialGradient(listOf(Color.Black, Color.Transparent), Offset(size.width / 2, size.height - d / 2), bw * 0.55f),
+                Offset(0f, size.height - d * 1.6f), Size(size.width, d * 2)
             )
+            // объём: задние слои темнеют вглубь
+            for (i in 16 downTo 1) {
+                val k = i / 16f
+                drawRoundRect(lerp(Color(0xFF6B3F1D), Color(0xFF160A03), k), Offset(d * k, d * (1f - k)), Size(bw, bh), round)
+            }
+            drawRoundRect(
+                Brush.linearGradient(listOf(Color(0xFF9A5F2E), Color(0xFF4A2812), Color(0xFF7A4520), Color(0xFF35190A))),
+                Offset(0f, d), Size(bw, bh), round
+            )
+            // волокна дерева
+            val random = Random(7)
+            clipRect(4f, d + 4f, bw - 4f, d + bh - 4f) {
+                repeat(70) {
+                    val y = d + random.nextFloat() * bh
+                    val grain = Path().apply {
+                        moveTo(0f, y)
+                        cubicTo(bw * 0.3f, y + random.nextFloat() * 14f - 7f, bw * 0.65f, y + random.nextFloat() * 14f - 7f, bw, y)
+                    }
+                    val tone = if (it % 3 == 0) Color(0xFFD9A066) else Color(0xFF1E0D04)
+                    drawPath(grain, tone.copy(alpha = 0.10f + random.nextFloat() * 0.16f), style = Stroke(1f + random.nextFloat() * 2.5f))
+                }
+            }
+            drawRoundRect(
+                Brush.verticalGradient(listOf(Color(0x99FFE0B0), Color.Transparent, Color(0x88000000)), d, d + bh),
+                Offset(2f, d + 2f), Size(bw - 4f, bh - 4f), round, style = Stroke(3.dp.toPx())
+            )
+            // решётка динамика внизу
+            val gx = bw * 0.09f
+            val gy = d + bh * 0.80f
+            val gw = bw * 0.72f
+            val gh = bh * 0.13f
+            drawRoundRect(Color(0xFF17110B), Offset(gx, gy), Size(gw, gh), CornerRadius(8.dp.toPx()))
+            var x = gx + 6f
+            while (x < gx + gw - 6f) {
+                drawLine(Color(0xFF8C7652), Offset(x, gy + 5f), Offset(x, gy + gh - 5f), 2f)
+                x += 7f
+            }
+            drawRoundRect(Color(0xFFC9A35B), Offset(gx, gy), Size(gw, gh), CornerRadius(8.dp.toPx()), style = Stroke(2.dp.toPx()))
+            // лампочка: зелёная, когда идёт эфир
+            val lamp = Offset(bw * 0.89f, gy + gh / 2)
+            val light = if (on) Color(0xFF5CFF8A) else Color(0xFFFF5A3C)
+            drawCircle(light.copy(alpha = 0.3f), 11.dp.toPx(), lamp)
+            drawCircle(Color(0xFFC9A35B), 6.dp.toPx(), lamp)
+            drawCircle(light, 4.dp.toPx(), lamp)
+        }
+        // экран в латунной рамке с глубоким чёрным вырезом
+        Box(
+            Modifier
+                .offset(x = w * 0.055f, y = 16.dp + h * 0.055f)
+                .size(width = w * 0.95f - 33.dp, height = h * 0.66f)
+                .background(Brush.linearGradient(listOf(Color(0xFFF3D48A), Color(0xFF6E521F), Color(0xFFC9A35B))), RoundedCornerShape(34.dp))
+                .padding(3.dp)
+                .background(Brush.linearGradient(listOf(Color(0xFF050505), Color(0xFF3A3A3A))), RoundedCornerShape(32.dp))
+                .padding(9.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(Color.Black)
+        ) {
+            screen()
+            Canvas(Modifier.fillMaxSize()) {
+                var y = 0f
+                while (y < size.height) {
+                    drawLine(Color.Black.copy(alpha = 0.12f), Offset(0f, y), Offset(size.width, y), 1f)
+                    y += 4f
+                }
+                // затемнение по краям и блики на выпуклом стекле
+                drawRect(Brush.radialGradient(0.6f to Color.Transparent, 1f to Color(0xCC000000), radius = size.width * 0.68f))
+                drawOval(
+                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.20f), Color.Transparent), 0f, size.height * 0.36f),
+                    Offset(size.width * 0.05f, size.height * 0.02f), Size(size.width * 0.62f, size.height * 0.34f)
+                )
+                drawOval(Color.White.copy(alpha = 0.06f), Offset(size.width * 0.62f, size.height * 0.72f), Size(size.width * 0.28f, size.height * 0.16f))
+            }
         }
     }
 }
