@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
@@ -50,7 +51,7 @@ private const val STEPS = 72
 private const val STARS = 40
 private const val BARS = 40
 /** Половина раствора короны эквалайзера, в градусах и радианах. */
-private const val CROWN_DEG = 68f
+private const val CROWN_DEG = 56f
 private const val CROWN_HALF = (CROWN_DEG * PI / 180).toFloat()
 /** Цвета шара во время прослушивания, по 6 секунд на переход. */
 private val AIR_COLORS = listOf(Color(0xFF26F29E), Color(0xFF38E1FF), Color(0xFF7C8CFF), Color(0xFFD478FF), Color(0xFFFF5CA8), Color(0xFFFFC247))
@@ -153,6 +154,11 @@ internal fun EtherSphere(
             val eq = FloatArray(BARS)
             val peak = FloatArray(BARS)
             val crest = Path()
+            val veil = Path()
+            val soft = FloatArray(BARS)
+            val tipX = FloatArray(BARS)
+            val tipY = FloatArray(BARS)
+            var swell = 0f        // мягкое «дыхание» в ритм
             val halfDish = Offset(dishW, dishW * 0.24f)
             val shine = Brush.radialGradient(
                 listOf(Color(0xAAFFF6DC), Color(0x22FFF6DC), Color.Transparent),
@@ -216,42 +222,73 @@ internal fun EtherSphere(
                 if (shown > 0.01f) {
                     val hub = Offset(c.x + lx * px0 * 6f, c.y + ly * px0 * 6f)
                     val inner = r * 1.09f
+                    // ритм: вся корона плавно приподнимается на сильных долях и так же мягко опускается
+                    val beat = MusicPulse.pulse.floatValue.coerceIn(0f, 1f) * k
+                    swell += (beat - swell) * (1f - exp(-dt * (if (beat > swell) 7f else 2.5f)))
+
+                    for (i in 0 until BARS) {
+                        val side = abs(i / (BARS - 1f) * 2f - 1f) // басы в середине, верхние частоты по краям
+                        // 8 полос перетекают друг в друга без ступенек
+                        val x = side * (MusicPulse.BAND_COUNT - 1)
+                        val n = x.toInt().coerceAtMost(MusicPulse.BAND_COUNT - 2)
+                        val low = sound((n + 0.5f) / (MusicPulse.BAND_COUNT - 1))
+                        val high = sound((n + 1.5f) / (MusicPulse.BAND_COUNT - 1))
+                        val level = (low + (high - low) * (x - n)).coerceIn(0f, 1f).pow(0.7f) * k
+                        val idle = 0.14f + 0.06f * sin(t * 1.4f - side * 5f)
+                        val want = (idle + level * 0.68f + swell * 0.18f).coerceAtMost(1f)
+                        // двойное сглаживание: движение начинается и заканчивается без рывков
+                        soft[i] += (want - soft[i]) * (1f - exp(-dt * (if (want > soft[i]) 11f else 4f)))
+                        eq[i] += (soft[i] - eq[i]) * (1f - exp(-dt * 9f))
+                        peak[i] = max(eq[i], peak[i] - dt * 0.12f)
+                    }
+
                     crest.rewind()
                     for (i in 0 until BARS) {
                         val u = i / (BARS - 1f) * 2f - 1f // −1 левый край, 1 правый
-                        val side = abs(u) // басы в середине, верхние частоты по краям
-                        val level = sound(side).coerceIn(0f, 1f).pow(0.6f) * k
-                        // живая рябь, чтобы корона дышала и в тихих местах
-                        val idle = 0.10f + 0.07f * sin(t * 2.3f - side * 9f)
-                        val want = max(idle, level * (0.85f + 0.15f * sin(t * 6f + i * 1.7f)))
-                        eq[i] += (want - eq[i]) * (dt * (if (want > eq[i]) 28f else 7f)).coerceAtMost(1f)
-                        // пик взлетает вместе с лучом и медленно опадает
-                        peak[i] = max(eq[i], peak[i] - dt * 0.35f)
-
+                        val side = abs(u)
+                        // соседние лучи слегка тянут друг друга: получается единая волна
+                        val height = (eq[max(i - 1, 0)] + 2f * eq[i] + eq[min(i + 1, BARS - 1)]) * 0.25f
+                        val taper = 1f - 0.45f * side * side * side // края изящно сходят на нет
                         val ang = u * CROWN_HALF - PI.toFloat() / 2f
                         val dx = cos(ang)
                         val dy = sin(ang)
-                        val len = r * 0.42f * eq[i] * shown
+                        val len = r * 0.54f * height * taper * shown
                         val from = Offset(hub.x + dx * inner, hub.y + dy * inner)
                         val to = Offset(hub.x + dx * (inner + len), hub.y + dy * (inner + len))
-                        // палитра медленно переливается от середины к краям
-                        val color = Color.hsv((175f + side * 150f + t * 18f) % 360f, 0.8f, 1f)
-                        drawLine(color, from, to, thick * 3.2f, StrokeCap.Round, alpha = 0.16f * shown)
-                        drawLine(color, from, to, thick * 1.4f, StrokeCap.Round, alpha = 0.85f * shown)
-                        drawLine(Color.White, from, from + (to - from) * 0.55f, thin * 0.6f, StrokeCap.Round, alpha = 0.7f * shown)
+                        tipX[i] = to.x
+                        tipY[i] = to.y
+                        // бирюза в середине, через синий в розовый к краям; перелив очень медленный
+                        val color = Color.hsv((180f + side * 140f + 18f * sin(t * 0.25f)) % 360f, 0.85f, 1f)
+                        drawLine(color, from, to, thick * 4.5f, StrokeCap.Round, alpha = 0.08f * shown)
+                        drawLine(color, from, to, thick * 2.4f, StrokeCap.Round, alpha = 0.22f * shown)
+                        drawLine(color, from, to, thick * 1.1f, StrokeCap.Round, alpha = 0.95f * shown)
+                        drawLine(Color.White, from, from + (to - from) * 0.45f, thin * 0.5f, StrokeCap.Round, alpha = 0.55f * shown)
 
-                        val far = inner + r * 0.42f * peak[i] * shown + dot * 2.5f
+                        val far = inner + r * 0.54f * peak[i] * taper * shown + dot * 2.5f
                         val spark = Offset(hub.x + dx * far, hub.y + dy * far)
-                        drawCircle(color, dot * 1.5f, spark, alpha = 0.3f * shown)
-                        drawCircle(Color.White, dot * 0.55f, spark, alpha = 0.9f * shown)
-                        if (i == 0) crest.moveTo(to.x, to.y) else crest.lineTo(to.x, to.y)
+                        drawCircle(color, dot * 1.6f, spark, alpha = 0.2f * shown)
+                        drawCircle(Color.White, dot * 0.4f, spark, alpha = 0.7f * shown)
                     }
-                    // светящаяся волна по вершинам лучей и тонкий обод у основания
-                    drawPath(crest, wave, alpha = 0.22f * shown, style = beamGlow)
-                    drawPath(crest, Color.White, alpha = 0.6f * shown, style = thinLine)
+                    // плавная кривая по вершинам вместо ломаной
+                    crest.moveTo(tipX[0], tipY[0])
+                    for (i in 1 until BARS - 1) {
+                        crest.quadraticTo(tipX[i], tipY[i], (tipX[i] + tipX[i + 1]) / 2f, (tipY[i] + tipY[i + 1]) / 2f)
+                    }
+                    crest.lineTo(tipX[BARS - 1], tipY[BARS - 1])
+                    // прозрачная вуаль между ободом и волной
+                    veil.rewind()
+                    veil.addPath(crest)
+                    veil.arcTo(
+                        Rect(hub.x - inner, hub.y - inner, hub.x + inner, hub.y + inner),
+                        270f + CROWN_DEG, -CROWN_DEG * 2, false
+                    )
+                    veil.close()
+                    drawPath(veil, wave, alpha = (0.07f + 0.07f * swell) * shown)
+                    drawPath(crest, wave, alpha = (0.16f + 0.14f * swell) * shown, style = beamGlow)
+                    drawPath(crest, Color.White, alpha = 0.55f * shown, style = thinLine)
                     drawArc(
                         wave, 270f - CROWN_DEG, CROWN_DEG * 2, false, Offset(hub.x - inner, hub.y - inner),
-                        Size(inner * 2, inner * 2), alpha = 0.5f * shown, style = thinLine
+                        Size(inner * 2, inner * 2), alpha = 0.45f * shown, style = thinLine
                     )
                 }
 
