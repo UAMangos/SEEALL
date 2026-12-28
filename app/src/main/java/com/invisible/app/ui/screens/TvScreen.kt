@@ -80,7 +80,7 @@ private val Groups = listOf(
 
 /** Порядок популярности (ориентировочный): эти каналы идут в начале списка. */
 private val Popular = mapOf(
-    "ua" to "1Plus1Marafon 1Plus1International SuspilneKyiv Pershyi FREEDOM 24Kanal EspresoTV RadaTV K2 NTN PLUSPLUS M1 SuspilneSport SuspilneKultura",
+    "ua" to "1Plus1Marafon ICTV 1Plus1International SuspilneKyiv Pershyi FREEDOM 24Kanal EspresoTV RadaTV K2 NTN PLUSPLUS M1 SuspilneSport SuspilneKultura",
     "de" to "ZDF DasErste RTL VOX tagesschau24 WELT ntv arte 3sat phoenix KiKA RTLZwei SAT1Gold",
     "it" to "Rai1 Canale5 Rai2 Rai3 Italia1 Rete4 LA7 TV8 Nove RaiNews24 Rai4 RaiMovie LA7d",
     "fr" to "France2 TF1 France3 M6 France5 BFMTV CNews LCI arte TMC W9 Franceinfo France24 Gulli",
@@ -93,8 +93,11 @@ private val Popular = mapOf(
 private fun ranked(list: List<TvChannel>, code: String): List<TvChannel> {
     val order = Popular[code].orEmpty()
     return list.filter { it.id.endsWith(".$code", ignoreCase = true) }
-        .distinctBy { it.id }
         .sortedBy { order.indexOf(it.id.substringBeforeLast('.').lowercase()).let { i -> if (i < 0) order.size else i } }
+        // один канал — один раз: разные ссылки, качество и версии (Marafon, International) не дублируются
+        .distinctBy { it.id.lowercase().replace("international", "").replace("marafon", "") }
+        .distinctBy { it.name.substringBefore(" (").substringBefore(" [").trim().lowercase() }
+        .distinctBy { it.url }
 }
 
 /** Запрещённое по названию: взрослое, насилие, продажи и реклама. */
@@ -117,8 +120,9 @@ private fun groupOf(name: String, categories: Set<String>, nsfw: Boolean): Strin
         has("documentary", "education", "science", "culture", "travel", "outdoor") -> "История и познавательные"
         has("music") -> "Музыка"
         has("entertainment", "comedy", "lifestyle", "cooking", "family", "relax", "auto") -> "Развлекательные"
-        has("general") -> "Главные каналы"
-        else -> "Главные каналы" // без тематики в базе
+        has("general", "public") -> "Главные каналы"
+        has("business", "legislative") -> "Новости"
+        else -> null // тематики нет или она не из нашего меню: канал не показываем
     }
 }
 
@@ -201,8 +205,13 @@ private fun download(context: Context, code: String): List<TvChannel>? = runCatc
         }
     }
     list.mapNotNull { channel ->
-        val (categories, nsfw) = info[channel.id] ?: (emptySet<String>() to false)
-        groupOf(channel.name, categories, nsfw)?.let { channel.copy(group = it) }
+        val (categories, nsfw) = info[channel.id] ?: return@mapNotNull null
+        if (categories.all { it.isBlank() }) return@mapNotNull null
+        groupOf(channel.name, categories, nsfw)?.let {
+            // 1+1 и ICTV показываем среди новостных
+            val news = channel.id.startsWith("1Plus1") || channel.id == "ICTV.ua"
+            channel.copy(group = if (news) "Новости" else it)
+        }
     }
 }.getOrNull()
 
