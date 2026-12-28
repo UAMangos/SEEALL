@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,11 +70,11 @@ private data class TvChannel(val name: String, val url: String, val agent: Strin
 
 private val Countries = listOf(
     "ua" to "🇺🇦 Украина", "de" to "🇩🇪 Германия", "it" to "🇮🇹 Италия", "fr" to "🇫🇷 Франция",
-    "uk" to "🇬🇧 Великобритания", "us" to "🇺🇸 США", "ie" to "🇮🇪 Ирландия"
+    "uk" to "🇬🇧 Британия", "us" to "🇺🇸 США", "ie" to "🇮🇪 Ирландия"
 )
 
 private val Groups = listOf(
-    "Общие", "Новости", "Спорт", "Фильмы и сериалы", "Мультики и детские",
+    "Главные каналы", "Новости", "Спорт", "Фильмы и сериалы", "Мультики и детские",
     "История и познавательные", "Музыка", "Развлекательные", "Другие"
 )
 
@@ -116,7 +117,7 @@ private fun groupOf(name: String, categories: Set<String>, nsfw: Boolean): Strin
         has("documentary", "education", "science", "culture", "travel", "outdoor") -> "История и познавательные"
         has("music") -> "Музыка"
         has("entertainment", "comedy", "lifestyle", "cooking", "family", "relax", "auto") -> "Развлекательные"
-        has("general") -> "Общие"
+        has("general") -> "Главные каналы"
         else -> "Другие"
     }
 }
@@ -220,10 +221,9 @@ fun TvScreen(onBack: () -> Unit) {
     var status by remember { mutableStateOf("") }
     var air by remember { mutableIntStateOf(0) } // 0 выключен, 1 настройка, 2 эфир, 3 нет сигнала
     var scanning by remember { mutableStateOf(false) }
-    var limit by remember { mutableIntStateOf(10) }
     var aspect by remember { mutableFloatStateOf(16f / 9f) }
     var mode by remember { mutableIntStateOf(0) } // 0 телевизор, 1 полный экран, 2 горизонтально
-    var group by remember { mutableStateOf(prefs.getString("group", Groups[0]) ?: Groups[0]) }
+    var group by remember { mutableStateOf("") } // пусто: тематика не выбрана
     val full = mode != 0
     var reload by remember { mutableIntStateOf(0) }
 
@@ -304,15 +304,17 @@ fun TvScreen(onBack: () -> Unit) {
         scanning = false
         off()
         channels = emptyList()
-        limit = if (reload > 0) 15 else 10
         val loaded = withContext(Dispatchers.IO) { download(context, country) }
         if (loaded == null) status = "Нет связи. Нажмите «Обновить»"
         else channels = ranked(loaded, country)
     }
 
     val present = Groups.filter { g -> channels.any { it.group == g } }
-    val shownGroup = if (group in present) group else present.firstOrNull() ?: group
-    val top = channels.filter { it.group == shownGroup }.take(limit)
+    val top = channels.filter { group.isEmpty() || it.group == group }.take(15)
+    fun numbered(channel: TvChannel): String {
+        val n = top.indexOfFirst { it.url == channel.url }
+        return if (n < 0) channel.name else "${n + 1}. ${channel.name}"
+    }
 
     // SCAN: перебирает список, пока не найдётся живой эфир; следующее нажатие ищет дальше
     LaunchedEffect(scanning) {
@@ -345,19 +347,20 @@ val activity = context as? Activity
 
     val countryMenu: @Composable (Modifier, () -> Unit, () -> Unit) -> Unit = { modifier, opened, closed ->
         Picker(Countries.first { it.first == country }.second, Countries, { it.second }, modifier, opened, closed) {
+            scanning = false
+            group = ""
             chooseCountry(it.first)
         }
     }
     val groupMenu: @Composable (Modifier, () -> Unit, () -> Unit) -> Unit = { modifier, opened, closed ->
-        Picker(shownGroup, present, { it }, modifier, opened, closed) { picked ->
+        Picker(group.ifEmpty { "Выбрать тематику" }, present, { it }, modifier, opened, closed) { picked ->
             scanning = false
             off()
             group = picked
-            prefs.edit().putString("group", picked).apply()
         }
     }
     val channelMenu: @Composable (Modifier, () -> Unit, () -> Unit) -> Unit = { modifier, opened, closed ->
-        Picker(current?.name ?: "Каналы: ${top.size}", top, { it.name }, modifier, opened, closed) { scanning = false; tune(it) }
+        Picker(current?.let { numbered(it) } ?: "Канал", top, { numbered(it) }, modifier, opened, closed) { scanning = false; tune(it) }
     }
 
     if (full) {
@@ -372,6 +375,15 @@ val activity = context as? Activity
         Box(Modifier.fillMaxSize().background(Color.Black).clickable { controls = !controls }) {
             Video(player, aspect, Modifier.align(Alignment.Center))
             Signal(air, status, Modifier.fillMaxSize())
+            val playing = current
+            if (!controls && playing != null) {
+                Text(
+                    numbered(playing),
+                    style = BodyStyle.copy(color = Color.White, fontSize = 15.sp),
+                    modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().displayCutoutPadding()
+                        .padding(16.dp).background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
             if (controls) {
                 Back3DButton(
                     onClick = { mode = 0 },
@@ -413,21 +425,26 @@ val activity = context as? Activity
         ) {
             Back3DButton(onClick = onBack, color = Gold)
             Box(
-                Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).background(Color.Black)
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color.Black)
+                    .border(2.dp, Gold.copy(alpha = 0.8f), RoundedCornerShape(10.dp)).padding(2.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable { if (current != null) mode = 2 },
                 contentAlignment = Alignment.Center
             ) {
                 Video(player, aspect, Modifier)
                 Signal(air, status, Modifier.fillMaxSize())
             }
-            Btn3D(if (scanning) "■ STOP" else "SCAN ▶▶", Modifier.fillMaxWidth(), scan)
-            countryMenu(Modifier.fillMaxWidth(), {}, {})
-            groupMenu(Modifier.fillMaxWidth(), {}, {})
-            channelMenu(Modifier.fillMaxWidth(), {}, {})
-            Btn3D("⟳ Обновить список (+5)", Modifier.fillMaxWidth()) { reload++ }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Btn3D("⛶ Полный экран", Modifier.weight(1f)) { mode = 1 }
-                Btn3D("↻ Горизонтально", Modifier.weight(1f)) { mode = 2 }
+            val gap = Arrangement.spacedBy(8.dp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = gap) {
+                countryMenu(Modifier.weight(1f), {}, {})
+                groupMenu(Modifier.weight(1.2f), {}, {})
+                channelMenu(Modifier.weight(1f), {}, {})
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = gap) {
+                Btn3D(if (scanning) "■ STOP" else "SCAN", Modifier.weight(1.2f), scan)
+                Btn3D("Обновить", Modifier.weight(1.4f)) { reload++ }
+                Btn3D("⛶", Modifier.weight(0.7f)) { mode = 1 }
+                Btn3D("↻", Modifier.weight(0.7f)) { mode = 2 }
             }
         }
     }
@@ -446,10 +463,11 @@ private fun Btn3D(text: String, modifier: Modifier, onClick: () -> Unit) {
             .padding(top = if (down) 4.dp else 0.dp, bottom = if (down) 1.dp else 5.dp)
             .background(Brush.verticalGradient(listOf(Color(0xFF2B4570), Color(0xFF0D1A2E))), shape)
             .border(1.dp, Gold.copy(alpha = 0.8f), shape)
-            .padding(horizontal = 14.dp, vertical = 14.dp),
+            .heightIn(min = 36.dp)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, style = BodyStyle.copy(color = Color.White, fontSize = 16.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = BodyStyle.copy(color = Color.White, fontSize = 13.sp, textAlign = TextAlign.Center), maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -463,14 +481,33 @@ private fun Video(player: ExoPlayer, aspect: Float, modifier: Modifier) {
     DisposableEffect(player) { onDispose { texture?.let { player.clearVideoTextureView(it) } } }
 }
 
-/** Пока эфира нет, экран чёрный, как у выключенного телевизора. */
+/** Пока эфира нет, на экране цветные полосы настроечной таблицы, без звука. */
 @Composable
 private fun Signal(air: Int, status: String, modifier: Modifier) {
     if (air == 2) return
-    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
-        Text(status, style = BodyStyle.copy(color = Color.Gray, fontSize = 16.sp))
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width / Bars.size
+            val split = size.height * 0.75f
+            Bars.forEachIndexed { i, color ->
+                drawRect(color, Offset(i * w, 0f), Size(w + 1f, split))
+                drawRect(Bars[Bars.lastIndex - i], Offset(i * w, split), Size(w + 1f, size.height - split))
+            }
+        }
+        if (status.isNotEmpty()) {
+            Text(
+                status,
+                style = BodyStyle.copy(color = Color.White, fontSize = 15.sp),
+                modifier = Modifier.background(Color(0xCC000000)).padding(8.dp)
+            )
+        }
     }
 }
+
+private val Bars = listOf(
+    Color(0xFFC0C0C0), Color(0xFFC0C000), Color(0xFF00C0C0), Color(0xFF00C000),
+    Color(0xFFC000C0), Color(0xFFC00000), Color(0xFF0000C0)
+)
 
 @Composable
 private fun <T> Picker(
