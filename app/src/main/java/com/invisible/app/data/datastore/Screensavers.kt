@@ -15,17 +15,19 @@ object Screensavers {
     const val PLASMA = "plasma"
     const val CRACK = "crack"
     const val VORTEX = "vortex"
-    const val RAINBOW = "rainbow"
-    const val MORPH = "morph"
+    const val WAVE = "wave"
     const val TORNADO = "tornado"
+    const val DUST = "dust"
+    const val AURORA = "aurora"
 
     val all: List<ScreensaverInfo> = listOf(
         ScreensaverInfo(PLASMA, "1. Плазменный шар", "пульсирующий шар с плазмой и музыкой", true),
         ScreensaverInfo(CRACK, "2. Разбитый экран", "трещины растут, и экран гаснет", false),
         ScreensaverInfo(VORTEX, "3. Неоновый 3D-вихрь", "светящаяся 3D-сфера с глубокими складками", false),
-        ScreensaverInfo(RAINBOW, "4. Радужная волна", "переливающаяся неоновая синусоида с шлейфом", false),
-        ScreensaverInfo(MORPH, "5. Превращение", "волна сворачивается в кольцо и рождает плазменный шар", false),
-        ScreensaverInfo(TORNADO, "6. Шёлковая волна", "волна, торнадо, звёздная пыль и сияние", false)
+        ScreensaverInfo(WAVE, "4. Шёлковая волна", "неоновые ленты в такт музыке", false),
+        ScreensaverInfo(TORNADO, "5. Торнадо", "вращающаяся шёлковая вуаль", false),
+        ScreensaverInfo(DUST, "6. Звёздная пыль", "волна из мерцающих искр", false),
+        ScreensaverInfo(AURORA, "7. Северное сияние", "колышущиеся занавеси света", false)
     )
 
     private const val PREFS = "screensaver"

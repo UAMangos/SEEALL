@@ -9,6 +9,7 @@ uniform float amp;
 uniform float glow;
 uniform float fade;
 uniform float t;
+uniform float lock; // 0 — эффекты по очереди, 1..4 — один эффект
 
 float3 hue(float h) {
     return clamp(abs(fract(h + float3(0.0, 0.6667, 0.3333)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
@@ -39,29 +40,24 @@ float3 silk(float2 uv) {
     return col;
 }
 
-// торнадо: шесть широких шёлковых лент вокруг светящегося ствола
+// торнадо: сплошная шёлковая вуаль — три мягких полупрозрачных слоя с перетекающими складками
 float3 funnel(float2 q) {
     float h = clamp((0.9 - q.y) / 1.8, 0.0, 1.0);
     float r = 0.04 + 0.46 * pow(h, 1.5);
     float x = (q.x - 0.09 * sin(q.y * 2.6 - t * 1.4) * (1.0 - h)) / r;
-    float3 col = hue(fract(h * 0.5 + t * 0.03 + 0.5)) * exp(-x * x * 2.2) * 0.16;
-    for (int i = 0; i < 6; i++) {
+    float body = 1.0 - smoothstep(0.7, 1.25, abs(x));
+    float around = asin(clamp(x, -1.0, 1.0));
+    float3 col = float3(0.0);
+    for (int i = 0; i < 3; i++) {
         float f = float(i);
-        float a = q.y * 5.5 - t * 2.6 + f * 1.0472 + 0.35 * sin(q.y * 3.0 + t + f);
-        float x1 = sin(a);
-        float x2 = sin(a + 0.85);
-        float lo = min(x1, x2);
-        float hi = max(x1, x2);
-        float body = smoothstep(lo - 0.1, lo + 0.1, x) * (1.0 - smoothstep(hi - 0.1, hi + 0.1, x));
-        float e = min(abs(x - x1), abs(x - x2));
-        float face = cos(a + 0.42);
-        float depth = 0.3 + 0.7 * (0.5 + 0.5 * face);
-        float3 tint = hue(fract(f / 6.0 + h * 0.35 + t * 0.04));
-        col += tint * (body * 0.27 + exp(-e * e * 90.0) * 0.27) * depth;
-        float sheen = max(face, 0.0);
-        col += float3(body * sheen * sheen * sheen * sheen * 0.13);
+        float fold = 0.5 + 0.5 * sin(around * (1.6 + 0.5 * f) + q.y * (3.0 + f) - t * (1.7 - 0.3 * f) + f * 2.1);
+        float3 tint = hue(fract(f * 0.33 + h * 0.45 + around * 0.08 + t * 0.03));
+        col += tint * (0.07 + 0.3 * fold * fold) * body;
+        col += float3(pow(fold, 8.0) * 0.05 * body);
     }
-    return col * (1.0 - smoothstep(0.68, 1.0, abs(q.y)));
+    float rim = abs(x) - 0.93;
+    col += hue(fract(h * 0.45 + t * 0.03 + 0.5)) * exp(-rim * rim * 40.0) * 0.22;
+    return col * (1.0 - smoothstep(0.65, 1.0, abs(q.y)));
 }
 
 float hash(float2 v) {
@@ -96,6 +92,10 @@ half4 main(float2 p) {
     float m = smoothstep(27.0, 30.0, mod(t, 30.0));
     float kind = mod(floor(t / 30.0), 4.0);
     float ends = 1.0 - smoothstep(0.5, 0.97, abs(uv.x));
+    if (lock > 0.5) {
+        kind = lock - 1.0;
+        m = 0.0;
+    }
     float3 col = float3(0.0);
     if (kind < 0.5) {
         float a = m * 7.0 * (1.0 - min(length(uv), 1.0));

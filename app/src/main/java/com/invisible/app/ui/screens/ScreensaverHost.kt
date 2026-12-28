@@ -11,9 +11,7 @@ import com.invisible.app.IdleClock
 import com.invisible.app.audio.AudioEngine
 import com.invisible.app.data.datastore.Screensavers
 import com.invisible.app.ui.components.ExitOverlayCrack
-import com.invisible.app.ui.components.MorphScreensaver
 import com.invisible.app.ui.components.NeonVortexScreensaver
-import com.invisible.app.ui.components.RainbowWaveScreensaver
 
 /** Запрос «запустить заставку сейчас» (кнопка ▶ в настройках). Его подхватывает корень приложения. */
 object ScreensaverLauncher {
@@ -47,9 +45,10 @@ fun EffectScreensaver(id: String, onExit: () -> Unit) {
             // вихрь и радужная волна выходят через общий ExitOverlay: способ (кнопка, тап, удержание) выбирается в
             // «Настройки → Заставки», жест «Назад» работает всегда; по сроку «сколько показывать» их закрывает AppRoot
             Screensavers.VORTEX -> NeonVortexScreensaver(onExit = onExit)
-            Screensavers.RAINBOW -> RainbowWaveScreensaver(onExit = onExit)
-            Screensavers.MORPH -> MorphScreensaver(onExit = onExit)
-            Screensavers.TORNADO -> SilkTornadoScreensaver(onExit = onExit)
+            Screensavers.WAVE -> SilkTornadoScreensaver(1, onExit = onExit)
+            Screensavers.TORNADO -> SilkTornadoScreensaver(2, onExit = onExit)
+            Screensavers.DUST -> SilkTornadoScreensaver(3, onExit = onExit)
+            Screensavers.AURORA -> SilkTornadoScreensaver(4, onExit = onExit)
             else -> Unit
         }
     }

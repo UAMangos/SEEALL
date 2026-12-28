@@ -1,7 +1,9 @@
 package com.invisible.app.ui.screens
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
@@ -32,14 +34,14 @@ import kotlinx.coroutines.delay
 
 private val DATE = DateTimeFormatter.ofPattern("EE, d MMMM", Locale("ru"))
 
-/** Цифровые часы с датой; каждые 3 секунды сами переворачиваются: время ↔ сколько осталось до Нового года. */
+/** Цифровые часы с датой; каждые 5 секунд плавно переворачиваются: время ↔ сколько осталось до Нового года. */
 @Composable
 internal fun HomeClock() {
     val owner = LocalLifecycleOwner.current
     var now by remember { mutableStateOf(ZonedDateTime.now()) }
-    // сторона зависит от самого времени: 3 секунды часы, 3 секунды отсчёт
-    val flipped = (now.toEpochSecond() / 3) % 2 == 1L
-    val angle by animateFloatAsState(if (flipped) 180f else 0f, spring(dampingRatio = 0.7f, stiffness = 120f), label = "flip")
+    // сторона зависит от самого времени: 5 секунд часы, 5 секунд отсчёт
+    val flipped = (now.toEpochSecond() / 5) % 2 == 1L
+    val angle by animateFloatAsState(if (flipped) 180f else 0f, tween(1400, easing = FastOutSlowInEasing), label = "flip")
     // тикаем только на видимом экране, ровно на границе секунды
     LaunchedEffect(owner) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -59,6 +61,26 @@ internal fun HomeClock() {
                 cameraDistance = 14f * density
             }
             .clip(shape)
+            .drawWithContent {
+                drawContent()
+                // другая сторона собирается из мелких пикселей
+                val ready = kotlin.math.abs(angle - 90f) / 90f
+                if (ready < 0.995f) {
+                    val cell = 4.dp.toPx()
+                    var row = 0
+                    while (row * cell < size.height) {
+                        var col = 0
+                        while (col * cell < size.width) {
+                            val n = ((col * 73856093) xor (row * 19349663)) and 1023
+                            if (n / 1023f > ready) {
+                                drawRect(if (n % 7 == 0) accent else Color(0xFF0D0A2A), Offset(col * cell, row * cell), Size(cell, cell))
+                            }
+                            col++
+                        }
+                        row++
+                    }
+                }
+            }
             .background(Brush.verticalGradient(listOf(Color(0xFF1B1650), Color(0xFF070519))))
             .border(1.5.dp, Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.25f))), shape),
         horizontalAlignment = Alignment.CenterHorizontally,
