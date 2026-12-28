@@ -1,6 +1,12 @@
 package com.invisible.app.ui.screens
 
 import android.app.Activity
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -62,15 +68,33 @@ private val Gold = Color(0xFFFFD54A)
 private data class TvChannel(val name: String, val url: String, val agent: String?, val referrer: String?, val id: String, val group: String = "Другие")
 
 private val Countries = listOf(
-    "ua" to "Украина", "pl" to "Польша", "de" to "Германия", "it" to "Италия",
-    "fr" to "Франция", "uk" to "Великобритания", "us" to "США"
+    "ua" to "🇺🇦 Украина", "de" to "🇩🇪 Германия", "it" to "🇮🇹 Италия", "fr" to "🇫🇷 Франция",
+    "uk" to "🇬🇧 Великобритания", "us" to "🇺🇸 США", "ie" to "🇮🇪 Ирландия"
 )
 
-private const val ALL = "Все"
 private val Groups = listOf(
-    ALL, "Новости", "Спорт", "Фильмы и сериалы", "Мультики и детские",
-    "История и познавательные", "Музыка", "Развлекательные", "Общие", "Другие"
+    "Общие", "Новости", "Спорт", "Фильмы и сериалы", "Мультики и детские",
+    "История и познавательные", "Музыка", "Развлекательные", "Другие"
 )
+
+/** Порядок популярности (ориентировочный): эти каналы идут в начале списка. */
+private val Popular = mapOf(
+    "ua" to "1Plus1Marafon 1Plus1International SuspilneKyiv Pershyi FREEDOM 24Kanal EspresoTV RadaTV K2 NTN PLUSPLUS M1 SuspilneSport SuspilneKultura",
+    "de" to "ZDF DasErste RTL VOX tagesschau24 WELT ntv arte 3sat phoenix KiKA RTLZwei SAT1Gold",
+    "it" to "Rai1 Canale5 Rai2 Rai3 Italia1 Rete4 LA7 TV8 Nove RaiNews24 Rai4 RaiMovie LA7d",
+    "fr" to "France2 TF1 France3 M6 France5 BFMTV CNews LCI arte TMC W9 Franceinfo France24 Gulli",
+    "uk" to "BBCOne ITV1 BBCTwo Channel4 BBCNews GBNews ITV2 BBCFour CBBC TalkTV",
+    "us" to "ABCNewsLive CBSNews247 NBCNewsNOW LiveNOWfromFOX CNN FoxWeather PBS PBSKids ScrippsNews BloombergTV CourtTV AccuWeatherNOW",
+    "ie" to "TG4 OireachtasTV"
+).mapValues { it.value.lowercase().split(' ') }
+
+/** Только каналы самой страны, самые популярные сверху. */
+private fun ranked(list: List<TvChannel>, code: String): List<TvChannel> {
+    val order = Popular[code].orEmpty()
+    return list.filter { it.id.endsWith(".$code", ignoreCase = true) }
+        .distinctBy { it.id }
+        .sortedBy { order.indexOf(it.id.substringBeforeLast('.').lowercase()).let { i -> if (i < 0) order.size else i } }
+}
 
 /** Запрещённое по названию: взрослое, насилие, продажи и реклама. */
 private val Banned = Regex(
@@ -187,13 +211,16 @@ fun TvScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
     val prefs = remember { context.getSharedPreferences("tv", Context.MODE_PRIVATE) }
-    var country by remember { mutableStateOf(prefs.getString("country", "ua") ?: "ua") }
+    var country by remember { mutableStateOf(prefs.getString("country", "ua") ?: "ua").takeIf { c -> Countries.any { it.first == c } } ?: "ua") }
     var channels by remember { mutableStateOf(emptyList<TvChannel>()) }
     var current by remember { mutableStateOf<TvChannel?>(null) }
-    var status by remember { mutableStateOf("Ищем каналы…") }
+    var status by remember { mutableStateOf("") }
+    var air by remember { mutableIntStateOf(0) } // 0 выключен, 1 настройка, 2 эфир, 3 нет сигнала
+    var scanning by remember { mutableStateOf(false) }
+    var limit by remember { mutableIntStateOf(10) }
     var aspect by remember { mutableFloatStateOf(16f / 9f) }
     var mode by remember { mutableIntStateOf(0) } // 0 телевизор, 1 полный экран, 2 горизонтально
-    var group by remember { mutableStateOf(ALL) }
+    var group by remember { mutableStateOf(prefs.getString("group", Groups[0]) ?: Groups[0]) }
     val full = mode != 0
     var reload by remember { mutableIntStateOf(0) }
 
@@ -211,11 +238,12 @@ fun TvScreen(onBack: () -> Unit) {
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_BUFFERING) status = "Настройка…"
-                if (playbackState == Player.STATE_READY) status = ""
-                if (playbackState == Player.STATE_ENDED) status = "Нет сигнала"
+                if (playbackState == Player.STATE_BUFFERING) air = 1
+                if (playbackState == Player.STATE_READY) { air = 2; status = "" }
+                if (playbackState == Player.STATE_ENDED) { air = 3; status = "Нет сигнала" }
             }
             override fun onPlayerError(error: PlaybackException) {
+                air = 3
                 status = "Нет сигнала"
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -248,7 +276,8 @@ fun TvScreen(onBack: () -> Unit) {
 
     fun tune(channel: TvChannel) {
         current = channel
-        status = "Настройка…"
+        status = ""
+        air = 1
         aspect = 16f / 9f
         view.keepScreenOn = true
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
@@ -259,23 +288,46 @@ fun TvScreen(onBack: () -> Unit) {
         player.play()
     }
 
-    LaunchedEffect(country, reload) {
+    fun off() {
         player.stop()
         current = null
-        channels = emptyList()
-        group = ALL
+        air = 0
+        status = ""
         view.keepScreenOn = false
-        status = "Ищем каналы…"
-        val loaded = withContext(Dispatchers.IO) { download(context, country) }
-        if (loaded.isNullOrEmpty()) {
-            status = "Нет связи. Коснитесь, чтобы повторить"
-        } else {
-            channels = loaded
-            tune(loaded.first())
-        }
     }
 
-    val activity = context as? Activity
+    // при открытии и смене страны экран пуст и тих: эфир включает пользователь
+    LaunchedEffect(country, reload) {
+        scanning = false
+        off()
+        channels = emptyList()
+        limit = if (reload > 0) 15 else 10
+        val loaded = withContext(Dispatchers.IO) { download(context, country) }
+        if (loaded == null) status = "Нет связи. Нажмите «Обновить»"
+        else channels = ranked(loaded, country)
+    }
+
+    val present = Groups.filter { g -> channels.any { it.group == g } }
+    val shownGroup = if (group in present) group else present.firstOrNull() ?: group
+    val top = channels.filter { it.group == shownGroup }.take(limit)
+
+    // SCAN: перебирает список, пока не найдётся живой эфир; следующее нажатие ищет дальше
+    LaunchedEffect(scanning) {
+        if (!scanning) return@LaunchedEffect
+        val start = top.indexOfFirst { it.url == current?.url }
+        for (n in 1..top.size) {
+            tune(top[(start + n).mod(top.size)])
+            val result = withTimeoutOrNull(9_000) { snapshotFlow { air }.first { it >= 2 } }
+            if (result == 2) break
+            if (n == top.size) { off(); status = "Эфир не найден" }
+        }
+        scanning = false
+    }
+    val scan = {
+        if (scanning) { scanning = false; off() } else if (top.isNotEmpty()) scanning = true
+    }
+
+val activity = context as? Activity
     DisposableEffect(mode) {
         activity?.requestedOrientation =
             if (mode == 2) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -294,14 +346,15 @@ fun TvScreen(onBack: () -> Unit) {
         }
     }
     val groupMenu: @Composable (Modifier, () -> Unit, () -> Unit) -> Unit = { modifier, opened, closed ->
-        val present = Groups.filter { g -> g == ALL || channels.any { it.group == g } }
-        Picker(group, present, { it }, modifier, opened, closed) { picked ->
+        Picker(shownGroup, present, { it }, modifier, opened, closed) { picked ->
+            scanning = false
+            off()
             group = picked
-            channels.firstOrNull { picked == ALL || it.group == picked }?.let { tune(it) }
+            prefs.edit().putString("group", picked).apply()
         }
     }
     val channelMenu: @Composable (Modifier, () -> Unit, () -> Unit) -> Unit = { modifier, opened, closed ->
-        Picker(current?.name ?: "Канал", channels.filter { group == ALL || it.group == group }, { it.name }, modifier, opened, closed) { tune(it) }
+        Picker(current?.name ?: "Каналы: ${top.size}", top, { it.name }, modifier, opened, closed) { scanning = false; tune(it) }
     }
 
     if (full) {
@@ -315,7 +368,7 @@ fun TvScreen(onBack: () -> Unit) {
         }
         Box(Modifier.fillMaxSize().background(Color.Black).clickable { controls = !controls }) {
             Video(player, aspect, Modifier.align(Alignment.Center))
-            Signal(status, Modifier.fillMaxSize())
+            Signal(air, status, Modifier.fillMaxSize())
             if (controls) {
                 Back3DButton(
                     onClick = { mode = 0 },
@@ -324,10 +377,10 @@ fun TvScreen(onBack: () -> Unit) {
                 )
                 val opened = { menu = true }
                 val closed = { menu = false }
-                RelaxButton(
-                    if (mode == 1) "↻ Горизонтально" else "⛶ Вертикально", Gold,
+                Btn3D(if (mode == 1) "↻ Горизонтально" else "⛶ Вертикально",
                     Modifier.align(Alignment.TopEnd).displayCutoutPadding().padding(16.dp)
                 ) { mode = if (mode == 1) 2 else 1 }
+                Btn3D(if (scanning) "■ STOP" else "SCAN ▶▶", Modifier.align(Alignment.Center), scan)
                 val bottom = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().displayCutoutPadding().padding(16.dp)
                 if (mode == 2) {
                     Row(bottom.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -351,27 +404,49 @@ fun TvScreen(onBack: () -> Unit) {
                 .background(Brush.radialGradient(listOf(Color(0xFF14243F), Color(0xFF03060D))))
                 .statusBarsPadding()
                 .displayCutoutPadding()
-                .padding(16.dp),
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Back3DButton(onClick = onBack, color = Gold)
-            TvSet(on = status.isEmpty()) {
-                Box(
-                    Modifier.fillMaxSize().clickable { if (current != null) { mode = 2 } else { reload++ }; Unit },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Video(player, aspect, Modifier)
-                    Signal(status, Modifier.fillMaxSize())
-                }
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).background(Color.Black)
+                    .clickable { if (current != null) mode = 2 },
+                contentAlignment = Alignment.Center
+            ) {
+                Video(player, aspect, Modifier)
+                Signal(air, status, Modifier.fillMaxSize())
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
-                RelaxChip("⛶ Полный экран", false, Gold) { mode = 1 }
-                RelaxChip("↻ Горизонтально", false, Gold) { mode = 2 }
-            }
+            Btn3D(if (scanning) "■ STOP" else "SCAN ▶▶", Modifier.fillMaxWidth(), scan)
             countryMenu(Modifier.fillMaxWidth(), {}, {})
             groupMenu(Modifier.fillMaxWidth(), {}, {})
             channelMenu(Modifier.fillMaxWidth(), {}, {})
+            Btn3D("⟳ Обновить список (+5)", Modifier.fillMaxWidth()) { reload++ }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Btn3D("⛶ Полный экран", Modifier.weight(1f)) { mode = 1 }
+                Btn3D("↻ Горизонтально", Modifier.weight(1f)) { mode = 2 }
+            }
         }
+    }
+}
+
+/** Объёмная кнопка: тёмная «ступенька» снизу, при нажатии верх проседает. */
+@Composable
+private fun Btn3D(text: String, modifier: Modifier, onClick: () -> Unit) {
+    val touch = remember { MutableInteractionSource() }
+    val down by touch.collectIsPressedAsState()
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier
+            .clickable(touch, indication = null, onClick = onClick)
+            .background(Color(0xFF6E521F), shape)
+            .padding(top = if (down) 4.dp else 0.dp, bottom = if (down) 1.dp else 5.dp)
+            .background(Brush.verticalGradient(listOf(Color(0xFF2B4570), Color(0xFF0D1A2E))), shape)
+            .border(1.dp, Gold.copy(alpha = 0.8f), shape)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, style = BodyStyle.copy(color = Color.White, fontSize = 16.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -385,125 +460,12 @@ private fun Video(player: ExoPlayer, aspect: Float, modifier: Modifier) {
     DisposableEffect(player) { onDispose { texture?.let { player.clearVideoTextureView(it) } } }
 }
 
-/** Помехи и надпись, пока картинки нет. */
+/** Пока эфира нет, экран чёрный, как у выключенного телевизора. */
 @Composable
-private fun Signal(status: String, modifier: Modifier) {
-    if (status.isEmpty()) return
-    var frame by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(80)
-            frame++
-        }
-    }
-    Box(modifier, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val random = Random(frame)
-            drawRect(Color(0xFF07121B))
-            repeat(700) {
-                drawRect(
-                    Color.White.copy(alpha = random.nextFloat() * 0.35f),
-                    Offset(random.nextFloat() * size.width, random.nextFloat() * size.height),
-                    Size(5f, 3f)
-                )
-            }
-        }
-        Text(
-            status,
-            style = BodyStyle.copy(color = Color.White, fontSize = 18.sp),
-            modifier = Modifier.background(Color(0xAA000000)).padding(10.dp)
-        )
-    }
-}
-
-/** Деревянный корпус: шпон, латунный кант, тканевая решётка динамика, выпуклое стекло. */
-@Composable
-private fun TvSet(on: Boolean, screen: @Composable () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.08f)) {
-        val w = maxWidth
-        val h = maxHeight
-        Canvas(Modifier.fillMaxSize()) {
-            val d = 16.dp.toPx()
-            val bw = size.width - d
-            val bh = size.height - d * 2
-            val round = CornerRadius(20.dp.toPx())
-            drawOval(
-                Brush.radialGradient(listOf(Color.Black, Color.Transparent), Offset(size.width / 2, size.height - d / 2), bw * 0.55f),
-                Offset(0f, size.height - d * 1.6f), Size(size.width, d * 2)
-            )
-            // объём: задние слои темнеют вглубь
-            for (i in 16 downTo 1) {
-                val k = i / 16f
-                drawRoundRect(lerp(Color(0xFF6B3F1D), Color(0xFF160A03), k), Offset(d * k, d * (1f - k)), Size(bw, bh), round)
-            }
-            drawRoundRect(
-                Brush.linearGradient(listOf(Color(0xFF9A5F2E), Color(0xFF4A2812), Color(0xFF7A4520), Color(0xFF35190A))),
-                Offset(0f, d), Size(bw, bh), round
-            )
-            // волокна дерева
-            val random = Random(7)
-            clipRect(4f, d + 4f, bw - 4f, d + bh - 4f) {
-                repeat(70) {
-                    val y = d + random.nextFloat() * bh
-                    val grain = Path().apply {
-                        moveTo(0f, y)
-                        cubicTo(bw * 0.3f, y + random.nextFloat() * 14f - 7f, bw * 0.65f, y + random.nextFloat() * 14f - 7f, bw, y)
-                    }
-                    val tone = if (it % 3 == 0) Color(0xFFD9A066) else Color(0xFF1E0D04)
-                    drawPath(grain, tone.copy(alpha = 0.10f + random.nextFloat() * 0.16f), style = Stroke(1f + random.nextFloat() * 2.5f))
-                }
-            }
-            drawRoundRect(
-                Brush.verticalGradient(listOf(Color(0x99FFE0B0), Color.Transparent, Color(0x88000000)), d, d + bh),
-                Offset(2f, d + 2f), Size(bw - 4f, bh - 4f), round, style = Stroke(3.dp.toPx())
-            )
-            // решётка динамика внизу
-            val gx = bw * 0.09f
-            val gy = d + bh * 0.80f
-            val gw = bw * 0.72f
-            val gh = bh * 0.13f
-            drawRoundRect(Color(0xFF17110B), Offset(gx, gy), Size(gw, gh), CornerRadius(8.dp.toPx()))
-            var x = gx + 6f
-            while (x < gx + gw - 6f) {
-                drawLine(Color(0xFF8C7652), Offset(x, gy + 5f), Offset(x, gy + gh - 5f), 2f)
-                x += 7f
-            }
-            drawRoundRect(Color(0xFFC9A35B), Offset(gx, gy), Size(gw, gh), CornerRadius(8.dp.toPx()), style = Stroke(2.dp.toPx()))
-            // лампочка: зелёная, когда идёт эфир
-            val lamp = Offset(bw * 0.89f, gy + gh / 2)
-            val light = if (on) Color(0xFF5CFF8A) else Color(0xFFFF5A3C)
-            drawCircle(light.copy(alpha = 0.3f), 11.dp.toPx(), lamp)
-            drawCircle(Color(0xFFC9A35B), 6.dp.toPx(), lamp)
-            drawCircle(light, 4.dp.toPx(), lamp)
-        }
-        // экран в латунной рамке с глубоким чёрным вырезом
-        Box(
-            Modifier
-                .offset(x = w * 0.055f, y = 16.dp + h * 0.055f)
-                .size(width = w * 0.95f - 33.dp, height = h * 0.66f)
-                .background(Brush.linearGradient(listOf(Color(0xFFF3D48A), Color(0xFF6E521F), Color(0xFFC9A35B))), RoundedCornerShape(34.dp))
-                .padding(3.dp)
-                .background(Brush.linearGradient(listOf(Color(0xFF050505), Color(0xFF3A3A3A))), RoundedCornerShape(32.dp))
-                .padding(9.dp)
-                .clip(RoundedCornerShape(28.dp))
-                .background(Color.Black)
-        ) {
-            screen()
-            Canvas(Modifier.fillMaxSize()) {
-                var y = 0f
-                while (y < size.height) {
-                    drawLine(Color.Black.copy(alpha = 0.12f), Offset(0f, y), Offset(size.width, y), 1f)
-                    y += 4f
-                }
-                // затемнение по краям и блики на выпуклом стекле
-                drawRect(Brush.radialGradient(0.6f to Color.Transparent, 1f to Color(0xCC000000), radius = size.width * 0.68f))
-                drawOval(
-                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.20f), Color.Transparent), 0f, size.height * 0.36f),
-                    Offset(size.width * 0.05f, size.height * 0.02f), Size(size.width * 0.62f, size.height * 0.34f)
-                )
-                drawOval(Color.White.copy(alpha = 0.06f), Offset(size.width * 0.62f, size.height * 0.72f), Size(size.width * 0.28f, size.height * 0.16f))
-            }
-        }
+private fun Signal(air: Int, status: String, modifier: Modifier) {
+    if (air == 2) return
+    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        Text(status, style = BodyStyle.copy(color = Color.Gray, fontSize = 16.sp))
     }
 }
 
@@ -518,21 +480,8 @@ private fun <T> Picker(
     onPick: (T) -> Unit
 ) {
     var open by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
     Box(modifier) {
-        Text(
-            "$title  ▾",
-            style = BodyStyle.copy(color = Color.White, fontSize = 16.sp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(Color(0xDD0D1A2E))
-                .border(1.dp, Gold.copy(alpha = 0.6f), shape)
-                .clickable { open = true; onOpen() }
-                .padding(16.dp)
-        )
+        Btn3D("$title  ▾", Modifier.fillMaxWidth()) { open = true; onOpen() }
         // каналов бывают сотни: ленивый список, иначе меню тормозит
         DropdownMenu(open, { open = false; onClose() }) {
             LazyColumn(Modifier.size(260.dp, 300.dp)) {
