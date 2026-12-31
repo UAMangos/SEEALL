@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -68,8 +67,6 @@ import com.invisible.app.ui.theme.NeonGreen
 import com.invisible.app.ui.theme.neonColor
 import kotlinx.coroutines.delay
 import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.sin
 
 private enum class MailPhase { Writing, Sending }
@@ -103,7 +100,7 @@ fun MailScreen(onBack: () -> Unit, onSent: () -> Unit) {
     var cardSize by remember { mutableStateOf(IntSize.Zero) }
     val time = remember { mutableFloatStateOf(0f) }
     val grab = remember { Animatable(0f) }
-    val fly = remember { Animatable(0f) }
+    var show by remember { mutableStateOf(false) }
 
     // общее время для живых движений голубя
     LaunchedEffect(Unit) {
@@ -125,14 +122,12 @@ fun MailScreen(onBack: () -> Unit, onSent: () -> Unit) {
         }
     }
 
-    // отправка: звук, голубь берёт письмо, улетает, потом возврат на главный экран
+    // отправка: звук, голубь берёт письмо, дальше мультфильм
     LaunchedEffect(phase) {
         if (phase == MailPhase.Sending) {
             AudioEngine.icq()
             grab.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
-            fly.animateTo(1f, tween(4600, easing = CubicBezierEasing(0.40f, 0f, 0.60f, 1f)))
-            openMail(context, text)
-            onSent()
+            show = true
         }
     }
 
@@ -227,8 +222,6 @@ fun MailScreen(onBack: () -> Unit, onSent: () -> Unit) {
             val sitting = Offset(perch.x, perch.y - 1.15f * u0)
 
             val g = grab.value
-            val f = fly.value
-            val flying = f > 0.02f
 
             // моргание раз в несколько секунд
             val bt = t % 3.4f
@@ -248,14 +241,12 @@ fun MailScreen(onBack: () -> Unit, onSent: () -> Unit) {
                 else -> 0f
             }
 
-            if (!flying) {
-                // тень под лапками
-                drawOval(
-                    Color.Black.copy(alpha = 0.35f),
-                    Offset(perch.x - 1.3f * u0, perch.y - 0.12f * u0),
-                    Size(2.6f * u0, 0.35f * u0)
-                )
-            }
+            // тень под лапками
+            drawOval(
+                Color.Black.copy(alpha = 0.35f),
+                Offset(perch.x - 1.3f * u0, perch.y - 0.12f * u0),
+                Size(2.6f * u0, 0.35f * u0)
+            )
 
             // письмо летит от карточки к клюву (клюв смотрит вправо)
             if (g > 0f && g < 1f) {
@@ -273,44 +264,17 @@ fun MailScreen(onBack: () -> Unit, onSent: () -> Unit) {
                 scale(-1f, 1f, pivot = at) { block() }
             }
 
-            if (!flying) {
-                mirrored(sitting) {
-                    drawPigeon(
-                        sitting, u0, lookX, lookY, tilt, bob, blink,
-                        0f, false, 0f, irid, irid2, g >= 1f
-                    )
-                }
-            } else {
-                // полёт строго по горизонтали, слева направо, с мягким синусоидальным покачиванием по Y.
-                // небольшой подъём в начале, дальше высота держится ровно.
-                val endX = size.width + 3.5f * u0
-                val lift = 0.55f * u0
-                val swayAmp = 0.30f * u0
-                fun posAt(ff: Float): Offset {
-                    val rise = ff * 5f
-                    val smoothRise = if (rise >= 1f) 1f else rise * rise * (3f - 2f * rise)
-                    val x = sitting.x + (endX - sitting.x) * ff
-                    val y = sitting.y - lift * smoothRise +
-                        swayAmp * sin(ff * 2f * PI.toFloat() * 3.2f) * smoothRise
-                    return Offset(x, y)
-                }
-                val pos = posAt(f)
-                val ahead = posAt((f + 0.01f).coerceAtMost(1f))
-                val dx = ahead.x - pos.x
-                val dy = ahead.y - pos.y
-                // наклон корпуса по движению, приглушённый, чтобы птица не «кувыркалась»
-                var rot = Math.toDegrees((atan2(dy, -dx) - PI).toDouble()).toFloat()
-                if (rot < -180f) rot += 360f
-                rot *= 0.5f
-                // неторопливые взмахи: около 1.2 раза в секунду, амплитуда умеренная
-                val beat = 0.5f + 0.5f * sin(t * 7.5f)
-                mirrored(pos) {
-                    drawPigeon(
-                        pos, u0, -1f, 0f, 0f, 0f, 0f,
-                        -8f + 78f * beat, true, rot, irid, irid2, true
-                    )
-                }
+            mirrored(sitting) {
+                drawPigeon(
+                    sitting, u0, lookX, lookY, tilt, bob, blink,
+                    0f, false, 0f, irid, irid2, g >= 1f
+                )
             }
+        }
+
+        if (show) MailShow {
+            openMail(context, text)
+            onSent()
         }
     }
 }
@@ -323,7 +287,7 @@ private fun Path.cb(u: Float, x1: Float, y1: Float, x2: Float, y2: Float, x3: Fl
     cubicTo(x1 * u, y1 * u, x2 * u, y2 * u, x3 * u, y3 * u)
 
 /** Конверт: бумага, клапан и красная печать. */
-private fun DrawScope.drawEnvelope(center: Offset, w: Float, deg: Float) {
+internal fun DrawScope.drawEnvelope(center: Offset, w: Float, deg: Float) {
     rotate(deg, center) {
         val tl = Offset(center.x - w / 2f, center.y - w * 0.35f)
         drawRoundRect(Color(0xFFFFF6E0), tl, Size(w, w * 0.7f), CornerRadius(w * 0.06f))
@@ -370,7 +334,7 @@ private fun DrawScope.drawFlyWing(shoulder: Offset, u: Float, deg: Float, far: B
  * lookX/lookY: куда смотрит зрачок, tilt: наклон головы, bob: кивок,
  * flapDeg: взмах крыла, letter: держит ли письмо в клюве.
  */
-private fun DrawScope.drawPigeon(
+internal fun DrawScope.drawPigeon(
     c: Offset, u: Float, lookX: Float, lookY: Float, tilt: Float, bob: Float,
     blink: Float, flapDeg: Float, flying: Boolean, rotDeg: Float,
     irid: Color, irid2: Color, letter: Boolean
