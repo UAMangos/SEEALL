@@ -36,6 +36,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -950,9 +958,11 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
                         snapshotFlow { pager.currentPage }.collect { favPrefs(context).edit().putInt(posKey, it).apply() }
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val scope = rememberCoroutineScope()
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
                         HorizontalPager(
                             state = pager,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                             pageSpacing = 12.dp
                         ) { page ->
@@ -1034,6 +1044,18 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
                                 )
                             }
                         }
+                            // указатели по краям: куда листать; на первой и последней карточке лишний скрыт
+                            if (pager.currentPage > 0) {
+                                SwipeArrow(true, accent, { time.value }, Modifier.align(Alignment.CenterStart)) {
+                                    scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }
+                                }
+                            }
+                            if (pager.currentPage < list.lastIndex) {
+                                SwipeArrow(false, accent, { time.value }, Modifier.align(Alignment.CenterEnd)) {
+                                    scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }
+                                }
+                            }
+                        }
                         Row(
                             Modifier.align(Alignment.CenterHorizontally),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1045,5 +1067,23 @@ fun RelaxWisdomScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** Неоновая стрелка-подсказка у края карточек: мягко «зовёт» в свою сторону, по нажатию листает. */
+@Composable
+private fun SwipeArrow(left: Boolean, color: Color, time: () -> Float, modifier: Modifier, onClick: () -> Unit) {
+    Canvas(modifier.size(36.dp, 72.dp).clickable(onClickLabel = if (left) "Назад" else "Дальше", onClick = onClick)) {
+        val dir = if (left) -1f else 1f
+        val nudge = dir * 3.dp.toPx() * sin(time() * 3f)
+        val c = Offset(size.width / 2f + nudge, size.height / 2f)
+        val chevron = Path().apply {
+            moveTo(c.x - dir * 5.dp.toPx(), c.y - 12.dp.toPx())
+            lineTo(c.x + dir * 6.dp.toPx(), c.y)
+            lineTo(c.x - dir * 5.dp.toPx(), c.y + 12.dp.toPx())
+        }
+        drawCircle(Color(0xCC070C18), 16.dp.toPx(), c)
+        drawPath(chevron, color.copy(alpha = 0.35f), style = Stroke(9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(chevron, Color.White, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
