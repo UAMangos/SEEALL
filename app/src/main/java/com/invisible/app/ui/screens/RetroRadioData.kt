@@ -14,8 +14,16 @@ internal data class Land(val code: String, val flag: String, val title: String)
 /** Страны онлайн-эфира: код для Radio Browser. GB — вся Великобритания. */
 internal val LANDS = listOf(
     Land("UA", "🇺🇦", "Украина"), Land("US", "🇺🇸", "США"), Land("GB", "🇬🇧", "Англия"), Land("IE", "🇮🇪", "Ирландия"),
-    Land("DE", "🇩🇪", "Германия"), Land("CN", "🇨🇳", "Китай"), Land("JP", "🇯🇵", "Япония"), Land("KR", "🇰🇷", "Корея")
+    Land("DE", "🇩🇪", "Германия"), Land("CN", "🇨🇳", "Китай"), Land("JP", "🇯🇵", "Япония"), Land("KR", "🇰🇷", "Корея"),
+    Land("RU", "🇷🇺", "Россия")
 )
+
+/** Одна станция с разными битрейтами и кодеками считается одной. */
+internal fun stationKey(name: String): String = name.lowercase()
+    .replace(Regex("""[\(\[][^\)\]]*(kbps|kb/s|\d+k|mp3|aac|ogg|hq)[^\)\]]*[\)\]]"""), " ")
+    .replace(Regex("""\b(\d+ ?(kbps|kb/s|k)|mp3|aac\+?|ogg|hq)(?![\p{L}\d])"""), " ")
+    .replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+    .ifEmpty { name }
 
 internal data class Kiwi(val country: String, val name: String, val url: String)
 
@@ -56,7 +64,7 @@ internal class RadioStore(context: Context) {
         val a = JSONArray(json)
         val found = (0 until a.length()).map { a.getJSONObject(it) }
             .map { it.optString("name").trim() to it.optString("url_resolved") }
-            .filter { isWeb(it.second) }.distinctBy { it.second }
+            .filter { isWeb(it.second) }.distinctBy { it.second }.distinctBy { stationKey(it.first) }
         // у онлайн-потоков нет своей частоты: берём из названия или расставляем по шкале
         return found.mapIndexed { i, (name, url) ->
             val named = Regex("""\b(8[789]|9\d|10[0-7])[.,]\d\b""").find(name)?.value?.replace(',', '.')?.toFloat()

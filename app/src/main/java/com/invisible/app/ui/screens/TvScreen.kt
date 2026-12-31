@@ -70,7 +70,7 @@ private data class TvChannel(val name: String, val url: String, val agent: Strin
 
 private val Countries = listOf(
     "ua" to "🇺🇦 Украина", "de" to "🇩🇪 Германия", "it" to "🇮🇹 Италия", "fr" to "🇫🇷 Франция",
-    "uk" to "🇬🇧 Британия", "us" to "🇺🇸 США", "ie" to "🇮🇪 Ирландия"
+    "uk" to "🇬🇧 Британия", "us" to "🇺🇸 США", "ie" to "🇮🇪 Ирландия", "ru" to "🇷🇺 Россия"
 )
 
 private val Groups = listOf(
@@ -86,7 +86,8 @@ private val Popular = mapOf(
     "fr" to "France2 TF1 France3 M6 France5 BFMTV CNews LCI arte TMC W9 Franceinfo France24 Gulli",
     "uk" to "BBCOne ITV1 BBCTwo Channel4 BBCNews GBNews ITV2 BBCFour CBBC TalkTV",
     "us" to "ABCNewsLive CBSNews247 NBCNewsNOW LiveNOWfromFOX CNN FoxWeather PBS PBSKids ScrippsNews BloombergTV CourtTV AccuWeatherNOW",
-    "ie" to "TG4 OireachtasTV"
+    "ie" to "TG4 OireachtasTV",
+    "ru" to "ChannelOne Russia1 NTV Channel5 RussiaK Russia24 RENTV STS TNT TV3 Friday Domashniy OTR Mir Carousel MuzTV"
 ).mapValues { it.value.lowercase().split(' ') }
 
 /** Только каналы самой страны, самые популярные сверху. */
@@ -96,7 +97,7 @@ private fun ranked(list: List<TvChannel>, code: String): List<TvChannel> {
         .sortedBy { order.indexOf(it.id.substringBeforeLast('.').lowercase()).let { i -> if (i < 0) order.size else i } }
         // один канал — один раз: разные ссылки, качество и версии (Marafon, International) не дублируются
         .distinctBy { it.id.lowercase().replace("international", "").replace("marafon", "") }
-        .distinctBy { it.name.substringBefore(" (").substringBefore(" [").trim().lowercase() }
+        .distinctBy { channelKey(it.name) }
         .distinctBy { it.url }
 }
 
@@ -106,14 +107,17 @@ private fun groupOf(name: String, categories: Set<String>, nsfw: Boolean): Strin
     fun has(vararg keys: String) = keys.any { it in categories }
     return when {
         name.contains("histor", true) || name.contains("истор", true) || name.contains("істор", true) -> "История и познавательные"
+        Regex("\\bnews\\b|новости|новини", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "Новости"
+        Regex("\\b(kino|cinema|movies?|films?|series?)\\b|кино|фильм", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "Фильмы и сериалы"
         has("kids", "animation") -> "Мультики и детские"
         has("news", "weather") -> "Новости"
         has("sports") -> "Спорт"
         has("movies", "series", "classic") -> "Фильмы и сериалы"
         has("documentary", "education", "science", "culture", "travel", "outdoor") -> "История и познавательные"
         has("music") -> "Музыка"
-        has("entertainment", "comedy", "lifestyle", "cooking", "family", "relax", "auto") -> "Развлекательные"
+        // канал общего вещания (новости + фильмы + шоу) — главный, даже с пометкой entertainment
         has("general", "public") -> "Главные каналы"
+        has("entertainment", "comedy", "lifestyle", "cooking", "family", "relax", "auto") -> "Развлекательные"
         has("business", "legislative") -> "Новости"
         else -> null // тематики нет или она не из нашего меню: канал не показываем
     }

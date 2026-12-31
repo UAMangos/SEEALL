@@ -32,4 +32,11 @@ class ParsingTest {
         assertTrue(Banned.containsMatchIn("True Crimes"))
         assertTrue(Banned.containsMatchIn("Криминальная Россия"))
     }
+
+    @Test fun duplicates() {
+        assertEquals(channelKey("Россия 1"), channelKey("Россия 1 HD +2 (Орёл) [Geo-blocked]"))
+        assertEquals(stationKey("Radio ROKS"), stationKey("Radio ROKS (128k)"))
+        assertEquals(stationKey("Radio ROKS"), stationKey("Radio ROKS 64 kbps AAC+"))
+        assertFalse(stationKey("Radio 1") == stationKey("Radio 2"))
+    }
 }

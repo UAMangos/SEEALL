@@ -60,7 +60,7 @@ internal class RetroRadioViewModel(app: Application) : AndroidViewModel(app) {
             }
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 val raw = mediaMetadata.title?.toString()?.trim().orEmpty()
-                song = if (land.code == "UA") fixCyrillic(raw) else raw
+                song = if (land.code == "UA" || land.code == "RU") fixCyrillic(raw) else raw
             }
             override fun onPlayerError(error: PlaybackException) {
                 if (scanning) markDead() else recover()

@@ -2,7 +2,7 @@ package com.invisible.app.ui.screens
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Size
@@ -34,14 +34,14 @@ import kotlinx.coroutines.delay
 
 private val DATE = DateTimeFormatter.ofPattern("EE, d MMMM", Locale("ru"))
 
-/** Цифровые часы с датой; каждые 5 секунд плавно переворачиваются: время ↔ сколько осталось до Нового года. */
+/** Цифровые часы с датой; 5 секунд стоят, затем 3 секунды плавно переворачиваются: время ↔ сколько осталось до Нового года. */
 @Composable
 internal fun HomeClock() {
     val owner = LocalLifecycleOwner.current
     var now by remember { mutableStateOf(ZonedDateTime.now()) }
-    // сторона зависит от самого времени: 5 секунд часы, 5 секунд отсчёт
-    val flipped = (now.toEpochSecond() / 5) % 2 == 1L
-    val angle by animateFloatAsState(if (flipped) 180f else 0f, tween(1400, easing = FastOutSlowInEasing), label = "flip")
+    // сторона зависит от самого времени: цикл 8 секунд (3 переворот + 5 покой)
+    val flipped = (now.toEpochSecond() / 8) % 2 == 1L
+    val angle by animateFloatAsState(if (flipped) 180f else 0f, tween(3000, easing = EaseInOutSine), label = "flip")
     // тикаем только на видимом экране, ровно на границе секунды
     LaunchedEffect(owner) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {

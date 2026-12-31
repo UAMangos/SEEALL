@@ -3,6 +3,7 @@ package com.invisible.app.ui.screens
 import android.net.Uri
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.PointerEventPass
 import kotlinx.coroutines.delay
 import androidx.browser.customtabs.CustomTabsIntent
@@ -68,7 +69,7 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
         runCatching { CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url)) }
     }
 
-    // пока станция звучит, через 5 секунд покоя кнопки плавно гаснут; касание возвращает их
+    // пока станция звучит, через 5 секунд покоя или по тапу кнопки гаснут; касание возвращает их
     var touches by remember { mutableIntStateOf(0) }
     var hidden by remember { mutableStateOf(false) }
     val listening = if (vm.band == 0) vm.playing && vm.linked && !vm.scanning else vm.ham.live
@@ -114,14 +115,19 @@ fun IRadioScreen(onBackPress: () -> Unit, lifecycleOwner: LifecycleOwner) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         val wake = hidden
-                        touches++
                         // первое касание только возвращает кнопки и не нажимает невидимую
                         if (wake) {
+                            touches++
                             down.consume()
                             do {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 event.changes.forEach { it.consume() }
                             } while (event.changes.any { it.pressed })
+                        } else {
+                            // Final: кнопки уже забрали своё нажатие, остаётся тап по пустому месту
+                            val up = waitForUpOrCancellation(PointerEventPass.Final)
+                            val tap = up != null && (up.position - down.position).getDistance() < viewConfiguration.touchSlop
+                            if (tap) hidden = true else touches++
                         }
                     }
                 }
